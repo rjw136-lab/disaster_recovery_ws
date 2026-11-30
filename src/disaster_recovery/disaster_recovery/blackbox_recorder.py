@@ -92,6 +92,18 @@ class BlackboxRecorderNode(Node):
     def cb_trigger(self, msg: Bool):
         if msg.data and not self.is_recording:
             self.start_recording()
+        elif (not msg.data) and self.is_recording:
+            self.stop_recording()
+
+    def stop_recording(self):
+        self.is_recording = False
+        if self.video_writer is not None:
+            self.video_writer.release()
+            self.video_writer = None
+        if self.csv_file is not None:
+            self.csv_file.close()
+            self.csv_file = None
+        self.get_logger().info(">>> [BLACKBOX STOPPED] Video and telemetry flushed cleanly. <<<")
 
     def start_recording(self):
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -180,7 +192,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
