@@ -608,21 +608,15 @@ sequenceDiagram
 
 Teacher(`FrozenBackboneSemanticTeacher`)와 배포 ONNX Student(`FrozenBackboneSemanticStudent`)는 `atanh` 왕복 없이 동일한 `pre-tanh` 잔차 합성 및 후단 Safety Shield 구조를 사용한다 ([`train_phase2_v100.py`](scripts/host/train_phase2_v100.py)):
 
-$$
-a_{\text{cand}} = \mathrm{scale}\Bigl(\tanh\bigl(z_{\text{P2B}}(s_{\text{1ch}}) + g_{\text{res}} \cdot \Delta_{\text{sem}}(s_{\text{sem}})\bigr)\Bigr), \qquad a_{\text{final}} = \mathcal{S}_{\text{safe}}\bigl(s,\, a_{\text{cand}},\, g_{\text{safe}}\bigr)
-$$
+> $`\displaystyle a_{\text{cand}} = \mathrm{scale}\Bigl(\tanh\bigl(z_{\text{P2B}}(s_{\text{1ch}}) + g_{\text{res}} \cdot \Delta_{\text{sem}}(s_{\text{sem}})\bigr)\Bigr), \qquad a_{\text{final}} = \mathcal{S}_{\text{safe}}\bigl(s,\, a_{\text{cand}},\, g_{\text{safe}}\bigr)`$
 
 - **잔차 게이트** ($`g_{\text{res}}`$, 전방위 12×12 패치 `Ch1`, `Ch2` 스칼라 무한 노름 피크 기준):
 
-$$
-g_{\text{res}} = \mathrm{clamp}\left(\frac{\max\bigl(\lVert Ch_1 \rVert_\infty,\, \lVert Ch_2 \rVert_\infty\bigr) - 10^{-4}}{0.04},\; 0,\; 1\right)
-$$
+> $`\displaystyle g_{\text{res}} = \mathrm{clamp}\left(\frac{\max\bigl(\lVert Ch_1 \rVert_\infty,\, \lVert Ch_2 \rVert_\infty\bigr) - 10^{-4}}{0.04},\; 0,\; 1\right)`$
 
 - **안전 쉴드 게이트** ($`g_{\text{safe}}`$, 전방 25-ray 코리더 투영 비용 $`c_{\text{sem}}`$ 기준, $`\gamma_{\text{gate}}`$는 영속 버퍼 `scale_gate`로 ONNX 상수 `1.0`):
 
-$$
-g_{\text{safe}} = \mathrm{clamp}\left(\frac{\max(c_{\text{sem}}) - 0.08}{0.14},\; 0,\; 1\right) \cdot \gamma_{\text{gate}}
-$$
+> $`\displaystyle g_{\text{safe}} = \mathrm{clamp}\left(\frac{\max(c_{\text{sem}}) - 0.08}{0.14},\; 0,\; 1\right) \cdot \gamma_{\text{gate}}`$
 
 - **비시맨틱 항등 보존 조건**: $`Ch_1 = Ch_2 = 0 \implies c_{\text{sem}} = 0`$ 이므로 $`g_{\text{res}} = 0`$, $`g_{\text{safe}} = 0`$이 성립하며, $`\mathcal{S}_{\text{safe}}(s,\, a_{\text{cand}},\, 0) = a_{\text{cand}}`$ 항등 사상 조건에 의해 Phase 2-B 1-Ch 출력과 수치적으로 완전히 일치한다(`max_abs_diff = 0.0`).
 
