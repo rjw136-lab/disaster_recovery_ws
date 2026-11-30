@@ -146,6 +146,8 @@ class WebTelemetryNode(Node):
 
         self._teleop_active = False
         self._teleop_last_ts = 0.0
+        self._last_robot_rx = 0.0
+        self._last_yolo_rx = 0.0
 
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -217,6 +219,7 @@ class WebTelemetryNode(Node):
         q = msg.pose.pose.orientation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         with self._lock:
+            self._last_robot_rx = time.monotonic()
             robot = self._state['robot']
             robot['x'] = px
             robot['y'] = py
@@ -265,6 +268,7 @@ class WebTelemetryNode(Node):
         if not parsed:
             return
         with self._lock:
+            self._last_robot_rx = time.monotonic()
             prev_state = self._state.get('state')
             for k in ('state', 'fault', 'stack', 'cbf_intv', 'cbf_ms', 'dyn_tracks', 'cross_mode'):
                 if k in parsed:
@@ -318,6 +322,7 @@ class WebTelemetryNode(Node):
                 return
             now = time.monotonic()
             with self._lock:
+                self._last_yolo_rx = now
                 self._latest_jpeg = buf.tobytes()
                 self._frame_times.append(now)
                 cutoff = now - 2.0
@@ -335,8 +340,20 @@ class WebTelemetryNode(Node):
                 self._state['victim_alert'] = ''
             if now > self._audio_alert_until:
                 self._state['audio_alert'] = ''
+            robot_ever_seen = self._last_robot_rx > 0.0
+            rx_age = round(now - self._last_robot_rx, 1) if robot_ever_seen else -1.0
+            robot_online = robot_ever_seen and (rx_age < 3.0)
+            whisper_online = self.count_publishers('/disaster/audio_alert') > 0
+            yolo_online = (self.count_publishers('/detection/image') > 0) or (
+                self._last_yolo_rx > 0.0 and (now - self._last_yolo_rx) < 3.0
+            )
             payload = dict(self._state)
             payload['uptime_s'] = round(now - self._start_time, 1)
+            payload['robot_online'] = robot_online
+            payload['robot_ever_seen'] = robot_ever_seen
+            payload['last_rx_age_s'] = rx_age
+            payload['whisper_online'] = whisper_online
+            payload['yolo_online'] = yolo_online
             if self._pending_event is not None:
                 payload['new_event'] = self._pending_event
                 self._pending_event = None
