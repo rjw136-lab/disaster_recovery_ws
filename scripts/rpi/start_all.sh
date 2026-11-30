@@ -31,10 +31,14 @@ ros2 run camera_ros camera_node --ros-args \
 CAM_PID=$!
 sleep 2
 
-# 프로필 선택 (기본값: 실물 보수 Phase 2-B 프로필 / --baseline 전달 시 기존 기본 프로필)
+# 프로필 선택 (기본값: 실물 Phase 4 Track B / --phase2b: Phase 2-B 1-Ch / --baseline: 기본 프로필)
 LAUNCH_FILE="robot_onboard_real.launch.py"
-if [ "${1:-}" = "--baseline" ]; then
+LAUNCH_ARGS="enable_phase4:=true"
+if [ "${1:-}" = "--phase2b" ]; then
+    LAUNCH_ARGS="enable_phase4:=false"
+elif [ "${1:-}" = "--baseline" ]; then
     LAUNCH_FILE="robot_onboard.launch.py"
+    LAUNCH_ARGS=""
 fi
 
 echo "  🚨 [3/3] 온보드 재난 복귀 패키지 구동 (${LAUNCH_FILE})..."
@@ -55,9 +59,18 @@ cleanup() {
 }
 trap cleanup SIGINT SIGTERM
 
-if [ -f "$HOME/disaster_recovery_ws/install/setup.bash" ]; then
-    source "$HOME/disaster_recovery_ws/install/setup.bash"
-    ros2 launch disaster_recovery "${LAUNCH_FILE}"
+SCRIPT_WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WS_DIR=""
+for cand in "$SCRIPT_WS" "$HOME/ws/disaster_recovery_ws" "$HOME/disaster_recovery_ws"; do
+    if [ -f "$cand/install/setup.bash" ]; then
+        WS_DIR="$cand"
+        break
+    fi
+done
+
+if [ -n "$WS_DIR" ]; then
+    source "$WS_DIR/install/setup.bash"
+    ros2 launch disaster_recovery "${LAUNCH_FILE}" ${LAUNCH_ARGS}
 else
     echo "⚠ disaster_recovery_ws 빌드 후 실행하세요."
 fi
