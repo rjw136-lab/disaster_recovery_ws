@@ -222,45 +222,52 @@ Phase 4는 Phase 3 Clean 150-Trial 감사에서 식별된 두 핵심 병목(① 
 
 ---
 
-### 2.2 2-Circle Soft CBF-QP 실시간 안전 필터 ([`cbf_safety_shield.py`](src/disaster_recovery/disaster_recovery/cbf_safety_shield.py))
+### 2.2 2-Circle Soft CBF-QP 실시간 안전 필터 ([cbf_safety_shield.py](https://www.google.com/search?q=src/disaster_recovery/disaster_recovery/cbf_safety_shield.py))
 
-**연속시간 제어 장벽 함수(Zeroing CBF, ZCBF)**[^ames2017]를 TurtleBot3 Burger 차체 기하에 맞춘 전·후 2-원 커버링으로 정식화하고, **10 Hz 제어 주기**($`\Delta t = 0.1\,\text{s}`$, $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} < 1`$)로 매 스텝 적용한다.
+**연속시간 제어 장벽 함수(Zeroing CBF, ZCBF)**\[^ames2017\]를 TurtleBot3 Burger 차체 기하에 맞춘 전·후 2-원 커버링으로 정식화하고, **10 Hz 제어 주기**($`\Delta t = 0.1\,\text{s}`$, $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} \lt 1`$)로 매 스텝 적용한다.
 
-- **전·후 오프셋 원 중심 및 차동구동 속도** ($`i \in \{f, r\}`$, 반경 $`r_c = 0.098\,\text{m}`$):
+**① 전·후 오프셋 원 중심 및 차동구동 속도** ($`i \in \{f, r\}`$, 반경 $`r_c = 0.098\,\text{m}`$, $`l_f = +0.020\,\text{m}`$, $`l_r = -0.060\,\text{m}`$):
 
-  ```math
-  p_i(x) = \begin{bmatrix} x_r + l_i \cos\theta \\ y_r + l_i \sin\theta \end{bmatrix}, \qquad \dot{p}_i(x, u) = \begin{bmatrix} v\cos\theta - l_i\omega\sin\theta \\ v\sin\theta + l_i\omega\cos\theta \end{bmatrix}
-  ```
+$$
+p_i(x) = \begin{bmatrix} x_r + l_i \cos\theta \\ y_r + l_i \sin\theta \end{bmatrix}, \qquad \dot{p}_i(x, u) = \begin{bmatrix} v\cos\theta - l_i\omega\sin\theta \\ v\sin\theta + l_i\omega\cos\theta \end{bmatrix}
+$$
 
-  여기서 $`l_f = +0.020\,\text{m}`$, $`l_r = -0.060\,\text{m}`$ (`cbf_rear_offset_m = 0.060`)이다.
+**② 제어 장벽 함수 및 동적 장애물 속도항 포함 시간 미분**:
 
-- **제어 장벽 함수 및 동적 장애물 속도항 포함 시간 미분**:
+$$
+h_{ij}(x, t) = \bigl\lVert p_i(x) - o_j(t) \bigr\rVert^2 - r_{\text{safe},j}^2, \qquad \dot{h}_{ij}(x, u, t) = 2\bigl(p_i(x) - o_j(t)\bigr)^\top\bigl(\dot{p}_i(x, u) - \dot{o}_j(t)\bigr)
+$$
 
-  ```math
-  h_{ij}(x, t) = \bigl\lVert p_i(x) - o_j(t) \bigr\rVert^2 - r_{\text{safe},j}^2, \qquad \dot{h}_{ij}(x, u, t) = 2\bigl(p_i(x) - o_j(t)\bigr)^\top\bigl(\dot{p}_i(x, u) - \dot{o}_j(t)\bigr)
-  ```
+**③ 쌍별 독립 완화 변수 기반 2-Circle Soft CBF-QP**: 두 원 $`i \in \{f, r\}`$ 간 완화 변수를 공유하지 않고 각 $`(i, j)`$ 제약 행마다 독립 완화 변수 \$`\delta_{ij} \ge 0`\$을 정의한다(전방 원 조향 지렛대 비대칭 보정을 위해 $`p_{\delta,fj} = 2\,p_{\delta,rj}`$ 부여).
 
-- **쌍별 독립 완화 변수 기반 2-Circle Soft CBF-QP**: 구현에서는 두 원 $`i \in \{f, r\}`$ 간 완화 변수를 공유하지 않고 각 $`(i, j)`$ 제약 행마다 독립 완화 변수 $`\delta_{ij} \ge 0`$을 정의한다(전방 원 조향 지렛대 비대칭 보정을 위해 $`p_{\delta,fj} = 2\,p_{\delta,rj}`$ 부여).
+$$
+\min_{u = (v, \omega),\; \delta_{ij} \ge 0} \; w_v (v - v_{\text{ref}})^2 + w_\omega (\omega - \omega_{\text{ref}})^2 + \sum_{i \in \{f, r\}} \sum_j p_{\delta,ij}\,\delta_{ij}^2
+$$
 
-  ```math
-  \min_{u = (v, \omega),\; \delta_{ij} \ge 0} \; w_v (v - v_{\text{ref}})^2 + w_\omega (\omega - \omega_{\text{ref}})^2 + \sum_{i \in \{f, r\}} \sum_j p_{\delta,ij}\,\delta_{ij}^2
-  ```
+$$
+\text{s.t.} \quad \dot{h}_{ij}(x, u, t) + \gamma_j\,h_{ij}(x, t) \ge -\delta_{ij}, \qquad v \in [v_{\min}, v_{\max}], \qquad \lvert\omega\rvert \le \omega_{\max}
+$$
 
-  ```math
-  \text{s.t.} \quad \dot{h}_{ij}(x, u, t) + \gamma_j\,h_{ij}(x, t) \ge -\delta_{ij}, \qquad v \in [v_{\min}, v_{\max}], \qquad \lvert\omega\rvert \le \omega_{\max}
-  ```
+* **계층별 감쇠율 및 실시간 풀이**:
 
-- **계층별 감쇠율 및 실시간 풀이**:
-  - 감쇠율 계층: $`\gamma_{\text{dyn}} = 3.0 < \gamma_{\text{static}} = 6.0 \le \gamma_{\text{gas}} = 8.0\,\text{s}^{-1}`$ (10 Hz 실행 시 $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} < 1`$; 코드 구현에서는 주기 불변 계수 $`\tilde{\gamma}_j(\Delta t) = (1 - e^{-\gamma_j \Delta t})/\Delta t`$ 및 스텝 간 곡률·슬립 여유항 $`\varepsilon_{\Delta t,\text{slip},ij}`$ 반영).
-  - 비대칭 가중치 $`w_v = 1.0`$, $`w_\omega = 0.05`$, 0.10 m 복셀 최근접 16점 다운샘플링, 완화 변수 해석적 소거 후 Pure-NumPy $`2\times 2`$ PDAS(Semismooth Newton) + Armijo 선탐색으로 **`Step B-4` 100-Trial 실측 `cbf_mean = 0.407 ms` / `cbf_max = 1.941 ms` (`< 2.0 ms`)** 를 달성했다.
-- **`prefer_no_reverse` · Ch2 `mq2_escape` 분기 · 초근접 광선 클램프**:
-  - `prefer_no_reverse`: 협소 교차 `HOLD`/`DASH` 중 안전 경계($`h \ge 0`$)에서 불필요한 후진을 차단하되 $`h < 0`$ 침범 시 비상 후진을 보존한다.
-  - **`mq2_escape` 예외 분기**: `GAS_HAZARD` 클래스 전용(`person`/`AUDIO_DISTRESS` 제외)이면서 장벽 침범($`h_{\min} < 0`$)이 발생한 경우 아래 두 분기 중 하나를 만족할 때만 발동한다(여기서 $`h_r`$은 가스 구역 반경 기본 `0.55 m`, $`r_c = 0.098\,\text{m}`$는 차체 커버링 원 반경, $`m_{\text{sem}} = 0.05\,\text{m}`$는 시맨틱 안전 여유 반경 `semantic_margin`):
-    1. **로컬 MQ-2 실측 가스 구역**: 로봇 중심 거리 $`d < h_r`$
-    2. **캐시된 원격 가스 구역**: 깊은 내부 $`d < \mathrm{clip}\bigl(h_r - r_c - m_{\text{sem}},\; 0.50\,h_r,\; 0.75\,h_r\bigr)`$
-    - 외곽 패딩 구간($`h_r \le d < r_{\text{safe}}`$)에서는 일반 Ch2 CBF 반발을 유지해 오발동을 원천 차단하며, `_select_safe_lifo_waypoint`가 가스 구역을 가로지르는 현(chord) 경로를 금지한다.
-  - **초근접 광선 래치 및 원자적 초기화**: `_apply_near_ray_latch`가 LDS-01 사각지대 초근접 양수 반환($`0 < r < 0.120\,\text{m}`$)을 `0/inf/nan` 드롭아웃과 구분해 `0.120 m`로 클램프·래치하고, 에피소드 전환 시 [`cb_reset_episode`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2776-L2791)가 트래커·CBF·스케줄러·시맨틱 캐시를 원자적으로 초기화한다.
+  * 감쇠율 계층: $`\gamma_{\text{dyn}} = 3.0 \lt \gamma_{\text{static}} = 6.0 \le \gamma_{\text{gas}} = 8.0\,\text{s}^{-1}`$ (10 Hz 실행 시 $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} \lt 1`$; 코드 구현에서는 주기 불변 계수 $`\tilde{\gamma}_j(\Delta t) = (1 - e^{-\gamma_j \Delta t})/\Delta t`$ 및 스텝 간 곡률·슬립 여유항 $`\varepsilon_{\Delta t,\text{slip},ij}`$ 반영).
 
+  * 비대칭 가중치 $`w_v = 1.0`$, $`w_\omega = 0.05`$, 0.10 m 복셀 최근접 16점 다운샘플링, 완화 변수 해석적 소거 후 Pure-NumPy $`2\times 2`$ PDAS(Semismooth Newton) + Armijo 선탐색으로 **Phase 4 100-Trial 실측 `cbf_mean = 0.407 ms` / `cbf_max = 1.941 ms` (`< 2.0 ms`)** 를 달성했다.
+
+* **`prefer_no_reverse` · Ch2 `mq2_escape` 분기 · 초근접 광선 클램프**:
+
+  * `prefer_no_reverse`: 협소 교차 `HOLD`/`DASH` 중 안전 경계($`h \ge 0`$)에서 불필요한 후진을 차단하되 $`h \lt 0`$ 침범 시 비상 후진을 보존한다.
+
+  * **`mq2_escape` 예외 분기**: `GAS_HAZARD` 클래스 전용(`person`/`AUDIO_DISTRESS` 제외)이면서 장벽 침범($`h_{\min} \lt 0`$)이 발생한 경우 아래 두 분기 중 하나를 만족할 때만 발동한다(여기서 \$`h_r`\$은 가스 구역 반경 기본 `0.55 m`, \$`r_c = 0.098\,\text{m}`\$는 차체 커버링 원 반경, $`m_{\text{sem}} = 0.05\,\text{m}`\$는 시맨틱 안전 여유 반경 `semantic_margin`):
+
+    1. **로컬 MQ-2 실측 가스 구역**: 로봇 중심 거리 $`d \lt h_r`$
+
+    2. **캐시된 원격 가스 구역**: 깊은 내부 $`d \lt \mathrm{clip}\bigl(h_r - r_c - m_{\text{sem}},\; 0.50\,h_r,\; 0.75\,h_r\bigr)`$
+
+    * 외곽 패딩 구간($`h_r \le d \lt r_{\text{safe}}`$)에서는 일반 Ch2 CBF 반발을 유지해 오발동을 원천 차단하며, `_select_safe_lifo_waypoint`가 가스 구역을 가로지르는 현(chord) 경로를 금지한다.
+
+  * **초근접 광선 래치 및 원자적 초기화**: `_apply_near_ray_latch`가 LDS-01 사각지대 초근접 양수 반환($`0 \lt r \lt 0.120\,\text{m}`$)을 `0/inf/nan` 드롭아웃과 구분해 `0.120 m`로 클램프·래치하고, 에피소드 전환 시 [cb_reset_episode](https://www.google.com/search?q=src/disaster_recovery/disaster_recovery/recovery_controller.py%23L2776-L2791)가 트래커·CBF·스케줄러·시맨틱 캐시를 원자적으로 초기화한다.
+ 
 ---
 
 ### 2.3 5 Hz 스캔 / 10 Hz 비파괴 외삽 CV+Harmonic IMM & Option 1 정적 벽체 조각 공선성 필터 ([`dynamic_tracker.py`](src/disaster_recovery/disaster_recovery/dynamic_tracker.py))
