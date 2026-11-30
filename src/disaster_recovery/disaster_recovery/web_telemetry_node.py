@@ -146,7 +146,6 @@ class WebTelemetryNode(Node):
         self.declare_parameter('html_path', '')
         self.declare_parameter('auto_launch_stack', True)
         self.declare_parameter('auto_launch_cartographer', True)
-        self.declare_parameter('use_sim_time', False)
         self.declare_parameter('whisper_device', 'cuda')
 
         self.bind_host = str(self.get_parameter('host').value)
