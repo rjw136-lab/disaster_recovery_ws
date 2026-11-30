@@ -80,7 +80,7 @@
       border-bottom: 3px solid #09090b;
       color: #fcd34d;
       border-radius: 10px;
-      transition: all 120ms ease;
+      transition: none;
     }
     .kill-btn:hover {
       background: linear-gradient(180deg, #3f260c 0%, #291808 100%);
@@ -522,6 +522,7 @@
       const activeDirs = new Set();
       let teleopTimer = null;
       let heartbeatEnabled = true;
+      let clientHbSeq = -1;
       let heartbeatLockUntil = 0;
       let lastToggleTs = 0;
 
@@ -533,11 +534,12 @@
 
       function toggleBlackoutH() {
         const now = performance.now();
-        if (now - lastToggleTs < 250) return; // 우발적 중복 입력 방지
+        if (now - lastToggleTs < 280) return;
         lastToggleTs = now;
-        heartbeatLockUntil = now + 700; // SSE 이전 패킷으로 인한 깜빡임 차단
+        heartbeatLockUntil = now + 1200;
         heartbeatEnabled = !heartbeatEnabled;
         updateBlackoutButtonUI();
+        if (dom.btnBlackoutH.blur) dom.btnBlackoutH.blur();
         if (isHttpServed) {
           fetch('/api/heartbeat', {
             method: 'POST',
@@ -1159,9 +1161,12 @@
             try {
               const d = JSON.parse(ev.data);
               liveData = d;
-              if (performance.now() > heartbeatLockUntil && typeof d.heartbeat_enabled === 'boolean' && d.heartbeat_enabled !== heartbeatEnabled) {
-                heartbeatEnabled = d.heartbeat_enabled;
-                updateBlackoutButtonUI();
+              if (typeof d.heartbeat_seq === 'number' && d.heartbeat_seq !== clientHbSeq && performance.now() > heartbeatLockUntil) {
+                clientHbSeq = d.heartbeat_seq;
+                if (typeof d.heartbeat_enabled === 'boolean' && d.heartbeat_enabled !== heartbeatEnabled) {
+                  heartbeatEnabled = d.heartbeat_enabled;
+                  updateBlackoutButtonUI();
+                }
               }
               if (d.map_meta && d.map_meta.rev) syncSlamMapImage(d.map_meta);
               if (typeof d.cbf_ms === 'number') {

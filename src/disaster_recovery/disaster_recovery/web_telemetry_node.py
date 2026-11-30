@@ -26,6 +26,8 @@ Serves on http://0.0.0.0:<port> (Windows Chrome via http://localhost:8080 under 
 import json
 import math
 import os
+import signal
+import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -142,6 +144,10 @@ class WebTelemetryNode(Node):
         self.declare_parameter('alert_hold_sec', 5.0)
         self.declare_parameter('teleop_timeout_sec', 0.20)
         self.declare_parameter('html_path', '')
+        self.declare_parameter('auto_launch_stack', True)
+        self.declare_parameter('auto_launch_cartographer', True)
+        self.declare_parameter('use_sim_time', False)
+        self.declare_parameter('whisper_device', 'cuda')
 
         self.bind_host = str(self.get_parameter('host').value)
         self.bind_port = int(self.get_parameter('port').value)
@@ -199,6 +205,8 @@ class WebTelemetryNode(Node):
         self._teleop_active = False
         self._teleop_last_ts = 0.0
         self._heartbeat_enabled = True
+        self._heartbeat_seq = 0
+        self._managed_procs: List[subprocess.Popen] = []
         self._last_robot_rx = 0.0
         self._last_yolo_rx = 0.0
 
@@ -232,6 +240,8 @@ class WebTelemetryNode(Node):
         self.create_subscription(String, '/robot_description', self._cb_robot_description, qos_latched)
 
         self._http_server = self._start_http_server()
+        if bool(self.get_parameter('auto_launch_stack').value):
+            threading.Thread(target=self._auto_launch_companion_nodes, daemon=True).start()
         self.get_logger().info(
             f'Web Telemetry HUD running at http://localhost:{self.bind_port} '
             f'(bound {self.bind_host}:{self.bind_port}, teleop -> /cmd_vel_remote)'
@@ -254,6 +264,52 @@ class WebTelemetryNode(Node):
         ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         return buf.tobytes() if ok else b''
 
+    def _auto_launch_companion_nodes(self):
+        """Start host_ai_pipeline (YOLO26n+Whisper+Heartbeat), semantic_map_node, and Cartographer if not already running."""
+        time.sleep(0.8)  # allow ROS graph discovery to settle
+        if not rclpy.ok():
+            return
+        try:
+            active_nodes = set(self.get_node_names())
+        except Exception:
+            active_nodes = set()
+
+        use_sim = 'true' if bool(self.get_parameter('use_sim_time').value) else 'false'
+        whisper_dev = str(self.get_parameter('whisper_device').value)
+
+        if 'host_ai_pipeline' not in active_nodes:
+            cmd = [
+                'ros2', 'launch', 'disaster_recovery', 'host_station.launch.py',
+                'use_web_hud:=false',
+                'show_window:=false',
+                'use_rviz:=false',
+                f'use_sim_time:={use_sim}',
+                'whisper_model_size:=base',
+                f'whisper_device:={whisper_dev}',
+                'whisper_compute_type:=int8',
+            ]
+            try:
+                p = subprocess.Popen(cmd, start_new_session=True)
+                self._managed_procs.append(p)
+                self.get_logger().info('Auto-launched host_station (YOLO26n + Faster-Whisper + Heartbeat + SemanticMap)')
+            except Exception as exc:
+                self.get_logger().warn(f'Failed to auto-launch host_station: {exc}')
+
+        if bool(self.get_parameter('auto_launch_cartographer').value) and 'cartographer_node' not in active_nodes:
+            env = os.environ.copy()
+            env.setdefault('TURTLEBOT3_MODEL', 'burger')
+            cmd_carto = [
+                'ros2', 'launch', 'turtlebot3_cartographer', 'cartographer.launch.py',
+                f'use_sim_time:={use_sim}',
+            ]
+            try:
+                p_c = subprocess.Popen(cmd_carto, env=env, start_new_session=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._managed_procs.append(p_c)
+                self.get_logger().info('Auto-launched turtlebot3_cartographer (/map SLAM)')
+            except Exception as exc:
+                self.get_logger().debug(f'Cartographer auto-launch skipped: {exc}')
+
     def set_heartbeat_enabled(self, enable: bool):
         """Toggle /host/enable_heartbeat (False triggers COMM_LOST blackout on robot)."""
         flag = bool(enable)
@@ -262,6 +318,7 @@ class WebTelemetryNode(Node):
         self.pub_enable_hb.publish(msg)
         with self._lock:
             self._heartbeat_enabled = flag
+            self._heartbeat_seq += 1
             self._pending_event = {
                 'msg': '통신 단절 발동 (/host/enable_heartbeat=False)' if not flag else '하트비트 복구 (/host/enable_heartbeat=True)',
                 'tone': 'rose' if not flag else 'emerald',
@@ -431,6 +488,7 @@ class WebTelemetryNode(Node):
             payload['whisper_online'] = whisper_online
             payload['yolo_online'] = yolo_online
             payload['heartbeat_enabled'] = self._heartbeat_enabled
+            payload['heartbeat_seq'] = self._heartbeat_seq
             if self._pending_event is not None:
                 payload['new_event'] = self._pending_event
                 self._pending_event = None
@@ -526,6 +584,7 @@ class WebTelemetryNode(Node):
                             body = f.read()
                         self.send_response(200)
                         self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
                         self.send_header('Content-Length', str(len(body)))
                         self.end_headers()
                         self.wfile.write(body)
@@ -593,6 +652,12 @@ class WebTelemetryNode(Node):
         return server
 
     def destroy_node(self):
+        for p in getattr(self, '_managed_procs', []):
+            try:
+                if p.poll() is None:
+                    os.killpg(os.getpgid(p.pid), signal.SIGINT)
+            except Exception:
+                pass
         try:
             self.pub_teleop.publish(Twist())
             self._http_server.shutdown()
