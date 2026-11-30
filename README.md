@@ -541,7 +541,7 @@ $$
 
 ---
 
-#### Phase 3 · Phase 2-B 상세 검증 아카이브 (접힘)
+### 4.3 Phase 3 · Phase 2-B 상세 검증 아카이브
 
 <details>
 <summary><strong>Phase 3 병목 진단 · 15종 2D/3D 아틀라스 · Non-Regression 증빙 펼쳐보기</strong></summary>
