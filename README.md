@@ -60,15 +60,15 @@
 | 2 | **2D 시맨틱 SLAM & 비퇴행 Context-RL** | 단안 RGB(YOLO26n) + 2D LiDAR 투영 퓨전(`/map` 영구 마커) · Frozen 백본 + Pre-Tanh 잔차 + Semantic A\* (`Ch1=Ch2=0` 비퇴행 `max_abs_diff = 0.0`, Clean 150회 `96/150 = 64.0%`, 개선 하네스 `semantic_phase3 10/10` vs Blind `2/10`) | ✅ 시뮬 완료 |
 | 3 | **극한 재난 환경 강인성 확보** | LiDAR 이웃 각도 잡음 필터(연기) + 동적 잔상 빠른 소거 + 순수 관측 2분기 2D LiDAR SVD ICP (`Step A-2`, `smoke_lidar_corruption 20/20`, `u_pocket_trap 20/20`, Gate 2 충돌 `0/60`) | ✅ 완료 |
 | 4 | **베이스캠프 정밀 도킹** | ArUco(ID 0, 시뮬 `0.10 m` / 실차 `0.05 m`) + `solvePnP` 비주얼 서보잉 + 10초 타임아웃 세이프티 가드 (제어기 12초 2차 백업) | ✅ 완료 |
-| 5 | **저지연 AI 재난 관제** | YOLO26n (GPU FP16 · 최대 15 FPS · 270° 회전 보정) + Faster-Whisper (CUDA INT8 · CPU 자동 폴백) + 원터치 런처 `start.py` / `stop.py` | ✅ 실차 검증 |
+| 5 | **저지연 AI 재난 관제** | YOLO26n[^redmon2016] (GPU FP16 · 최대 15 FPS · 270° 회전 보정) + Faster-Whisper[^radford2023] (CUDA INT8 · CPU 자동 폴백) + 원터치 런처 `start.py` / `stop.py` | ✅ 실차 검증 |
 
 | 구분 | 구성 모듈 및 현황 | 상태 |
 | :--- | :--- | :-: |
 | **온보드 자율 복귀 (RPi 4)** | Heartbeat(3.0 s)·가스(`/gas/level >= 0.40`) 워치독, LIFO 오도메트리 로거(0.30 m / 25°), `RollingLocalGrid(6.0m×6.0m, 0.04m) + 2D A*`, 4-Ch CPPO ONNX, 2-Circle Soft CBF-QP, CV+Harmonic IMM, `CrossingLaneScheduler`, 순수 관측 2분기 2D ICP, ArUco 도킹, MicroSD 블랙박스, AB13X USB 오디오 캡처 | ✅ 시뮬 완료 |
-| **관제 · AI · 시뮬 (Host PC)** | `host_ai_pipeline` (YOLO26n + Faster-Whisper), `semantic_map_node` (`/semantic_map/markers` · `cached_objects`), Cartographer/`slam_toolbox` + RViz2, `sim.py`, `ab_disaster_benchmark.py`, `run_phase4_semantic_benchmark.py`, `record_phase4_semantic_3d.py` | ✅ 구현 · 실차 관제 검증 |
+| **관제 · AI · 시뮬 (Host PC)** | `host_ai_pipeline` (YOLO26n + Faster-Whisper), `semantic_map_node` (`/semantic_map/markers` · `cached_objects`), Cartographer[^hess2016]/`slam_toolbox`[^macenski2021] + RViz2, `sim.py`, `ab_disaster_benchmark.py`, `run_phase4_semantic_benchmark.py`, `record_phase4_semantic_3d.py` | ✅ 구현 · 실차 관제 검증 |
 | **하드웨어 가스 센서** | MQ-2 → 10k/20k 분압 → ADS1115(I2C `0x48`) 드라이버(`ads1115_mq2.py`, `8/8 PASS`) | ⏳ 결선 예정 |
 
-> **설계 원칙:** 생존·복귀에 필요한 모든 제어 루프는 로봇 내부(RPi 4)에서 닫힌다. Host PC는 관제·AI·Heartbeat만 담당하며, Host PC 링크가 끊겨도 온보드 복귀 제어는 영향을 받지 않는다 (Brooks, 1986의 계층형 제어 구조 개념 참고).
+> **설계 원칙:** 생존·복귀에 필요한 모든 제어 루프는 로봇 내부(RPi 4)에서 닫힌다. Host PC는 관제·AI·Heartbeat만 담당하며, Host PC 링크가 끊겨도 온보드 복귀 제어는 영향을 받지 않는다[^brooks1986].
 
 **최근 주요 마일스톤** (전체 패치노트: [`CHANGELOG.md`](CHANGELOG.md))
 
@@ -188,12 +188,12 @@ stateDiagram-v2
 
 **핵심 제어 법칙 요약** (`recovery_params.yaml` 기본값 기준)
 
-- **회전 정렬 (`|e_θ| > 0.12 rad`)**: $v = 0$, $\omega = \mathrm{clamp}(1.40 \cdot e_\theta,\; \pm 0.65)$
-- **하이브리드 연속 추종 (`BACKTRACKING_HYBRID`, 기본 활성)**: Lookahead 거리 $L_d = \mathrm{clip}(d_{\text{target}}, 0.25, 0.45)\,\text{m}$ 기반 Regulated Pure Pursuit($\kappa = 2\sin\alpha / L_d$, $v_{\text{reg}} = \mathrm{clip}(v_{\max} / (1 + 0.6|\kappa|), 0.14, 0.20)$)와 로컬 `A*`·Context-RL(또는 TD3) 출력을 블렌딩한다 (`d_front <= 0.42 m` 시 TD3 `0.85·ω_TD3 + 0.15·ω_PP`, 평시 `0.55·ω_PP + 0.45·ω_TD3`; Phase 4에서는 4-Ch Homotopy-RL과 명목 일관성 가드 적용).
-- **레거시 직진 단계 (`BACKTRACKING_TRANSLATE`, `enable_hybrid_tracking=false`)**: $v = \mathrm{clamp}(0.60 \cdot d,\; 0.03,\; 0.20)$, $\omega = \mathrm{clamp}(0.5 \cdot 1.40 \cdot e_\theta,\; \pm 0.65)$
-- **Phase 4 안전 차폐 · 시공간 스케줄링 (`enable_dynamic_tracker:=true`, `enable_cbf_safety_shield:=true`)**: `BACKTRACKING_HYBRID`에서 `CV+Harmonic IMM`이 5 Hz 스캔 동기 갱신 및 10 Hz 비파괴 외삽을 수행하고, 협소 개구부 횡단(`CrossingLaneScheduler`, 우선 분기) 또는 광폭 회랑 축방향 스윕 연성 비용맵(`w_band = 3.8`)과 4-Ch RL이 명목 속도 $(v_{\text{ref}}, \omega_{\text{ref}})$를 생성하면 최후단 **2-Circle Soft CBF-QP**(`10.0 Hz`, `mean 0.407 ms`)가 안전 투영을 적용한다.
-- **2D LiDAR ICP 스캔 매칭**: 경유지 `45 cm` (`scan_match_max_dist_m: 0.45`) 이내에서 저장 스캔과 현재 스캔을 SVD ICP로 정합해 `/odom` → 보정 좌표계 SE(2) 오프셋에 상보필터($\alpha = 0.40$)로 반영한다. Phase 4(`Step A-2`)는 시작 앵커(`is_start_match`)에서 순수 센서·ICP 관측만으로 오염 스캔(`0.12 m / 0.16 m`, `corr_y` 차단)과 정상 고품질 스캔(`0.38 m / 0.42 m`, `corr_y` 허용)을 2분기한다.
-- **ArUco 도킹 수렴 및 세이프티 가드**: $|Z - 0.20| \le 0.02\,\text{m}$, $|X| \le 0.02\,\text{m}$, $|\text{yaw}| \le 0.05\,\text{rad}$를 10프레임 연속 만족 시 완료 (`use_aruco_docking`은 시뮬 YAML 기본 `false`, `sim.py --yolo` 및 실차 프로파일 `true`). 마커 미감지 시 10.0 s 후 정지 및 `MISSION_COMPLETE` 전이 (제어기 12.0 s 2차 백업).
+- **회전 정렬 (`|e_θ| > 0.12 rad`)**: $`v = 0`$, $`\omega = \mathrm{clamp}(1.40 \cdot e_\theta,\; \pm 0.65)`$
+- **하이브리드 연속 추종 (`BACKTRACKING_HYBRID`, 기본 활성)**: Lookahead 거리 $`L_d = \mathrm{clip}(d_{\text{target}}, 0.25, 0.45)\,\text{m}`$ 기반 Regulated Pure Pursuit[^macenski2023] ($`\kappa = 2\sin\alpha / L_d`$, $`v_{\text{reg}} = \mathrm{clip}(v_{\max} / (1 + 0.6\lvert\kappa\rvert), 0.14, 0.20)`$)와 로컬 `A*`·Context-RL(또는 TD3) 출력을 블렌딩한다 (`d_front <= 0.42 m` 시 TD3 `0.85·ω_TD3 + 0.15·ω_PP`, 평시 `0.55·ω_PP + 0.45·ω_TD3`; Phase 4에서는 4-Ch Homotopy-RL과 명목 일관성 가드 적용).
+- **레거시 직진 단계 (`BACKTRACKING_TRANSLATE`, `enable_hybrid_tracking=false`)**: $`v = \mathrm{clamp}(0.60 \cdot d,\; 0.03,\; 0.20)`$, $`\omega = \mathrm{clamp}(0.5 \cdot 1.40 \cdot e_\theta,\; \pm 0.65)`$
+- **Phase 4 안전 차폐 · 시공간 스케줄링 (`enable_dynamic_tracker:=true`, `enable_cbf_safety_shield:=true`)**: `BACKTRACKING_HYBRID`에서 `CV+Harmonic IMM`이 5 Hz 스캔 동기 갱신 및 10 Hz 비파괴 외삽을 수행하고, 협소 개구부 횡단(`CrossingLaneScheduler`, 우선 분기) 또는 광폭 회랑 축방향 스윕 연성 비용맵(`w_band = 3.8`)과 4-Ch RL이 명목 속도 $`(v_{\text{ref}}, \omega_{\text{ref}})`$를 생성하면 최후단 **2-Circle Soft CBF-QP**(`10.0 Hz`, `mean 0.407 ms`)가 안전 투영을 적용한다.
+- **2D LiDAR ICP 스캔 매칭**: 경유지 `45 cm` (`scan_match_max_dist_m: 0.45`) 이내에서 저장 스캔과 현재 스캔을 SVD[^arun1987] ICP[^besl1992]로 정합해 `/odom` → 보정 좌표계 SE(2) 오프셋에 상보필터($`\alpha = 0.40`$)로 반영한다. Phase 4(`Step A-2`)는 시작 앵커(`is_start_match`)에서 순수 센서·ICP 관측만으로 오염 스캔(`0.12 m / 0.16 m`, `corr_y` 차단)과 정상 고품질 스캔(`0.38 m / 0.42 m`, `corr_y` 허용)을 2분기한다.
+- **ArUco[^garrido2014] + `solvePnP`[^collins2014] 도킹 수렴 및 세이프티 가드**: $`\lvert Z - 0.20\rvert \le 0.02\,\text{m}`$, $`\lvert X\rvert \le 0.02\,\text{m}`$, $`\lvert\text{yaw}\rvert \le 0.05\,\text{rad}`$를 10프레임 연속 만족 시 완료 (`use_aruco_docking`은 시뮬 YAML 기본 `false`, `sim.py --yolo` 및 실차 프로파일 `true`). 마커 미감지 시 10.0 s 후 정지 및 `MISSION_COMPLETE` 전이 (제어기 12.0 s 2차 백업).
 
 ---
 
@@ -213,7 +213,7 @@ Phase 4는 Phase 3 Clean 150-Trial 감사에서 식별된 두 핵심 병목(① 
 - **트랙별 `cbf_v_min` 정합**: 학습 환경과 실전 CBF-QP의 후진 하한을 일치시킨다 — **`Sim v4.4` (`cbf_v_min = -0.06 m/s`)**, **`Real TB3 v3` (`cbf_v_min = -0.08 m/s`)**.
 - **후방 생존자 `sem_prox` 방향 감쇠** ([`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2601-L2658)): 복귀 개시 시 이미 로봇 후방에 위치한 조난자(`cos <= -0.35`)의 방향 가중치 `dir_w`를 `0`으로 선형 감쇠해 불필요한 `sem_prox` 포화와 명목 일관성 가드 해제를 차단한다.
 
-**V100 Dual-Track 4-Ch CPPO 학습 및 배포 ONNX 요약** — Tesla V100 32GB에서 각 트랙당 3시드 × `22.12M` = **`66.36M` steps** 학습 후 DAgger 증류로 추출 ([`phase4_cppo_v4_4_full_training_summary.json`](benchmark_results/phase4_cppo_v4_4_full_training_summary.json), [`phase4_cppo_v3_training_summary.json`](benchmark_results/phase4_cppo_v3_training_summary.json)):
+**V100 Dual-Track 4-Ch CPPO[^schulman2017] 학습 및 배포 ONNX 요약** — Tesla V100 32GB에서 각 트랙당 3시드 × `22.12M` = **`66.36M` steps** 학습 후 DAgger[^ross2011] 증류로 추출 ([`phase4_cppo_v4_4_full_training_summary.json`](benchmark_results/phase4_cppo_v4_4_full_training_summary.json), [`phase4_cppo_v3_training_summary.json`](benchmark_results/phase4_cppo_v3_training_summary.json)):
 
 | 트랙 (배포 ONNX 모델) | 버전 / `cbf_v_min` | 크기 / 구조 (`dim`) | 비퇴행<br>`max_abs_diff` | TEST Unseen SR<br>(CBF OFF / ON) | TEST Safe SR<br>(CBF OFF / ON) | Low-Obs CF<br>(CBF ON) | x86 CPU 지연<br>(mean / p95) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -224,68 +224,81 @@ Phase 4는 Phase 3 Clean 150-Trial 감사에서 식별된 두 핵심 병목(① 
 
 ### 2.2 2-Circle Soft CBF-QP 실시간 안전 필터 ([`cbf_safety_shield.py`](src/disaster_recovery/disaster_recovery/cbf_safety_shield.py))
 
-Ames et al. (2017)의 **연속시간 제어 장벽 함수(Zeroing CBF, ZCBF)** 를 TurtleBot3 Burger 차체 기하에 맞춘 전·후 2-원 커버링으로 정식화하고, **10 Hz 제어 주기**($\Delta t = 0.1\,\text{s}$, $\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} < 1$)로 매 스텝 적용한다.
+**연속시간 제어 장벽 함수(Zeroing CBF, ZCBF)**[^ames2017]를 TurtleBot3 Burger 차체 기하에 맞춘 전·후 2-원 커버링으로 정식화하고, **10 Hz 제어 주기**($`\Delta t = 0.1\,\text{s}`$, $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} < 1`$)로 매 스텝 적용한다.
 
-- **전·후 오프셋 원 중심 및 차동구동 속도** ($i \in \{f, r\}$, 반경 $r_c = 0.098\,\text{m}$):
+- **전·후 오프셋 원 중심 및 차동구동 속도** ($`i \in \{f, r\}`$, 반경 $`r_c = 0.098\,\text{m}`$):
 
-$$
-p_i(x) = \begin{bmatrix} x_r + l_i \cos\theta \\ y_r + l_i \sin\theta \end{bmatrix}, \qquad \dot{p}_i(x, u) = \begin{bmatrix} v\cos\theta - l_i\omega\sin\theta \\ v\sin\theta + l_i\omega\cos\theta \end{bmatrix}
-$$
+  ```math
+  p_i(x) = \begin{bmatrix} x_r + l_i \cos\theta \\ y_r + l_i \sin\theta \end{bmatrix}, \qquad \dot{p}_i(x, u) = \begin{bmatrix} v\cos\theta - l_i\omega\sin\theta \\ v\sin\theta + l_i\omega\cos\theta \end{bmatrix}
+  ```
 
-여기서 $l_f = +0.020\,\text{m}$, $l_r = -\text{cbf\_rear\_offset\_m} = -0.060\,\text{m}$이다.
+  여기서 $`l_f = +0.020\,\text{m}`$, $`l_r = -0.060\,\text{m}`$ (`cbf_rear_offset_m = 0.060`)이다.
 
 - **제어 장벽 함수 및 동적 장애물 속도항 포함 시간 미분**:
 
-$$
-h_{ij}(x, t) = \bigl\lVert p_i(x) - o_j(t) \bigr\rVert^2 - r_{\text{safe},j}^2, \qquad \dot{h}_{ij}(x, u, t) = 2\bigl(p_i(x) - o_j(t)\bigr)^\top\bigl(\dot{p}_i(x, u) - \dot{o}_j(t)\bigr)
-$$
+  ```math
+  h_{ij}(x, t) = \bigl\lVert p_i(x) - o_j(t) \bigr\rVert^2 - r_{\text{safe},j}^2, \qquad \dot{h}_{ij}(x, u, t) = 2\bigl(p_i(x) - o_j(t)\bigr)^\top\bigl(\dot{p}_i(x, u) - \dot{o}_j(t)\bigr)
+  ```
 
-- **쌍별 독립 완화 변수 기반 2-Circle Soft CBF-QP**: 구현에서는 두 원 $i \in \{f, r\}$ 간 완화 변수를 공유하지 않고 각 $(i, j)$ 제약 행마다 독립 완화 변수 $\delta_{ij} \ge 0$을 정의한다(전방 원 조향 지렛대 비대칭 보정을 위해 $p_{\delta,fj} = 2\,p_{\delta,rj}$ 부여).
+- **쌍별 독립 완화 변수 기반 2-Circle Soft CBF-QP**: 구현에서는 두 원 $`i \in \{f, r\}`$ 간 완화 변수를 공유하지 않고 각 $`(i, j)`$ 제약 행마다 독립 완화 변수 $`\delta_{ij} \ge 0`$을 정의한다(전방 원 조향 지렛대 비대칭 보정을 위해 $`p_{\delta,fj} = 2\,p_{\delta,rj}`$ 부여).
 
-$$
-\min_{u = (v, \omega),\; \delta_{ij} \ge 0} \; w_v (v - v_{\text{ref}})^2 + w_\omega (\omega - \omega_{\text{ref}})^2 + \sum_{i \in \{f, r\}} \sum_j p_{\delta,ij}\,\delta_{ij}^2
-$$
+  ```math
+  \min_{u = (v, \omega),\; \delta_{ij} \ge 0} \; w_v (v - v_{\text{ref}})^2 + w_\omega (\omega - \omega_{\text{ref}})^2 + \sum_{i \in \{f, r\}} \sum_j p_{\delta,ij}\,\delta_{ij}^2
+  ```
 
-$$
-\text{s.t.} \quad \dot{h}_{ij}(x, u, t) + \gamma_j\,h_{ij}(x, t) \ge -\delta_{ij}, \qquad v \in [v_{\min}, v_{\max}], \qquad |\omega| \le \omega_{\max}
-$$
+  ```math
+  \text{s.t.} \quad \dot{h}_{ij}(x, u, t) + \gamma_j\,h_{ij}(x, t) \ge -\delta_{ij}, \qquad v \in [v_{\min}, v_{\max}], \qquad \lvert\omega\rvert \le \omega_{\max}
+  ```
 
 - **계층별 감쇠율 및 실시간 풀이**:
-  - 감쇠율 계층: $\gamma_{\text{dyn}} = 3.0 < \gamma_{\text{static}} = 6.0 \le \gamma_{\text{gas}} = 8.0\,\text{s}^{-1}$ (10 Hz 실행 시 $\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} < 1$; 코드 구현에서는 주기 불변 계수 $\tilde{\gamma}_j(\Delta t) = (1 - e^{-\gamma_j \Delta t})/\Delta t$ 및 스텝 간 곡률·슬립 여유항 $\varepsilon_{\Delta t,\text{slip},ij}$ 반영).
-  - 비대칭 가중치 $w_v = 1.0$, $w_\omega = 0.05$, 0.10 m 복셀 최근접 16점 다운샘플링, 완화 변수 해석적 소거 후 Pure-NumPy $2\times 2$ PDAS(Semismooth Newton) + Armijo 선탐색으로 **`Step B-4` 100-Trial 실측 `cbf_mean = 0.407 ms` / `cbf_max = 1.941 ms` (`< 2.0 ms`)** 를 달성했다.
+  - 감쇠율 계층: $`\gamma_{\text{dyn}} = 3.0 < \gamma_{\text{static}} = 6.0 \le \gamma_{\text{gas}} = 8.0\,\text{s}^{-1}`$ (10 Hz 실행 시 $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} < 1`$; 코드 구현에서는 주기 불변 계수 $`\tilde{\gamma}_j(\Delta t) = (1 - e^{-\gamma_j \Delta t})/\Delta t`$ 및 스텝 간 곡률·슬립 여유항 $`\varepsilon_{\Delta t,\text{slip},ij}`$ 반영).
+  - 비대칭 가중치 $`w_v = 1.0`$, $`w_\omega = 0.05`$, 0.10 m 복셀 최근접 16점 다운샘플링, 완화 변수 해석적 소거 후 Pure-NumPy $`2\times 2`$ PDAS(Semismooth Newton) + Armijo 선탐색으로 **`Step B-4` 100-Trial 실측 `cbf_mean = 0.407 ms` / `cbf_max = 1.941 ms` (`< 2.0 ms`)** 를 달성했다.
 - **`prefer_no_reverse` · Ch2 `mq2_escape` 분기 · 초근접 광선 클램프**:
-  - `prefer_no_reverse`: 협소 교차 `HOLD`/`DASH` 중 안전 경계($h \ge 0$)에서 불필요한 후진을 차단하되 $h < 0$ 침범 시 비상 후진을 보존한다.
-  - **`mq2_escape` 예외 분기**: `GAS_HAZARD` 클래스 전용(`person`/`AUDIO_DISTRESS` 제외)이면서 장벽 침범($h_{\min} < 0$)이 발생한 경우 아래 두 분기 중 하나를 만족할 때만 발동한다(여기서 $h_r$은 가스 구역 반경 기본 `0.55 m`, $r_c = 0.098\,\text{m}$는 차체 커버링 원 반경, $m_{\text{sem}} = 0.05\,\text{m}$는 시맨틱 안전 여유 반경 `semantic_margin`):
-    1. **로컬 MQ-2 실측 가스 구역**: 로봇 중심 거리 $d < h_r$
-    2. **캐시된 원격 가스 구역**: 깊은 내부 $d < \mathrm{clip}\bigl(h_r - r_c - m_{\text{sem}},\; 0.50\,h_r,\; 0.75\,h_r\bigr)$
-    - 외곽 패딩 구간($h_r \le d < r_{\text{safe}}$)에서는 일반 Ch2 CBF 반발을 유지해 오발동을 원천 차단하며, `_select_safe_lifo_waypoint`가 가스 구역을 가로지르는 현(chord) 경로를 금지한다.
-  - **초근접 광선 래치 및 원자적 초기화**: `_apply_near_ray_latch`가 LDS-01 사각지대 초근접 양수 반환($0 < r < 0.120\,\text{m}$)을 `0/inf/nan` 드롭아웃과 구분해 `0.120 m`로 클램프·래치하고, 에피소드 전환 시 [`cb_reset_episode`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2776-L2791)가 트래커·CBF·스케줄러·시맨틱 캐시를 원자적으로 초기화한다.
+  - `prefer_no_reverse`: 협소 교차 `HOLD`/`DASH` 중 안전 경계($`h \ge 0`$)에서 불필요한 후진을 차단하되 $`h < 0`$ 침범 시 비상 후진을 보존한다.
+  - **`mq2_escape` 예외 분기**: `GAS_HAZARD` 클래스 전용(`person`/`AUDIO_DISTRESS` 제외)이면서 장벽 침범($`h_{\min} < 0`$)이 발생한 경우 아래 두 분기 중 하나를 만족할 때만 발동한다(여기서 $`h_r`$은 가스 구역 반경 기본 `0.55 m`, $`r_c = 0.098\,\text{m}`$는 차체 커버링 원 반경, $`m_{\text{sem}} = 0.05\,\text{m}`$는 시맨틱 안전 여유 반경 `semantic_margin`):
+    1. **로컬 MQ-2 실측 가스 구역**: 로봇 중심 거리 $`d < h_r`$
+    2. **캐시된 원격 가스 구역**: 깊은 내부 $`d < \mathrm{clip}\bigl(h_r - r_c - m_{\text{sem}},\; 0.50\,h_r,\; 0.75\,h_r\bigr)`$
+    - 외곽 패딩 구간($`h_r \le d < r_{\text{safe}}`$)에서는 일반 Ch2 CBF 반발을 유지해 오발동을 원천 차단하며, `_select_safe_lifo_waypoint`가 가스 구역을 가로지르는 현(chord) 경로를 금지한다.
+  - **초근접 광선 래치 및 원자적 초기화**: `_apply_near_ray_latch`가 LDS-01 사각지대 초근접 양수 반환($`0 < r < 0.120\,\text{m}`$)을 `0/inf/nan` 드롭아웃과 구분해 `0.120 m`로 클램프·래치하고, 에피소드 전환 시 [`cb_reset_episode`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2776-L2791)가 트래커·CBF·스케줄러·시맨틱 캐시를 원자적으로 초기화한다.
 
 ---
 
 ### 2.3 5 Hz 스캔 / 10 Hz 비파괴 외삽 CV+Harmonic IMM & Option 1 정적 벽체 조각 공선성 필터 ([`dynamic_tracker.py`](src/disaster_recovery/disaster_recovery/dynamic_tracker.py))
 
-Blom & Bar-Shalom (1988)의 상호작용 다중 모델(IMM)을 실기 `LDS-01` 스캔 사양(`5 Hz`)과 제어 주기(`10 Hz`)에 맞춰 등속(CV) + 1D 조화왕복(Harmonic) 2-모델 경량 구조로 구현했다.
+상호작용 다중 모델(IMM)[^blom1988]을 실기 `LDS-01` 스캔 사양(`5 Hz`)과 제어 주기(`10 Hz`)에 맞춰 등속(CV) + 1D 조화왕복(Harmonic) 2-모델 경량 구조로 구현했다.
 
 - **5 Hz 스캔 게이팅 & 10 Hz 비파괴 외삽**: `scan.header.stamp`가 전진할 때만 관측 갱신(5 Hz)하고, 중간 제어 틱(10 Hz)에서는 내부 공분산·이력을 변형하지 않고 비파괴 외삽한다.
 - **Option 1 정적 벽체 조각 공선성 필터(`_is_static_wall_fragment`) & 회전 순변위 게이트**:
-  - 연속 정적 벽체에서 사선 광선 카빙으로 떨어져 나온 조각을 양단 정적 인접성·공분산 평탄도(`spread_ratio < 0.008`)·연장 현 길이로 $O(1)$-$O(k)$ 기각한다.
+  - 연속 정적 벽체에서 사선 광선 카빙으로 떨어져 나온 조각을 양단 정적 인접성·공분산 평탄도(`spread_ratio < 0.008`)·연장 현 길이로 $`O(1)`$-$`O(k)`$ 기각한다.
   - 회전 가드 활성 시 트랙 확정 요구 순변위를 `max(confirm_min_disp_m, 0.25 m)`로 상향해 제자리 회전 중 정적 벽체·기둥 오탐을 제거했다(정적 시맨틱 월드 동적 오탐 **`2 → 0건`**).
-- **장기 4.5 s 궤적 예측 정밀도**: 5 Hz 잡음 LiDAR 기준 $\tau = 4.5\,\text{s}$ 장기 예측 FDE `4.4 mm` (`crossfire`형, $A=0.38\,\text{m},\,\omega=0.95\,\text{rad/s}$) / `11.4 cm` (`gauntlet`형, $A=0.93\,\text{m},\,\omega=0.45\,\text{rad/s}$) 수준으로 수렴하며 단위 테스트(`test_imm_harmonic_fit_and_45s_rollout_accuracy`)에서 매 틱 `< 0.50 ms` 이내 검증을 통과한다.
+- **장기 4.5 s 궤적 예측 정밀도**: 5 Hz 잡음 LiDAR 기준 $`\tau = 4.5\,\text{s}`$ 장기 예측 FDE `4.4 mm` (`crossfire`형, $`A=0.38\,\text{m},\,\omega=0.95\,\text{rad/s}`$) / `11.4 cm` (`gauntlet`형, $`A=0.93\,\text{m},\,\omega=0.45\,\text{rad/s}`$) 수준으로 수렴하며 단위 테스트(`test_imm_harmonic_fit_and_45s_rollout_accuracy`)에서 매 틱 `< 0.50 ms` 이내 검증을 통과한다.
 
 ---
 
 ### 2.4 기하 조건부 시공간 회피 분리 (`CrossingLaneScheduler` + 축방향 스윕/시맨틱 A\*)
 
-Fiorini & Shiller (1998)의 속도 장애물 시공간 회피 원리에 기반해, 하드코딩된 월드 좌표나 시나리오명 없이 동적 장애물 주축 단위벡터 $\hat{u}$, 로봇 진행 방향(지역 $\hat{d}_{\text{path}}$ · 거시 $\hat{d}_{\text{macro}}$), 로컬 점유 격자 개구부 폭만으로 아래 우선순위에 따라 회피 전략을 자동 분기한다.
+속도 장애물 시공간 회피 원리[^fiorini1998]에 기반해, 하드코딩된 월드 좌표나 시나리오명 없이 동적 장애물 주축 단위벡터 $`\hat{u}`$, 로봇 진행 방향(지역 $`\hat{d}_{\text{path}}`$ · 거시 $`\hat{d}_{\text{macro}}`$), 로컬 점유 격자 개구부 폭만으로 아래 우선순위에 따라 회피 전략을 자동 분기한다.
 
 1. **1순위 (우선 분기) — 협소 개구부 횡단 (`CrossingLaneScheduler`, [`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L683-L777))**:
-   - **발동 조건**: 로컬 격자에서 좌·우 정적 벽체가 모두 검출되고 **개구부 폭 `< 1.85 m`** 이며, 횡단 교차 조건($|\hat{d}_{\text{path}} \cdot \hat{u}| \le 0.55$ 및 $|\hat{d}_{\text{macro}} \cdot \hat{u}| \le 0.60$)을 충족할 때 최우선 분기하여 명목 속도 $(v_{\text{ref}}, \omega_{\text{ref}})$를 직접 생성한다 (`dynamic_crossfire_alley`형).
-   - **동작**: 좌·우 벽 이격 $\ge 0.17\,\text{m}$인 2D 양측 측면 레인(표준 협곡 $y = \pm 0.38\,\text{m}$, 벽 이격 $0.195\,\text{m}$)을 산출해 사전 정렬(`APPROACH`) → 정지 대기(`HOLD`, 전주기 위상 탐색으로 안전 출발 창 `33.9%` · 최악 대기 `2.19 s`) → 연속 돌파(`DASH`)를 수행한다.
+   - **발동 조건**: 로컬 격자에서 좌·우 정적 벽체가 모두 검출되고 **개구부 폭 `< 1.85 m`** 이며, 횡단 교차 조건($`\lvert\hat{d}_{\text{path}} \cdot \hat{u}\rvert \le 0.55`$ 및 $`\lvert\hat{d}_{\text{macro}} \cdot \hat{u}\rvert \le 0.60`$)을 충족할 때 최우선 분기하여 명목 속도 $`(v_{\text{ref}}, \omega_{\text{ref}})`$를 직접 생성한다 (`dynamic_crossfire_alley`형).
+   - **동작**: 좌·우 벽 이격 $`\ge 0.17\,\text{m}`$인 2D 양측 측면 레인(표준 협곡 $`y = \pm 0.38\,\text{m}`$, 벽 이격 $`0.195\,\text{m}`$)을 산출해 사전 정렬(`APPROACH`) → 정지 대기(`HOLD`, 전주기 위상 탐색으로 안전 출발 창 `33.9%` · 최악 대기 `2.19 s`) → 연속 돌파(`DASH`)를 수행한다.
    - **Option 1 기아 방지**: 구역 반경 `0.85 m` 내 누적 HOLD 상한 `max_zone_hold_s = 14.0 s` 및 해제 쿨다운 `zone_cooldown_s = 4.0 s`를 적용해 교착·기아를 차단한다.
+
+   > [!TIP]
+   > **인터랙티브 2D 측면 레인 · IMM 위상 스케줄링 시뮬레이터 (GitHub Pages 라이브 데모)**
+   >
+   > [![2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](docs/images/evidence_phase4/crossing_lane_simulator_preview.png)](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html)
+   >
+   > 🔗 **브라우저에서 직접 실행하기**: [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html) (위 미리보기 이미지 클릭 시 이동)
+   >
+   > **3단계 원리 체험 가이드:**
+   > 1. **`1D 중앙선 + IMM (기존)`**: 중앙선($`y = 0`$)에서 대기할 때 안전 창이 `0%`에 수렴해 영구 데드락에 빠지는 현상을 확인한다.
+   > 2. **`반응형 + 등속 CV`**: 조화 왕복 장애물을 직선 등속으로 오인 예측해 게이트 돌파 중 충돌하는 현상을 확인한다.
+   > 3. **`2D 측면 레인 + IMM (신규)`**: 양측 측면 레인($`y = \pm 0.38\,\text{m}`$) 사전 정렬과 IMM 위상 출발로 시공간 안전 창이 열리며 무충돌 통과하는 과정을 확인한다 (`v_obs` 슬라이더 및 `초기 위상 바꿔 재실행`으로 민감도 확인).
+
 2. **2순위 — 광폭 회랑 정면 왕복 (축방향 스윕 연성 비용맵, [`local_grid_planner.py`](src/disaster_recovery/disaster_recovery/local_grid_planner.py#L457-L567))**:
-   - **발동 조건**: 협소 개구부 스케줄러가 비활성이고 정면 왕복 조건($|\hat{d}_{\text{path}} \cdot \hat{u}| \ge 0.65$, 진폭 $\ge 0.06\,\text{m}$)을 충족하는 측방 우회 가능 회랑에서 작동한다 (`dynamic_gauntlet`형).
-   - **동작**: 반폭 $\text{band\_half\_w} = r_{\text{track}} + 0.34 \approx 0.52\,\text{m}$ (여기서 $r_{\text{track}} = \max(0.10\,\text{m},\, r_{\text{obs}})$는 IMM이 추정한 동적 장애물 트랙의 물리 반경으로, 표준 동적 기둥 기준 약 `0.18 m`), 가중치 `w_band = 3.8 (> max_soft 3.6)`의 축방향 스윕 연성 비용맵을 부과해 `A*`가 측면 안전 차선으로 이탈하도록 유도한다.
+   - **발동 조건**: 협소 개구부 스케줄러가 비활성이고 정면 왕복 조건($`\lvert\hat{d}_{\text{path}} \cdot \hat{u}\rvert \ge 0.65`$, 진폭 $`\ge 0.06\,\text{m}`$)을 충족하는 측방 우회 가능 회랑에서 작동한다 (`dynamic_gauntlet`형).
+   - **동작**: 반폭 `band_half_w` = $`r_{\text{track}} + 0.34 \approx 0.52\,\text{m}`$ (여기서 $`r_{\text{track}} = \max(0.10\,\text{m},\, r_{\text{obs}})`$는 IMM이 추정한 동적 장애물 트랙의 물리 반경으로, 표준 동적 기둥 기준 약 `0.18 m`), 가중치 `w_band = 3.8 (> max_soft 3.6)`의 축방향 스윕 연성 비용맵을 부과해 `A*`가 측면 안전 차선으로 이탈하도록 유도한다.
    - 정면 근접 폐쇄(`d_dyn < 0.85 m`, 접근 속도 `closing > 0.25 m/s`) 감지 시 선속도 상한을 `0.09 m/s`로 제한한다(`Step B-4` 축방향 비용맵 + IMM + 스케줄러 총 추가 연산 지연 `0.3283 ms < 1.0 ms`).
 3. **시맨틱 미션 A\* 비용 연동**: `recovery_params.yaml` 및 `recovery_params_real.yaml` 기본값은 비시맨틱 15-시나리오 재현성 보존을 위해 `enable_semantic_astar_cost: false`를 유지하며, 시맨틱 미션 런치·벤치마크에서만 CLI로 `true`를 주입한다.
 
@@ -393,6 +406,8 @@ Fiorini & Shiller (1998)의 속도 장애물 시공간 회피 원리에 기반�
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence_phase4/dynamic_crossfire_sim_seed2228_3d.gif" width="100%" alt="[GIF] Phase 4 dynamic_crossfire_alley Sim 3D"> | <img src="docs/images/evidence_phase4/smoke_lidar_real_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 smoke_lidar_corruption Real 3D"> | <img src="docs/images/evidence_phase4/u_pocket_trap_sim_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 u_pocket_trap Sim 3D"> |
 
+▶ 위 `dynamic_crossfire_alley` 횡단 회피 원리를 브라우저에서 직접 조작해 보기: [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html)
+
 | `[GIF 3D]` `dynamic_gauntlet + Real`<br>(Seed 2733 · `117.2 s` · 오차 `2.25 cm` · `min_scan 0.134 m`) | `[GIF 2D]` `dynamic_gauntlet + Real` (2D 경량 보완)<br>(Seed 2733 · 축방향 스윕 회피) | `[GIF 2D]` `collapsed + Sim` (2D 경량 보완)<br>(Seed 2329 · `104.0 s` · 오차 `2.54 cm` · `min_scan 0.198 m`) |
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733_3d.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 3D"> | <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 2D"> | <img src="docs/images/evidence_phase4/collapsed_sim_seed2329.gif" width="100%" alt="[GIF] Phase 4 collapsed Sim 2D"> |
@@ -437,7 +452,7 @@ Fiorini & Shiller (1998)의 속도 장애물 시공간 회피 원리에 기반�
 | **Phase 2-B Strict Clean** (`sim_policy_student.onnx`, 1-Ch) | **`96/150` (`64.0%`)** | `140/150` (`93.3%`) | `54건` (`debris=10`, `lidar=53`) | **`79.72 s`** (`109.00 s`) | `9.05 cm` (`38.85 cm`) | **`12.18 m`** |
 | **Phase 3 Option 2 Clean** (`sim_policy_student_semantic_v3.onnx`, 3-Ch) | **`96/150` (`64.0%`)** | **`141/150` (`94.0%`)** | `54건` (`debris=8`, `lidar=53`) | `81.57 s` (`106.97 s`) | `9.08 cm` (`43.02 cm`) | `12.48 m` |
 
-- **Phase 4 개발 동기**: Option 2는 비시맨틱 환경 완전 비퇴행(`96/150 = 64.0%`, `max_abs_diff = 0.0`)을 입증했으나, 도착률(`94.0%`) 대비 엄격 무충돌 격차의 대부분이 근접 `lidar_collision`(`53건`)과 동적 교차 회피 부재(`dynamic_crossfire_alley 0/10`)에서 기인함이 확인되어 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-쇼케이스)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
+- **Phase 4 개발 동기**: Option 2는 비시맨틱 환경 완전 비퇴행(`96/150 = 64.0%`, `max_abs_diff = 0.0`)을 입증했으나, 도착률(`94.0%`) 대비 엄격 무충돌 격차의 대부분이 근접 `lidar_collision`(`53건`)과 동적 교차 회피 부재(`dynamic_crossfire_alley 0/10`)에서 기인함이 확인되어 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
 
 ---
 
@@ -503,8 +518,8 @@ Fiorini & Shiller (1998)의 속도 장애물 시공간 회피 원리에 기반�
 
 #### (1) 단안 RGB-2D LiDAR 투영 퓨전 & 통신 단절 캐시
 
-- **선행 논문 수식 3 오타 정정 & 270° CCW 역변환**: 이은원·김진현(2025) 수식 (3)의 `X · f_y` 오타를 `Y · f_y` ($v = (Y \cdot f_y) / Z + c_y$)로 바로잡고, 실차 카메라 90° 시계방향 장착에 맞춘 270° CCW 역변환(`unrotate_point`, `unrotate_bbox_xyxy`)을 정합했다 ([`semantic_mapper_core.py`](src/disaster_recovery/disaster_recovery/semantic_mapper_core.py)).
-- **전경 클러스터링(`+0.25 m`) & 영구 아티팩트 저장**: 바운딩 박스 가로 중앙 70% 내 LaserScan 투영점 중 $Z \le \min(Z) + 0.25\,\text{m}$ 전경 클러스터 중앙값으로 배경 벽면 오인을 차단하고, `/semantic_map/save_map` 호출 시 `raw_map.png`, `raw_map.yaml`, `semantic_objects.json`, `semantic_map_overlay.png`를 원자적으로 저장한다 ([`semantic_map_node.py`](src/disaster_recovery/disaster_recovery/semantic_map_node.py)).
+- **선행 논문 수식 3 오타 정정 & 270° CCW 역변환**: 선행 2D 시맨틱 SLAM 연구[^lee2025]의 수식 (3) `X · f_y` 오타를 `Y · f_y` ($`v = (Y \cdot f_y) / Z + c_y`$)로 바로잡고, 실차 카메라 90° 시계방향 장착에 맞춘 270° CCW 역변환(`unrotate_point`, `unrotate_bbox_xyxy`)을 정합했다 ([`semantic_mapper_core.py`](src/disaster_recovery/disaster_recovery/semantic_mapper_core.py)).
+- **전경 클러스터링(`+0.25 m`) & 영구 아티팩트 저장**: 바운딩 박스 가로 중앙 70% 내 LaserScan 투영점 중 $`Z \le \min(Z) + 0.25\,\text{m}`$ 전경 클러스터 중앙값으로 배경 벽면 오인을 차단하고, `/semantic_map/save_map` 호출 시 `raw_map.png`, `raw_map.yaml`, `semantic_objects.json`, `semantic_map_overlay.png`를 원자적으로 저장한다 ([`semantic_map_node.py`](src/disaster_recovery/disaster_recovery/semantic_map_node.py)).
 - **통신 단절 캐시 동작**: Outbound 중 Host PC의 `YOLO26n` + `semantic_map_node`가 `/semantic_map/cached_objects`로 온보드 `SemanticObjectCache`에 실시간 백업하며, 통신 단절 후에도 조난자(`r=0.55 m`)·저상 장애물(`Ch1`)·가스(`Ch2`) 좌표가 유지되고 복귀 중 신규 유독가스는 온보드 MQ-2(`/gas/level`)가 [`cb_gas()`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2844-L2860)로 즉시 추가한다.
 
 ```mermaid
@@ -536,29 +551,29 @@ sequenceDiagram
 | 비교 항목 | Option 1: Hard Channel Gating<br>(Dual-ONNX 조건부 스위칭) | Option 2: Frozen Backbone + Zero-Gated Residual + 후단 Safety Shield (**채택**) |
 | :--- | :--- | :--- |
 | **구조** | 제어기가 매 스텝 `Ch1/Ch2` 활성 여부로 1-Ch / 3-Ch ONNX 교차 호출 | 단일 ONNX 내부에 동결 Phase 2-B 1-Ch 백본 + Pre-Tanh 잔차 어댑터 + 후단 25-ray `SemanticCorridorSafetyHead` 직렬 결합 (`--arch frozen_residual`, `12×12×3 + 544 = 976`차원) |
-| **비시맨틱 구간 (`Ch1=Ch2=0`)** | 1-Ch ONNX 직접 호출 (`max_abs_diff = 0.0`) | $g_{\text{res}} = g_{\text{safe}} = 0$으로 잔차·쉴드·시맨틱 기울기 모두 소거 (`non_regression_max_abs_diff = 0.0`) |
+| **비시맨틱 구간 (`Ch1=Ch2=0`)** | 1-Ch ONNX 직접 호출 (`max_abs_diff = 0.0`) | $`g_{\text{res}} = g_{\text{safe}} = 0`$으로 잔차·쉴드·시맨틱 기울기 모두 소거 (`non_regression_max_abs_diff = 0.0`) |
 | **경계 연속성 / 배포** | 1.8×1.8 m 패치 경계 하드 스위칭 / ONNX 2개 관리 | ONNX 내부 `pre-tanh` 연속 램프 + 단일 ONNX (`415.0 KB`, `0.121-0.124 ms`) 드롭인 교체 |
 | **결정** | ❌ 기각 | ✅ 채택 |
 
 Teacher(`FrozenBackboneSemanticTeacher`)와 배포 ONNX Student(`FrozenBackboneSemanticStudent`)는 `atanh` 왕복 없이 동일한 `pre-tanh` 잔차 합성 및 후단 Safety Shield 구조를 사용한다 ([`train_phase2_v100.py`](scripts/host/train_phase2_v100.py)):
 
-$$
+```math
 a_{\text{cand}} = \mathrm{scale}\Bigl(\tanh\bigl(z_{\text{P2B}}(s_{\text{1ch}}) + g_{\text{res}} \cdot \Delta_{\text{sem}}(s_{\text{sem}})\bigr)\Bigr), \qquad a_{\text{final}} = \mathcal{S}_{\text{safe}}\bigl(s,\, a_{\text{cand}},\, g_{\text{safe}}\bigr)
-$$
+```
 
-- **잔차 게이트** ($g_{\text{res}}$, 전방위 12×12 패치 `Ch1`, `Ch2` 스칼라 무한 노름 피크 기준):
+- **잔차 게이트** ($`g_{\text{res}}`$, 전방위 12×12 패치 `Ch1`, `Ch2` 스칼라 무한 노름 피크 기준):
 
-$$
-g_{\text{res}} = \mathrm{clamp}\left(\frac{\max\bigl(\lVert Ch_1 \rVert_\infty,\, \lVert Ch_2 \rVert_\infty\bigr) - 10^{-4}}{0.04},\; 0,\; 1\right)
-$$
+  ```math
+  g_{\text{res}} = \mathrm{clamp}\left(\frac{\max\bigl(\lVert Ch_1 \rVert_\infty,\, \lVert Ch_2 \rVert_\infty\bigr) - 10^{-4}}{0.04},\; 0,\; 1\right)
+  ```
 
-- **안전 쉴드 게이트** ($g_{\text{safe}}$, 전방 25-ray 코리더 투영 비용 $c_{\text{sem}}$ 기준, $\gamma_{\text{gate}}$는 영속 버퍼 `scale_gate`로 ONNX 상수 `1.0`):
+- **안전 쉴드 게이트** ($`g_{\text{safe}}`$, 전방 25-ray 코리더 투영 비용 $`c_{\text{sem}}`$ 기준, $`\gamma_{\text{gate}}`$는 영속 버퍼 `scale_gate`로 ONNX 상수 `1.0`):
 
-$$
-g_{\text{safe}} = \mathrm{clamp}\left(\frac{\max(c_{\text{sem}}) - 0.08}{0.14},\; 0,\; 1\right) \cdot \gamma_{\text{gate}}
-$$
+  ```math
+  g_{\text{safe}} = \mathrm{clamp}\left(\frac{\max(c_{\text{sem}}) - 0.08}{0.14},\; 0,\; 1\right) \cdot \gamma_{\text{gate}}
+  ```
 
-- **비시맨틱 항등 보존 조건**: $Ch_1 = Ch_2 = 0 \implies c_{\text{sem}} = 0$ 이므로 $g_{\text{res}} = 0$, $g_{\text{safe}} = 0$이 성립하며, $\mathcal{S}_{\text{safe}}(s,\, a_{\text{cand}},\, 0) = a_{\text{cand}}$ 항등 사상 조건에 의해 Phase 2-B 1-Ch 출력과 수치적으로 완전히 일치한다(`max_abs_diff = 0.0`).
+- **비시맨틱 항등 보존 조건**: $`Ch_1 = Ch_2 = 0 \implies c_{\text{sem}} = 0`$ 이므로 $`g_{\text{res}} = 0`$, $`g_{\text{safe}} = 0`$이 성립하며, $`\mathcal{S}_{\text{safe}}(s,\, a_{\text{cand}},\, 0) = a_{\text{cand}}`$ 항등 사상 조건에 의해 Phase 2-B 1-Ch 출력과 수치적으로 완전히 일치한다(`max_abs_diff = 0.0`).
 
 #### (3) Option 2 V100 Dual-Track 학습 및 ONNX 검증 (`TEST_SEEDS = 20000..20119`)
 
@@ -878,7 +893,7 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `cbf_inner_loop_hz` | `10.0` (양쪽 동일) | 2-Circle Soft CBF-QP 내부 안전 필터 주기 (Hz) |
 | `cbf_front_offset_m` / `cbf_rear_offset_m` / `cbf_circle_radius_m` | `0.020` / `0.060` / `0.098` | TurtleBot3 Burger 전·후 2-원 근사 기하 파라미터 (m) |
 | `cbf_v_min` | **`-0.06`** (실차 **`-0.08`**) | 트랙별 정합 CBF 후진 하한 (m/s) |
-| `cbf_gamma_dynamic_s` / `cbf_gamma_static_s` / `cbf_gamma_gas_s` | `3.0` / `6.0` / `8.0` | 동적 / 정적 / 가스 CBF 감쇠율 ($\text{s}^{-1}$) |
+| `cbf_gamma_dynamic_s` / `cbf_gamma_static_s` / `cbf_gamma_gas_s` | `3.0` / `6.0` / `8.0` | 동적 / 정적 / 가스 CBF 감쇠율 ($`\text{s}^{-1}`$) |
 | `cbf_w_v` / `cbf_w_w` / `cbf_slip_margin_mps` | `1.0` / `0.05` / `0.015` (실차 슬립 마진 `0.020`) | QP 속도·각속도 가중치 및 휠 슬립 여유 (m/s) |
 | `cbf_lidar_voxel_m` / `cbf_lidar_max_points` / `cbf_enable_mq2_lifo_escape` | `0.10` / `16` / `true` | LiDAR 복셀 다운샘플링 크기 · 최대 제약점 · 가스 내부 LIFO 탈출 가드 |
 | `dynamic_graze_buffer_m` | `0.06` | 동적 행 grazing 하드 플로어 버퍼 (m) |
@@ -937,7 +952,7 @@ Host AI 파라미터 (`host_ai_pipeline` 기본값): `yolo_max_fps=15.0`, `whisp
 | 타임아웃 발생 후 제어기 상태 데드락 | Heartbeat 1.2초 이상 연속 정상 수신 시 `NORMAL_TELEOP`으로 완전 복구하는 글로벌 리셋 워치독 구현 |
 | 터널 노면 휠슬립 외부 측정 왜곡 | `/recovery/status`에 ICP 보정 좌표계(`POSE:x,y,th`) 실시간 브로드캐스팅 동기화 |
 | RViz2 SLAM 점유 격자 지도 미동기화 (검은 화면) | Cartographer `occupancy_grid_node`의 `/map` 토픽(`Durability: Volatile`)과 RViz2 설정(`Transient Local`) 간 ROS 2 DDS QoS 충돌을 진단해 `disaster_station.rviz`를 `Volatile`로 동기화 |
-| 터널 +Y 축 주행 시 횡방향 조향 부호 역전 (우측 벽 쏠림) | Gazebo 터널 좌표계에서 로봇이 +Y(헤딩 `π/2`) 방향으로 전진할 때 `-X`가 좌측, `+X`가 우측임에 따라 단순 횡오차(`e_x`) 적용 시 조향이 역전되던 문제를 **선형 횡오차 헤딩 제어(Stanley 소각 근사, $\theta_{\text{target}} = 1.57 + 0.45(x - x_{\text{target}})$)** 로 전환하여 중앙 차선(`x = -0.75`) 정밀 추종 달성 |
+| 터널 +Y 축 주행 시 횡방향 조향 부호 역전 (우측 벽 쏠림) | Gazebo 터널 좌표계에서 로봇이 +Y(헤딩 `π/2`) 방향으로 전진할 때 `-X`가 좌측, `+X`가 우측임에 따라 단순 횡오차(`e_x`) 적용 시 조향이 역전되던 문제를 **선형 횡오차 헤딩 제어(Stanley 소각 근사, $`\theta_{\text{target}} = 1.57 + 0.45(x - x_{\text{target}})`$)** 로 전환하여 중앙 차선(`x = -0.75`) 정밀 추종 달성 |
 | Gazebo 시뮬레이션 중 동적 낙석(Debris) 런타임 투하/삭제 | 물리 월드 재기동 없이 통신 단절 시점마다 `gazebo_ros spawn_entity.py` 및 `/delete_entity` 서비스 호출을 결합하고, 로컬호스트 도메인 환경변수를 주입하여 실시간 낙석 투하 및 라이다 회피 연동 검증 |
 | ROS 2 백그라운드 데몬 XML-RPC 소켓 타임아웃 (`Errno 110`) | 반복된 CLI 호출로 백그라운드 데몬 응답 지연 발생 시 `pkill -9 -f "ros2.*daemon"` 자동 플러시 및 `--no-daemon` 플래그/직접 rclpy 노드 통신을 적용하여 무중단 연속 벤치마크 안정화 |
 | 국소 회피 제어기(TD3) 스텝 버짓 초과 후 무한 정지 데드락 | `td3_max_avoid_steps`를 250스텝(25초)으로 확장하고 스텝 만료 시 2D ICP 보정 후 다음 웨이포인트로 자동 전진(Pop)하여 복귀 지속 처리 |
@@ -1024,6 +1039,9 @@ disaster_recovery_ws/
 │   ├── Phase4_후속_연구_방향_검토_및_설계.md
 │   ├── Phase4_재검증_연구설계_및_구현계획.md
 │   ├── Disaster_Recovery_TurtleBot3_Integration_Report.{md,docx}
+│   ├── .nojekyll                        # GitHub Pages 정적 HTML 직접 서빙 설정
+│   ├── demos/
+│   │   └── crossing_lane_simulator.html # GitHub Pages 인터랙티브 2D 측면 레인 · IMM 위상 스케줄링 시뮬레이터
 │   └── images/                          # 배너, 3D 쉘, 아틀라스 & evidence[,_v3,_v4,_phase4]/(3D/2D GIF·스냅샷·학습 곡선)
 ├── benchmark_results/                   # stepB4_gate1/2_* · opt1_fix_* · phase4_semantic · phase3_option2_clean · phase2b_strict_clean JSON
 └── src/disaster_recovery/
@@ -1125,7 +1143,7 @@ disaster_recovery_ws/
 | 05 | [KR 10-2358427 B1](https://patents.google.com/patent/KR102358427B1/ko) (삼성물산, 2022) | 지능형 화재감지 소화용 로봇 | 복합 비상 신호 우선순위 및 가스 감지 시 진입 차단·안전 역추적 |
 | 06 | [KR 10-2095630 B1](https://patents.google.com/patent/KR102095630B1/ko) (정용진, 2020) | 재난구호용 안내 로봇 | 스피커 안내 대신 VAD + Whisper 음성 인식 기반 구조 요청 검출 |
 | 08 | [KR 10-2013-0045291 A](https://patents.google.com/patent/KR20130045291A/ko) (엔티리서치 외, 2013, 소멸) | 자율주행 이동로봇 및 주행 제어 방법 | 원격 제어 차단 + 가스(복귀)/음성(대기) 분리 + 우선순위 상태 머신 |
-| 09 | [KR 10-1116033 B1](https://patents.google.com/patent/KR101116033B1/ko) (국방과학연구소, 2012) | 통신 단절 시 이동 궤적 역추적(Retrotraverse) | 단순 오도메트리 역추적의 휠 슬립 누적 오차를 2D LiDAR SVD ICP + 상보필터($\alpha = 0.40$)로 상쇄 |
+| 09 | [KR 10-1116033 B1](https://patents.google.com/patent/KR101116033B1/ko) (국방과학연구소, 2012) | 통신 단절 시 이동 궤적 역추적(Retrotraverse) | 단순 오도메트리 역추적의 휠 슬립 누적 오차를 2D LiDAR SVD ICP + 상보필터($`\alpha = 0.40`$)로 상쇄 |
 | 10 | [US 8,122,982 B2](https://patents.google.com/patent/US8122982B2/en) (Foster-Miller / QinetiQ, 2012) | TALON 로봇 통신 두절 시 Retrotraverse | 동일 (+ 로컬 격자 `A*` 우회 · RL 블렌딩으로 신규 낙석 대응) |
 | 11 | [KR 10-2242653 B1](https://patents.google.com/patent/KR102242653B1/ko) (KAIST, 2021) | 지상 로봇 움직임을 고려한 레이저 스캐너 매칭 | RPi 4에서 3.5 ms 내 수렴하는 초경량 SVD 2D ICP 폐루프 |
 | 12 | [US 10,304,237 B2](https://patents.google.com/patent/US10304237B2/en) (NavVis GmbH, 2019) | 실시간 매핑·위치 추정 | 전역 지도 없이 키프레임 스캔 대조만으로 드리프트 보정 |
@@ -1183,3 +1201,37 @@ disaster_recovery_ws/
 ### 8.4 라이선스
 
 [Apache License 2.0](LICENSE) © 2026 Jongwoo Ro (Kyungpook National University)
+
+---
+
+[^brooks1986]: Brooks, R. A. (1986), *A robust layered control system for a mobile robot*, IEEE Journal on Robotics and Automation, 2(1), 14-23. — 상위 계층이 끊겨도 하위 반사·생존 계층이 독립적으로 로봇을 유지하는 포섭(Subsumption) 계층형 제어 원리다. 본 시스템에서는 모든 자율복귀 제어 루프를 RPi 4 온보드에 닫아 Host PC 통신 단절 시에도 생존 복귀가 독립 동작하도록 적용했다.
+
+[^redmon2016]: Redmon, J., Divvala, S., Girshick, R., & Farhadi, A. (2016), *You only look once: Unified, real-time object detection*, IEEE CVPR, 779-788. — 객체 위치 회귀와 클래스 분류를 단일 순전파 네트워크로 통합해 실시간 객체 탐지를 달성한 YOLO 패러다임이다. 본 시스템에서는 Host PC 관제 파이프라인에서 `YOLO26n`(GPU FP16, 최대 15 FPS)으로 조난자·저상 장애물을 실시간 탐지하고 시맨틱 지도에 투영한다.
+
+[^radford2023]: Radford, A., Kim, J. W., Xu, T., Brockman, G., McLeavey, C., & Sutskever, I. (2023), *Robust speech recognition via large-scale weak supervision*, Proceedings of ICML, PMLR 202, 28492-28518. — 대규모 약지도 다국어 음성 학습으로 잡음 환경에서도 강인한 음성 인식을 수행하는 Whisper 모델이다. 본 시스템에서는 `Faster-Whisper`(CUDA INT8, CPU 자동 폴백)로 온보드 USB 마이크 구조 요청 음성을 실시간 인식해 `/disaster/audio_alert`를 발행한다.
+
+[^hess2016]: Hess, W., Kohler, D., Rapp, H., & Andor, D. (2016), *Real-time loop closure in 2D LIDAR SLAM*, IEEE ICRA, 1271-1278. — 서브맵과 분기한정(Branch-and-Bound) 스캔 매칭으로 실시간 루프 폐쇄를 수행하는 2D LiDAR SLAM(Cartographer) 알고리즘이다. 본 시스템에서는 Host PC 관제·시맨틱 지도 생성 시 `/map` 실시간 점유 격자 백엔드로 사용한다.
+
+[^macenski2021]: Macenski, S., & Jambrecic, I. (2021), *SLAM Toolbox: SLAM for the dynamic world*, Journal of Open Source Software, 6(61), 2783. — 포즈 그래프 최적화와 지도 직렬화를 지원하는 ROS 2 표준 2D SLAM 프레임워크(`slam_toolbox`)다. 본 시스템에서는 3D Gazebo 벤치마크 증빙 녹화 시 실시간 `/map` 생성 및 RViz2 시각화에 활용한다.
+
+[^macenski2023]: Macenski, S., Singh, S., Martín, F., & Ginés, J. (2023), *Regulated pure pursuit for robot path tracking*, Autonomous Robots, 47, 685-694. — 곡률 반비례 감속과 근접 장애물 속도 조절을 결합해 Pure Pursuit의 급회전 이탈을 억제하는 경로 추종 기법이다. 본 시스템에서는 `BACKTRACKING_HYBRID`에서 Lookahead $`L_d = \mathrm{clip}(d_{\text{target}}, 0.25, 0.45)\,\text{m}`$ 및 $`v_{\text{reg}}`$ 계산으로 명목 추종 속도를 생성한다.
+
+[^arun1987]: Arun, K. S., Huang, T. S., & Blostein, S. D. (1987), *Least-squares fitting of two 3-D point sets*, IEEE Transactions on Pattern Analysis and Machine Intelligence, 9(5), 698-700. — 두 점군 사이의 최소제곱 강체 변환(회전·병진)을 특이값 분해(SVD)로 닫힌 해(Closed-form)로 구하는 정합 기법이다. 본 시스템에서는 저장 경유지 스캔과 현재 2D LiDAR 스캔의 SE(2) 오프셋을 RPi 4에서 저지연 SVD ICP로 산출하는 핵심 커널로 사용한다.
+
+[^besl1992]: Besl, P. J., & McKay, N. D. (1992), *A method for registration of 3-D shapes*, IEEE Transactions on Pattern Analysis and Machine Intelligence, 14(2), 239-256. — 최근접 점 대응과 강체 변환 추정을 반복해 점군 정합 오차를 수렴시키는 ICP(Iterative Closest Point) 알고리즘이다. 본 시스템에서는 경유지 `45 cm` 이내 진입 시 2D 스캔 정합에 적용하고, `Step A-2`에서는 순수 관측 지표로 오염 스캔과 정상 스캔의 정합 가드를 2분기한다.
+
+[^garrido2014]: Garrido-Jurado, S., Muñoz-Salinas, R., Madrid-Cuevas, F. J., & Marín-Jiménez, M. J. (2014), *Automatic generation and detection of highly reliable fiducial markers under occlusion*, Pattern Recognition, 47(6), 2280-2292. — 부분 가림과 조명 변화에서도 높은 식별 신뢰도를 제공하는 이진 정방형 기준 마커(ArUco) 생성·검출 기법이다. 본 시스템에서는 베이스캠프 복귀 종말 단계(`0.5 m` 이내)에서 `ID 0` 마커 기반 `±2 cm` 정밀 도킹 기준으로 사용한다.
+
+[^collins2014]: Collins, T., & Bartoli, A. (2014), *Infinitesimal plane-based pose estimation*, International Journal of Computer Vision, 109(3), 252-286. — 평면 표적의 호모그래피 미소 변형 해석으로 단일 카메라 6-DoF 자세를 빠르고 정확하게 추정하는 IPPE 알고리즘이다. 본 시스템에서는 `aruco_docking.py`의 `cv2.SOLVEPNP_IPPE_SQUARE`로 ArUco 마커의 거리($`Z`$), 횡오차($`X`$), 요각을 실시간 추정한다.
+
+[^schulman2017]: Schulman, J., Wolski, F., Dhariwal, P., Radford, A., & Klimov, O. (2017), *Proximal policy optimization algorithms*, arXiv:1707.06347. — 클리핑된 대리 목적함수로 정책 갱신 폭을 제한해 대규모 병렬 시뮬레이션에서 안정적으로 수렴하는 온-폴리시 강화학습 알고리즘이다. 본 시스템에서는 V100 GPU 병렬 절차적 환경에서 Phase 2-4 Context-RL Teacher(4-Ch CPPO 포함)를 학습하는 기반 최적화기로 사용한다.
+
+[^ross2011]: Ross, S., Gordon, G., & Bagnell, D. (2011), *A reduction of imitation learning and structured prediction to no-regret online learning*, Proceedings of AISTATS, PMLR 15, 627-635. — 학생 정책이 직접 방문한 상태에서 전문가 행동을 반복 수집해 공변량 이동(Covariate Shift)을 해소하는 DAgger 모방학습 알고리즘이다. 본 시스템에서는 3-Seed Recurrent Teacher 합의를 RPi 4용 경량 정적 ONNX 학생 모델(`0.036-0.091 ms`)로 증류하는 데 사용한다.
+
+[^ames2017]: Ames, A. D., Xu, X., Grizzle, J. W., & Tabuada, P. (2017), *Control Barrier Function Based Quadratic Programs for Safety Critical Systems*, IEEE Transactions on Automatic Control. — 제어 장벽 함수 조건 $`\dot{h} + \gamma h \ge 0`$을 선형 제약으로 갖는 2차 계획법(CBF-QP)으로 명목 제어 입력을 최소 수정해 전방 불변 안전 집합을 보장한다. 본 시스템에서는 TurtleBot3 Burger 전·후 2-원 커버링과 쌍별 독립 완화 변수를 결합해 10 Hz 온보드 실시간 안전 필터(`mean 0.407 ms`)로 구현했다.
+
+[^blom1988]: Blom, H. A. P., & Bar-Shalom, Y. (1988), *The Interacting Multiple Model Algorithm for Systems with Markovian Switching Coefficients*, IEEE Transactions on Automatic Control. — 마르코프 전환 확률로 복수 운동 모델의 상태 추정과 모드 확률을 상호 혼합·갱신하는 IMM 추적 필터다. 본 시스템에서는 5 Hz `LDS-01` 스캔 동기 갱신과 10 Hz 비파괴 외삽의 CV+Harmonic 2-모델 경량 구조로 구현해 `4.5 s` 장기 예측 오차 `4.4 mm`를 달성했다.
+
+[^fiorini1998]: Fiorini, P., & Shiller, Z. (1998), *Motion Planning in Dynamic Environments Using Velocity Obstacles*, The International Journal of Robotics Research. — 이동 장애물과의 상대 속도 공간에서 충돌 유발 속도 집합(Velocity Obstacle)을 배제해 동적 시공간 회피를 계획하는 원리다. 본 시스템에서는 개구부 폭과 진행·장애물 주축 내적만으로 협소 횡단(`CrossingLaneScheduler`)과 광폭 축방향 스윕 `A*`로 자동 분기한다.
+
+[^lee2025]: 이은원, & 김진현 (2025), *장애물 정보를 포함한 SLAM 기반 실시간 환경 맵핑 알고리즘의 개발 및 구현*, 로봇학회 논문지 (Journal of Korea Robotics Society), 20(2), 245-251. — 카메라 객체 탐지와 2D LiDAR 거리 정보를 결합해 SLAM 지도 위에 시맨틱 장애물 마커를 승격·저장하는 프레임워크다. 본 시스템에서는 수식 (3) 오타(`X·f_y → Y·f_y`) 정정, 270° CCW 역변환, `+0.25 m` 전경 클러스터링 및 통신 단절 대비 온보드 캐시로 확장 적용했다.
