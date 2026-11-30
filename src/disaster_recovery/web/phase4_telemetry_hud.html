@@ -206,10 +206,12 @@
             기지 <span id="dist-base" class="text-emerald-400 font-semibold">0.00</span> m
           </div>
 
-          <!-- 우하단 스택/CBF 오버레이 -->
+          <!-- 우하단 스택/CBF/MAP/URDF 오버레이 -->
           <div class="absolute bottom-3 right-3 glass mono text-[10.5px] px-2.5 py-1 rounded-md text-zinc-400">
+            <span id="map-badge" class="text-zinc-300">SLAM</span> ·
+            <span id="urdf-badge" class="text-emerald-400">TB3 URDF</span> ·
             스택 <span id="stack-cnt" class="text-zinc-200 font-semibold">0</span> ·
-            CBF 개입 <span id="cbf-intv" class="text-zinc-200 font-semibold">0</span> ·
+            CBF <span id="cbf-intv" class="text-zinc-200 font-semibold">0</span> ·
             교차 <span id="lane-badge" class="text-blue-400 font-semibold">대기</span>
           </div>
         </div>
@@ -436,6 +438,8 @@
         gasBar: document.getElementById('gas-bar'),
         immCount: document.getElementById('imm-count'),
         faultVal: document.getElementById('fault-val'),
+        mapBadge: document.getElementById('map-badge'),
+        urdfBadge: document.getElementById('urdf-badge'),
         laneBadge: document.getElementById('lane-badge'),
         eventLog: document.getElementById('event-log'),
         yoloFps: document.getElementById('yolo-fps-badge'),
@@ -770,9 +774,105 @@
         return { w: rect.width, h: rect.height };
       }
 
-      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive) {
+      // Live /map OccupancyGrid PNG cache
+      let slamMapImg = null;
+      let slamMapRev = 0;
+      function syncSlamMapImage(meta) {
+        if (!isHttpServed || !meta || !meta.rev || meta.rev === slamMapRev) return;
+        slamMapRev = meta.rev;
+        const img = new Image();
+        img.onload = () => { slamMapImg = img; };
+        img.src = `/api/map.png?rev=${meta.rev}`;
+      }
+
+      // Top-down TurtleBot3 Burger URDF renderer (/robot_description scaled)
+      function drawTurtleBot3Model(rx, ry, yaw, scale, model) {
+        const lenM = (model && model.length) ? model.length : 0.138;
+        const widM = (model && model.width) ? model.width : 0.178;
+        const scanXM = (model && typeof model.scan_x === 'number') ? model.scan_x : -0.032;
+
+        // Keep footprint clearly readable while preserving URDF aspect ratio
+        const pxPerM = Math.max(scale, 135);
+        const L = lenM * pxPerM;
+        const W = widM * pxPerM;
+        const wheelL = 0.066 * pxPerM;
+        const wheelW = 0.018 * pxPerM;
+        const scanR = 0.035 * pxPerM;
+        const scanOffX = scanXM * pxPerM;
+
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(-yaw); // Canvas Y is inverted relative to ROS +Y
+
+        // 1. Subtle front camera FOV cone
+        const fovLen = Math.max(42, L * 2.2);
+        const fovGrad = ctx.createLinearGradient(L * 0.45, 0, L * 0.45 + fovLen, 0);
+        fovGrad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
+        fovGrad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+        ctx.fillStyle = fovGrad;
+        ctx.beginPath();
+        ctx.moveTo(L * 0.45, 0);
+        ctx.lineTo(L * 0.45 + fovLen, -fovLen * 0.42);
+        ctx.lineTo(L * 0.45 + fovLen, fovLen * 0.42);
+        ctx.closePath();
+        ctx.fill();
+
+        // 2. Left & Right Drive Wheels (TB3 Burger rubber tires)
+        ctx.fillStyle = '#09090b';
+        ctx.strokeStyle = '#52525b';
+        ctx.lineWidth = 1.2;
+        [-W * 0.48 - wheelW * 0.35, W * 0.48 - wheelW * 0.65].forEach(wy => {
+          ctx.beginPath();
+          ctx.roundRect(-wheelL * 0.5, wy, wheelL, wheelW, 2.5);
+          ctx.fill();
+          ctx.stroke();
+        });
+
+        // 3. Waffle Plate Chassis (dark matte graphite + crisp bevel)
+        ctx.fillStyle = '#1f232b';
+        ctx.strokeStyle = '#a1a1aa';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-L * 0.5, -W * 0.44, L, W * 0.88, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        // 4. Four Brass Corner Standoffs
+        ctx.fillStyle = '#d97706';
+        const sx = L * 0.34, sy = W * 0.30;
+        [[-sx, -sy], [-sx, sy], [sx, -sy], [sx, sy]].forEach(([px, py]) => {
+          ctx.beginPath(); ctx.arc(px, py, 1.8, 0, Math.PI * 2); ctx.fill();
+        });
+
+        // 5. Front Direction Strip & Camera Lens
+        ctx.fillStyle = '#10b981';
+        ctx.fillRect(L * 0.40, -W * 0.18, 2.5, W * 0.36);
+
+        // 6. Top-mounted LDS-01 360° LiDAR Turret (rotating emitter)
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#60a5fa';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(scanOffX, 0, scanR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Spinning LiDAR inner rotor
+        const spin = (performance.now() * 0.008) % (Math.PI * 2);
+        ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(scanOffX, 0);
+        ctx.lineTo(scanOffX + Math.cos(spin) * (scanR - 1), Math.sin(spin) * (scanR - 1));
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive, mapMeta, robotModel) {
         const { w, h } = fitCanvas(dom.canvas);
-        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#0b0b0e'; // Unexplored dark space
+        ctx.fillRect(0, 0, w, h);
 
         let minX = -1.2, maxX = 9.8, minY = -2.3, maxY = 2.3;
         if (isLive) {
@@ -790,8 +890,29 @@
         const toX = x => w / 2 + (x - cx) * scale;
         const toY = y => h / 2 - (y - cy) * scale;
 
-        // 도트 매트릭스 스타일 미세 그리드
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+        // 1. SLAM /map OccupancyGrid (real gray free-space + bright walls!)
+        if (isLive && slamMapImg && mapMeta && mapMeta.width > 0) {
+          const mapW = mapMeta.width * mapMeta.resolution;
+          const mapH = mapMeta.height * mapMeta.resolution;
+          const x0 = toX(mapMeta.origin_x);
+          const yTop = toY(mapMeta.origin_y + mapH);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(slamMapImg, x0, yTop, mapW * scale, mapH * scale);
+          ctx.restore();
+        } else if (layers.lidar && scanPts.length > 8) {
+          // Before /map arrives (or in demo): fill explored LiDAR visibility polygon in RViz SLAM gray!
+          ctx.save();
+          ctx.fillStyle = '#262932';
+          ctx.beginPath();
+          scanPts.forEach((p, i) => i === 0 ? ctx.moveTo(toX(p.x), toY(p.y)) : ctx.lineTo(toX(p.x), toY(p.y)));
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Subtle reference grid only very faintly so gray SLAM fill stays clean
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
         ctx.lineWidth = 1;
         for (let gx = Math.floor(minX); gx <= Math.ceil(maxX); gx++) {
           ctx.beginPath(); ctx.moveTo(toX(gx), 0); ctx.lineTo(toX(gx), h); ctx.stroke();
@@ -801,7 +922,7 @@
         }
 
         if (!isLive) {
-          ctx.strokeStyle = '#3f3f46';
+          ctx.strokeStyle = '#d4d4d8';
           ctx.lineWidth = 2.2;
           for (const wl of sim.walls) {
             ctx.beginPath(); ctx.moveTo(toX(wl.x1), toY(wl.y1)); ctx.lineTo(toX(wl.x2), toY(wl.y2)); ctx.stroke();
@@ -810,19 +931,19 @@
 
         // 기지 원점 (0,0)
         const bx = toX(0), by = toY(0);
-        ctx.strokeStyle = 'rgba(59, 130, 246, 0.45)';
+        ctx.strokeStyle = 'rgba(59, 130, 246, 0.55)';
         ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(bx, by, 16, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(bx, by, 15, 0, Math.PI * 2); ctx.stroke();
         ctx.fillStyle = '#3b82f6';
-        ctx.beginPath(); ctx.arc(bx, by, 4, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#a1a1aa';
-        ctx.font = '500 10px "Noto Sans KR", sans-serif';
+        ctx.beginPath(); ctx.arc(bx, by, 3.8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#d4d4d8';
+        ctx.font = '600 10px "JetBrains Mono", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('BASE (0,0)', bx, by + 28);
+        ctx.fillText('BASE (0,0)', bx, by + 27);
 
         if (layers.lane && !isLive) {
           ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = 'rgba(16, 185, 129, 0.35)';
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
           ctx.lineWidth = 1.4;
           ctx.beginPath(); ctx.moveTo(toX(robot.x), toY(robot.y)); ctx.lineTo(bx, by); ctx.stroke();
           ctx.setLineDash([]);
@@ -830,7 +951,7 @@
 
         if (trail.length > 1) {
           ctx.strokeStyle = '#10b981';
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = 2.4;
           ctx.beginPath();
           trail.forEach((p, i) => i === 0 ? ctx.moveTo(toX(p.x), toY(p.y)) : ctx.lineTo(toX(p.x), toY(p.y)));
           ctx.stroke();
@@ -838,14 +959,14 @@
 
         if (layers.lidar && scanPts.length) {
           ctx.fillStyle = '#60a5fa';
-          for (const p of scanPts) ctx.fillRect(toX(p.x) - 1.4, toY(p.y) - 1.4, 2.8, 2.8);
+          for (const p of scanPts) ctx.fillRect(toX(p.x) - 1.3, toY(p.y) - 1.3, 2.6, 2.6);
         }
 
         for (const o of obstacles) {
           const ox = toX(o.x), oy = toY(o.y);
           if (layers.imm && o.amp) {
             ctx.setLineDash([3, 3]);
-            ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             for (let k = 0; k <= 12; k++) {
@@ -856,30 +977,27 @@
             ctx.stroke();
             ctx.setLineDash([]);
           }
-          ctx.fillStyle = 'rgba(245, 158, 11, 0.9)';
-          ctx.beginPath(); ctx.arc(ox, oy, Math.max(7, (o.r || 0.22) * scale), 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+          ctx.strokeStyle = '#fef3c7';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.arc(ox, oy, Math.max(7, (o.r || 0.22) * scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         }
 
         const rx = toX(robot.x), ry = toY(robot.y);
         if (layers.cbf) {
-          const rcPx = Math.max(10, 0.098 * scale * 1.45);
+          const rcPx = Math.max(12, 0.098 * scale * 1.45);
           const lfX = toX(robot.x + Math.cos(robot.yaw) * 0.06), lfY = toY(robot.y + Math.sin(robot.yaw) * 0.06);
           const lrX = toX(robot.x - Math.cos(robot.yaw) * 0.12), lrY = toY(robot.y - Math.sin(robot.yaw) * 0.12);
-          ctx.strokeStyle = 'rgba(250, 250, 250, 0.45)';
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+          ctx.strokeStyle = 'rgba(96, 165, 250, 0.55)';
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.08)';
           ctx.lineWidth = 1.2;
           [[lfX, lfY], [lrX, lrY]].forEach(([cxp, cyp]) => {
             ctx.beginPath(); ctx.arc(cxp, cyp, rcPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           });
         }
 
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath(); ctx.arc(rx, ry, 5.5, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#10b981';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath(); ctx.moveTo(rx, ry);
-        ctx.lineTo(rx + Math.cos(robot.yaw) * 15, ry - Math.sin(robot.yaw) * 15);
-        ctx.stroke();
+        // Draw detailed top-down TurtleBot3 Burger URDF model
+        drawTurtleBot3Model(rx, ry, robot.yaw, scale, robotModel);
       }
 
       function drawDemoYoloFeed() {
@@ -1039,6 +1157,7 @@
                 heartbeatEnabled = d.heartbeat_enabled;
                 updateBlackoutButtonUI();
               }
+              if (d.map_meta && d.map_meta.rev) syncSlamMapImage(d.map_meta);
               if (typeof d.cbf_ms === 'number') {
                 liveCbfHistory.push(d.cbf_ms);
                 if (liveCbfHistory.length > 60) liveCbfHistory.shift();
@@ -1076,7 +1195,9 @@
         const dt = Math.min(0.05, (ts - lastTs) / 1000);
         lastTs = ts;
         if (liveMode && liveData) {
-          drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).slice(trailSkipLen), [], true);
+          drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).slice(trailSkipLen), [], true, liveData.map_meta, liveData.robot_model);
+          dom.mapBadge.textContent = (liveData.map_meta && liveData.map_meta.rev > 0) ? '/map SLAM' : '/scan 폴백';
+          dom.urdfBadge.textContent = (liveData.robot_model && liveData.robot_model.loaded) ? `URDF: ${liveData.robot_model.name}` : 'TB3 기본모델';
           const everSeen = Boolean(liveData.robot_ever_seen);
           const isOnline = Boolean(liveData.robot_online);
           updateUI({
@@ -1102,7 +1223,7 @@
         } else {
           stepSim(dt);
           const scan = computeDemoScan();
-          drawTacticalMap(scan.pts, sim.robot, sim.trail, sim.obstacles, false);
+          drawTacticalMap(scan.pts, sim.robot, sim.trail, sim.obstacles, false, null, null);
           drawDemoYoloFeed();
           updateUI({
             state: sim.state, fault: sim.fault,

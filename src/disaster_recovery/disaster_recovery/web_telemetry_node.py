@@ -28,6 +28,7 @@ import math
 import os
 import threading
 import time
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional
 
@@ -36,9 +37,9 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Twist
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, LaserScan
 from std_msgs.msg import Bool, Float32, String
 
@@ -85,6 +86,46 @@ def parse_recovery_status(raw: str) -> Dict[str, object]:
         elif key == 'CROSS':
             out['cross_mode'] = val
     return out
+
+
+
+def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
+    """Extract basic top-down footprint dimensions from /robot_description URDF XML."""
+    info: Dict[str, object] = {
+        'loaded': True,
+        'name': 'turtlebot3_burger',
+        'length': 0.138,
+        'width': 0.178,
+        'wheel_sep': 0.160,
+        'scan_x': -0.032,
+    }
+    try:
+        root = ET.fromstring(urdf_xml)
+        if root.attrib.get('name'):
+            info['name'] = root.attrib['name']
+        for joint in root.findall('joint'):
+            jname = joint.attrib.get('name', '').lower()
+            origin = joint.find('origin')
+            if origin is None or 'xyz' not in origin.attrib:
+                continue
+            xyz = [float(v) for v in origin.attrib['xyz'].split()[:3]]
+            if 'scan' in jname and len(xyz) >= 1:
+                info['scan_x'] = xyz[0]
+            elif 'wheel_left' in jname and len(xyz) >= 2:
+                info['wheel_sep'] = round(abs(xyz[1]) * 2.0, 4)
+        for link in root.findall('link'):
+            if 'base_link' in link.attrib.get('name', '').lower():
+                box = link.find('.//collision/geometry/box')
+                if box is None:
+                    box = link.find('.//visual/geometry/box')
+                if box is not None and 'size' in box.attrib:
+                    sz = [float(v) for v in box.attrib['size'].split()[:3]]
+                    if len(sz) >= 2:
+                        info['length'] = sz[0]
+                        info['width'] = sz[1]
+    except Exception:
+        pass
+    return info
 
 
 class WebTelemetryNode(Node):
@@ -137,11 +178,22 @@ class WebTelemetryNode(Node):
             'yolo_fps': 0.0,
             'victim_alert': '',
             'audio_alert': '',
+            'map_meta': {'rev': 0, 'width': 0, 'height': 0, 'resolution': 0.05, 'origin_x': 0.0, 'origin_y': 0.0},
+            'robot_model': {
+                'loaded': False,
+                'name': 'turtlebot3_burger',
+                'length': 0.138,
+                'width': 0.178,
+                'wheel_sep': 0.160,
+                'scan_x': -0.032,
+            },
         }
         self._victim_alert_until = 0.0
         self._audio_alert_until = 0.0
         self._pending_event: Optional[Dict[str, str]] = None
         self._latest_jpeg: Optional[bytes] = self._make_placeholder_jpeg()
+        self._latest_map_png: Optional[bytes] = None
+        self._map_rev: int = 0
         self._frame_times: List[float] = []
 
         self._teleop_active = False
@@ -169,6 +221,15 @@ class WebTelemetryNode(Node):
         self.create_subscription(String, '/detection/objects', self._cb_detection_objects, 10)
         self.create_subscription(String, '/disaster/victim_alert', self._cb_victim_alert, 10)
         self.create_subscription(String, '/disaster/audio_alert', self._cb_audio_alert, 10)
+
+        qos_latched = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self.create_subscription(OccupancyGrid, '/map', self._cb_map, qos_latched)
+        self.create_subscription(String, '/robot_description', self._cb_robot_description, qos_latched)
 
         self._http_server = self._start_http_server()
         self.get_logger().info(
@@ -375,6 +436,53 @@ class WebTelemetryNode(Node):
                 self._pending_event = None
             return json.dumps(payload, separators=(',', ':'))
 
+    def _cb_map(self, msg: OccupancyGrid):
+        try:
+            w = int(msg.info.width)
+            h = int(msg.info.height)
+            if w <= 0 or h <= 0 or len(msg.data) < w * h:
+                return
+            grid = np.asarray(msg.data[:w * h], dtype=np.int16).reshape((h, w))
+            # BGR image: unknown=#0b0b0e, free=#2d3039 (SLAM gray), occupied=#f4f4f5
+            img = np.empty((h, w, 3), dtype=np.uint8)
+            img[:] = (14, 11, 11)
+            free_mask = (grid >= 0) & (grid < 50)
+            occ_mask = grid >= 50
+            img[free_mask] = (57, 48, 45)
+            img[occ_mask] = (245, 244, 244)
+            img = np.flipud(img)
+            ok, buf = cv2.imencode('.png', img)
+            if not ok:
+                return
+            with self._lock:
+                self._map_rev += 1
+                self._latest_map_png = buf.tobytes()
+                self._state['map_meta'] = {
+                    'rev': self._map_rev,
+                    'width': w,
+                    'height': h,
+                    'resolution': float(msg.info.resolution),
+                    'origin_x': float(msg.info.origin.position.x),
+                    'origin_y': float(msg.info.origin.position.y),
+                }
+        except Exception as exc:
+            self.get_logger().debug(f'Map encode error: {exc}')
+
+    def _cb_robot_description(self, msg: String):
+        if not msg.data:
+            return
+        parsed = parse_urdf_dimensions(msg.data)
+        with self._lock:
+            self._state['robot_model'] = parsed
+            self._pending_event = {
+                'msg': f"URDF 로드 완료: {parsed['name']} ({parsed['length']*1000:.0f}×{parsed['width']*1000:.0f} mm)",
+                'tone': 'emerald',
+            }
+
+    def get_latest_map_png(self) -> bytes:
+        with self._lock:
+            return self._latest_map_png or b''
+
     def get_latest_jpeg(self) -> bytes:
         with self._lock:
             return self._latest_jpeg or b''
@@ -440,6 +548,19 @@ class WebTelemetryNode(Node):
                             time.sleep(period)
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
+                    return
+
+                if self.path.startswith('/api/map.png'):
+                    png = node.get_latest_map_png()
+                    if not png:
+                        self.send_error(204, 'No map yet')
+                        return
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/png')
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.send_header('Content-Length', str(len(png)))
+                    self.end_headers()
+                    self.wfile.write(png)
                     return
 
                 if self.path == '/video/yolo':
