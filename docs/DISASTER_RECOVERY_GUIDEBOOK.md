@@ -13,7 +13,7 @@
   - [2.2 비홀로노믹 구속 로봇의 제자리 회전 후 직진 (Rotate-then-Translate) 분리 제어](#22-비홀로노믹-구속-로봇의-제자리-회전-후-직진-rotate-then-translate-분리-제어)
   - [2.3 포섭 구조(Subsumption Architecture) 기반의 무정지 온보드 생존성](#23-포섭-구조subsumption-architecture-기반의-무정지-온보드-생존성)
   - [2.4 ArUco 마커 기반 원근 n-포인트(Perspective-n-Point) 정밀 도킹](#24-aruco-마커-기반-원근-n-포인트perspective-n-point-정밀-도킹)
-  - [2.5 점유 격자 기반 국소 A* 탐색 및 Context-Adaptive RL 융합 (Phase 1 ~ Phase 2-B)](#25-점유-격자-기반-국소-a-탐색-및-context-adaptive-rl-융합-phase-1-phase-2-b)
+  - [2.5 점유 격자 기반 국소 A* 탐색 및 Context-Adaptive RL 융합 (Phase 1 ~ Phase 2-B)](#25-점유-격자-기반-국소-a-탐색-및-context-adaptive-rl-융합-phase-1--phase-2-b)
 - [3. 시스템 아키텍처 및 데이터 흐름](#3-시스템-아키텍처-및-데이터-흐름)
   - [3.1 하드웨어 및 네트워크 구성 다이어그램](#31-하드웨어-및-네트워크-구성-다이어그램)
 - [4. 온보드 유한 상태 머신 (FSM) 전이도](#4-온보드-유한-상태-머신-fsm-전이도)
@@ -176,7 +176,7 @@ flowchart TD
 | **`EMERGENCY_STOP`** | 선속도 0, 각속도 0 즉시 인가 (`HALT_MOTORS`)<br/>원격 명령 중계 차단 및 로컬 블랙박스 녹화 개시 (`LOCK_REMOTE`)<br/>LIFO 스택 최상단 경유지 추출 (`POP_WP`) | 비상 페일세이프 작동 |
 | **`BACKTRACKING_ROTATE`** | 선속도 0 유지, 목표 경유지 헤딩 방향으로 제자리 회전 각속도 $`P`$-제어 인가 (`PURE_ROTATION`) | 제자리 회전 정렬 |
 | **`BACKTRACKING_HYBRID`** | **Phase 2-B / Phase 3 기본 복귀 상태**: `RollingLocalGrid(6.0m×6.0m, 0.04m) + 2D A*`·위상 지름길 추종, `Clearance-Gate` 조건에 따라 `ContextRLStudent` ONNX(`688차원` / `976차원`) 블렌딩 및 곡률 보존 클램프, 경유지 45 cm 이내 2D SVD ICP 슬립 보정 수행 | 계층형 하이브리드 복귀 |
-| ↳ *내부 서브모드:* `DYNAMIC_HOLD` *(Phase 2-B)* | `BACKTRACKING_HYBRID` 내부 서브모드(`SystemState` 공식 11개 상태 외 하위 제어 서브모드): 직진 중 동적 장애물 급접근($`df/dt < -0.25\,\text{m/s}`$, $`0.20 \le d_{\text{front}} \le 0.55\,\text{m}`$) 감지 시 구석 후진 몰림을 피하기 위해 1.2초 정지 대기 (`observe()` 연속 갱신) | 교차 이동 장애물 대응 |
+| ↳ *내부 서브모드:* `DYNAMIC_HOLD` *(Phase 2-B)* | `BACKTRACKING_HYBRID` 내부 서브모드(`SystemState` 공식 11개 상태 외 하위 제어 서브모드): 직진 중 동적 장애물 급접근($`df/dt \lt -0.25\,\text{m/s}`$, $`0.20 \le d_{\text{front}} \le 0.55\,\text{m}`$) 감지 시 구석 후진 몰림을 피하기 위해 1.2초 정지 대기 (`observe()` 연속 갱신) | 교차 이동 장애물 대응 |
 | ↳ *내부 서브모드:* `ESCAPE` *(Phase 1~2-B)* | `BACKTRACKING_HYBRID` 내부 플래너 서브모드: 정체 감시(Watchdog) 발동 시 안전 후진·회전 탈출 및 4.5s RL 쿨다운(`repeat >= 1` 시 7.0s Lockout Anchor 부여) | 막다른 골목·저상 턱 탈출 |
 | **`BACKTRACKING_TRANSLATE`** | `enable_hybrid_tracking=false` 레거시 직진 추종 모드 (`FORWARD_DRIVE`) | 레거시 호환 모드 |
 | **`LOCAL_TD3_AVOIDANCE`** | Phase 1.5 레거시(`recovery_strategy=td3`) 복귀 시 28차원 Residual TD3 ONNX 우회 기동 수행 | 레거시 호환 모드 |
@@ -220,9 +220,11 @@ flowchart TD
 - 분압 저항: $`R_1 = 10\,\text{k}\Omega`$ (신호선 직렬), $`R_2 = 20\,\text{k}\Omega`$ (AIN0→GND)
 - 최대 입력 전압 (ADS1115 입력 허용 범위 $`3.333\,\text{V} \le 3.6\,\text{V}`$ 충족):
 
-```math
+
+$$
 V_{AIN0} = 5.0\,\text{V} \times \frac{20\,\text{k}\Omega}{10\,\text{k}\Omega + 20\,\text{k}\Omega} = 3.333\,\text{V} \le V_{DD} + 0.3\,\text{V} = 3.6\,\text{V}
-```
+$$
+
 
 - 노이즈 제거: $`\alpha = 0.15`$ 기반 1차 지수이동평균(EMA) 필터 적용 (`gas_sensor_node`, 20 Hz).
 - 가스 지표: `gas_level` $`= \text{clamp}(1 - R_s / R_{s,\text{air}}, 0, 1)`$ — ppm 아님, 현장 보정 필요.
@@ -234,15 +236,19 @@ V_{AIN0} = 5.0\,\text{V} \times \frac{20\,\text{k}\Omega}{10\,\text{k}\Omega + 2
 ### 6.3 Rotate-then-Translate 제어기 수식
 - 회전 단계 ($`\lvert \Delta \theta_{\text{target}} \rvert \gt 0.08\,\text{rad}`$):
 
-```math
+
+$$
 v = 0.0\,\text{m/s}, \quad \omega = \text{clamp}(K_{p,\omega} \cdot \Delta \theta_{\text{target}}, -\omega_{\max}, \omega_{\max})
-```
+$$
+
 
 - 직진 단계 ($`\lvert \Delta \theta_{\text{target}} \rvert \le 0.08\,\text{rad}`$):
 
-```math
+
+$$
 v = \text{clamp}(K_{p,v} \cdot d_{\text{target}}, 0.03\,\text{m/s}, v_{\max}), \quad \omega = \text{clamp}(K_{p,\text{align}} \cdot \Delta \theta_{\text{target}}, -\omega_{\max}, \omega_{\max})
-```
+$$
+
 
 - 라이다 비상 정지: 전방 $`\pm 20^\circ`$ 내 유효 거리 $`0.12\,\text{m} \le d_{\text{lidar}} \le 0.25\,\text{m}`$ 검출 시 즉시 $`v=0, \omega=0`$.
 - **Phase 2-B Layer-0 & Clearance-Gate 보완:** `_despike_lidar_ranges`($`\pm 3^\circ`$ 7-광선 창 내 유사 거리 이웃 `< 3`개인 `2.20 m` 이내 고립 스파이크 제거)로 연기 난반사를 차단하고, `compute_rl_blend_weight`로 협소 구간에서는 순수 `2D A*`로 양보하며, 곡률 보존 선속도 클램프($`v \le v_{\text{cmd}}`$)로 언더스티어를 방지한다.
@@ -252,9 +258,11 @@ v = \text{clamp}(K_{p,v} \cdot d_{\text{target}}, 0.03\,\text{m/s}, v_{\max}), \
 - PnP 해석: `cv2.solvePnP(obj_points, img_points, K, D, flags=cv2.SOLVEPNP_IPPE_SQUARE)`
 - 최종 오차 수렴 판정 ($`\ge 10\text{ frames}`$ 연속 만족):
 
-```math
+
+$$
 \lvert Z_c - 0.20\,\text{m} \rvert \le 0.02\,\text{m}, \quad \lvert X_c \rvert \le 0.02\,\text{m}, \quad \lvert \text{yaw} \rvert \le 0.05\,\text{rad}
-```
+$$
+
 
 출발 원점 대비 최종 안착 오차 반경 **15cm 이내** 달성.
 

@@ -136,7 +136,11 @@ flowchart TB
      - 기존 SVD Point-to-Point ICP 4회 반복을 폐기하고, 직전 스캔 점군의 인접 유효점 쌍으로부터 단위 표면 법선 $n_i$를 추정해 점-직선 거리를 최소화하는 **2D Point-to-Line ICP (PLICP)**를 구현한다(초기 추정치: 휠 오도메트리 증분).
      - 대응 잔차 $r_i = n_i^T (R p_i + t - q_i)$에 대해 **Trimmed / Huber 강건 가중치** $w_i$를 적용하여 동적 장애물 및 잔여 스파이크 점군을 배제한 정적 배경 점군만으로 강체 변환 증분 $(\Delta x, \Delta y, \Delta\theta)$을 추정한다.
      - 정합 선형화 야코비안 $J_i \in \mathbb{R}^{2 \times 3}$과 표면 법선 $n_i$로부터 구성한 **표면 법선 기반 정보 행렬**:
-       $$H = \sum_{i \in \mathcal{I}} w_i J_i^T n_i n_i^T J_i \in \mathbb{R}^{3 \times 3}$$
+
+$$
+H = \sum_{i \in \mathcal{I}} w_i J_i^T n_i n_i^T J_i \in \mathbb{R}^{3 \times 3}
+$$
+
        의 병진 부블록(또는 정규화 $H$) 최소 고유값 $\lambda_{\min}(H)$이 임계치 $\lambda_{\text{deg}}$ 미만인 경우(예: 평행 직선 벽면 `tunnel`의 종방향 법선 정보 부재) `icp_degenerate = True`로 판정해 해당 방향 슬립 잔차 갱신을 보류한다.
   2. **`5 Hz` 비동기 타임스탬프 게이팅 및 회전 스캔 왜곡(Motion Distortion) 보정**:
      - LDS-01(`model.sdf` L175 `update_rate=5`)은 `5 Hz`($\Delta t_{\text{scan}} \approx 0.20\,\text{s}$)로 발행되므로, `10 Hz` 제어 루프에서 동일 스캔을 중복 정합해 거짓 `0 m/s` 속도를 생성하지 않도록 **`scan.header.stamp` 변경 시에만 PLICP 속도 $(\hat{v}_{\text{scan}}, \hat{\omega}_{\text{scan}})$를 갱신**하고 중간 제어 틱에서는 직전 유효 추정치를 유지한다.
@@ -192,13 +196,29 @@ flowchart TB
    - **IMM 생략 근거**: `5 Hz` 저주파 LDS-01($\sigma_r = 0.01\,\text{m}$) 환경에서 가속도(CA)/조화 다중 모델(IMM)은 위치 2차 미분 노이즈를 증폭시키고 모델 전환 지연(`0.4~0.6 s`)으로 오히려 방향 전환 오차를 악화시키므로 **IMM을 생략**한다.
    - **시간 주기 독립 연속 감쇠율 $\beta\,[\text{s}^{-1}]$ 파라미터화**:
      기존 트랙과 신규 클러스터 간 Mahalanobis 거리(게이팅 `0.45 m`) 최소 비용 일대일 매칭 후, 상태 $s = [x, y, v_x, v_y]^T$에 대해 임의 시간 간격 $\Delta t$에 독립적인 연속 감쇠율 $\beta > 0\,[\text{s}^{-1}]$ (기본 $\beta = 0.35\,\text{s}^{-1}$)로 전이 행렬을 구성한다:
-     $$\gamma_v(\Delta t) = e^{-\beta \Delta t}, \qquad \phi(\Delta t) = \frac{1 - e^{-\beta \Delta t}}{\beta}, \qquad F(\Delta t) = \begin{bmatrix} I_2 & \phi(\Delta t)\, I_2 \\ 0 & \gamma_v(\Delta t)\, I_2 \end{bmatrix}$$
+
+$$
+\gamma_v(\Delta t) = e^{-\beta \Delta t}, \qquad \phi(\Delta t) = \frac{1 - e^{-\beta \Delta t}}{\beta}, \qquad F(\Delta t) = \begin{bmatrix} I_2 & \phi(\Delta t)\, I_2 \\ 0 & \gamma_v(\Delta t)\, I_2 \end{bmatrix}
+$$
+
    - **완전 $4 \times 4$ 행렬 곱셈 공분산 전파 통일**:
      기존 교차 공분산 $\Sigma_{pv,0}$ 누락 및 비감쇠 혼용 근사식을 폐기하고, 필터 갱신 단계($\Delta t$)와 미래 지평 예측($\tau \in \{0.5, 1.0, 1.5\}\,\text{s}$)을 모두 **동일한 $4 \times 4$ 행렬 곱셈 전파**로 통일한다:
-     $$\hat{s}(\tau) = F(\tau)\,\hat{s}_0, \qquad P(\tau) = F(\tau)\, P_0\, F(\tau)^T + Q(\tau)$$
+
+$$
+\hat{s}(\tau) = F(\tau)\,\hat{s}_0, \qquad P(\tau) = F(\tau)\, P_0\, F(\tau)^T + Q(\tau)
+$$
+
      여기서 위치 공분산은 $\Sigma_p(\tau) = P(\tau)_{[0:2,\,0:2]}$이며, 연속 백색 가속도 잡음 강도 $q_{\text{acc}}\,[\text{m}^2/\text{s}^3]$의 정확한 이산 적분 프로세스 공분산은 다음과 같다:
-     $$Q(\tau) = q_{\text{acc}} \begin{bmatrix} q_{pp}(\tau)\,I_2 & q_{pv}(\tau)\,I_2 \\ q_{pv}(\tau)\,I_2 & q_{vv}(\tau)\,I_2 \end{bmatrix}$$
-     $$q_{vv}(\tau) = \frac{1 - e^{-2\beta\tau}}{2\beta}, \quad q_{pv}(\tau) = \frac{(1 - e^{-\beta\tau})^2}{2\beta^2}, \quad q_{pp}(\tau) = \frac{2\beta\tau - 3 + 4e^{-\beta\tau} - e^{-2\beta\tau}}{2\beta^3}$$
+
+$$
+Q(\tau) = q_{\text{acc}} \begin{bmatrix} q_{pp}(\tau)\,I_2 & q_{pv}(\tau)\,I_2 \\ q_{pv}(\tau)\,I_2 & q_{vv}(\tau)\,I_2 \end{bmatrix}
+$$
+
+
+$$
+q_{vv}(\tau) = \frac{1 - e^{-2\beta\tau}}{2\beta}, \quad q_{pv}(\tau) = \frac{(1 - e^{-\beta\tau})^2}{2\beta^2}, \quad q_{pp}(\tau) = \frac{2\beta\tau - 3 + 4e^{-\beta\tau} - e^{-2\beta\tau}}{2\beta^3}
+$$
+
      *(수치 안정성을 위해 $\beta\tau < 10^{-3}$ 구간은 테일러 극한 $q_{vv}=\tau,\, q_{pv}=\tau^2/2,\, q_{pp}=\tau^3/3$ 사용.)*
    - **조화 진동 미모델링 가속도 반영 $q_{\text{acc}}$ 팽창 및 조기 확정**:
      - `dynamic_crossfire_alley`의 조화 진동 최대 가속도 $a_{\max} = 0.36 \times 0.95 = 0.342\,\text{m/s}^2 \approx 0.34\,\text{m/s}^2$ (`ab_disaster_benchmark.py` L599)를 반영해 기본 $q_{\text{acc}}$를 조화 진동 미모델링 가속도 분산 스케일로 설정하고, 최근 3틱 속도 내적($\hat{v}_{k-1} \cdot \hat{v}_k < 0$) 또는 혁신(Innovation) 급증 시 $q_{\text{acc}}$를 3배 적응 팽창한다.
@@ -206,7 +226,11 @@ flowchart TB
 5. **미래 점유 예측 및 `Ch3` (12×12) 투영 분모 버그 수정**:
    - 확정된 각 트랙의 지평 $\tau \in \{0.5\,\text{s}, 1.0\,\text{s}, 1.5\,\text{s}\}$ 예측 위치 $\hat{p}(\tau)$와 위치 공분산 $\Sigma_p(\tau) = P(\tau)_{[0:2,\,0:2]}$에 대해 유효 위험 반경 $r_{\text{eff}}(\tau) = r_c + 1.5\sqrt{\lambda_{\max}(\Sigma_p(\tau))}$ 및 시간 할인 가중치 $w_\tau \in \{1.0, 0.75, 0.50\}$를 산출한다.
    - 기존 `max(d - r_c, 0) / r_eff`의 $r_c$ 이중 합산 버그를 제거해 분모를 **`max(r_eff - r_c, eps)`**로 수정한다($d \le r_c$에서 `1.0`, $d = r_{\text{eff}}$에서 정확히 `0.0`):
-     $$\text{ch3}[i, j] = \max_{k,\, \tau}\; w_\tau \cdot \text{clip}\!\left(1 - \frac{\max(d - r_c,\; 0)}{\max(r_{\text{eff}}(\tau) - r_c,\; \varepsilon)},\; 0,\; 1\right), \qquad \varepsilon = 10^{-3}\,\text{m}$$
+
+$$
+\text{ch3}[i, j] = \max_{k,\, \tau}\; w_\tau \cdot \text{clip}\!\left(1 - \frac{\max(d - r_c,\; 0)}{\max(r_{\text{eff}}(\tau) - r_c,\; \varepsilon)},\; 0,\; 1\right), \qquad \varepsilon = 10^{-3}\,\text{m}
+$$
+
    - 동일 예측 반경을 `RollingLocalGrid` A\*에도 `soft_cost`로 투영한다.
    - **FDE 게이트 현실화 근거**: `crossfire` 조화 진동($V_{\max}=0.36\,\text{m/s}, \omega=0.95\,\text{rad/s}$)에 대한 감쇠-CV 모델($\beta=0.35\,\text{s}^{-1}$)의 $\tau = 1.0\,\text{s}$ 방향 전환점 예측 오차 이론 하한은 **$0.159\,\text{m}$** (평균 $0.101\,\text{m}$)이며 여기에 `5 Hz` 센서·호 보정 노이즈가 더해진다. 따라서 Stage 1 게이트는 **주 평가 지평 $\tau = 0.5\,\text{s}$ (이론 최악 $0.043\,\text{m}$ $\to$ 게이트 FDE $\le 0.12\,\text{m}$, ADE $\le 0.09\,\text{m}$)**와 **장기 지평 $\tau = 1.0\,\text{s}$ (게이트 FDE $\le 0.24\,\text{m}$, ADE $\le 0.16\,\text{m}$)**를 병기한다.
 
@@ -231,7 +255,11 @@ flowchart TB
    - **기존 단일 전방 원($l = +0.08\,\text{m}, R = 0.15\,\text{m}$) 결함**: 공칭 원판($r = 0.105\,\text{m}$) 기준 후단 돌출 $0.035\,\text{m}$, 실제 `model.sdf` 후단 코너 $(-0.102, \pm 0.070)$ 기준으로는 거리 $\sqrt{0.182^2 + 0.070^2} = 0.1950\,\text{m}$로 **$0.045\,\text{m}$가 무방비 돌출**되며, $2R = 0.30\,\text{m} > 0.28\,\text{m}$로 협소 문틀 통과와도 모순이다.
 2. **전·후단 2-Circle Covering 확정 파라미터 및 포괄 증명**:
    차축 중심 $(x, y, \theta)$ 기준 전·후단 2개 원 중심을 다음과 같이 정의한다:
-   $$p_f = \begin{bmatrix} x + l_f \cos\theta \\ y + l_f \sin\theta \end{bmatrix}, \qquad p_r = \begin{bmatrix} x - l_r \cos\theta \\ y - l_r \sin\theta \end{bmatrix}$$
+
+$$
+p_f = \begin{bmatrix} x + l_f \cos\theta \\ y + l_f \sin\theta \end{bmatrix}, \qquad p_r = \begin{bmatrix} x - l_r \cos\theta \\ y - l_r \sin\theta \end{bmatrix}
+$$
+
    - **확정 수치**: **$l_f = 0.020\,\text{m}$, $l_r = 0.060\,\text{m}$, $r_{\text{circle}} = 0.098\,\text{m}$**
    - **충돌체 100% 포괄 검증** (모든 충돌체 경계점의 두 중심 최소 거리 상한 $= 0.09758\,\text{m} < 0.098\,\text{m}$):
      - 전방 차체 코너 $(+0.038, \pm 0.070) \to p_f$: $\sqrt{0.018^2 + 0.070^2} = 0.0723\,\text{m}$
@@ -241,14 +269,26 @@ flowchart TB
      - 후방 차체 코너 $(-0.102, \pm 0.070) \to p_r$: $\sqrt{0.042^2 + 0.070^2} = 0.0816\,\text{m}$
      - `lidar_sensor_collision` 최악점 $\le 0.0647\,\text{m}$, `caster_back_link` 최악점 $\le 0.0260\,\text{m}$
    - **후방 스윙 돌출 `0.000 m`**을 달성하며, 두 원 모두 비영 오프셋($l_k \in \{+l_f, -l_r\}$)을 가져 제어 입력 $u = [v, \omega]^T$에 대해 상대 차수 1을 만족한다:
-     $$\dot{p}_k = J_k(\theta)\, u = \begin{bmatrix} \cos\theta & -l_k \sin\theta \\ \sin\theta & l_k \cos\theta \end{bmatrix} \begin{bmatrix} v \\ \omega \end{bmatrix}, \qquad k \in \{f, r\},\; l_f = +0.020\,\text{m},\; l_r = 0.060\,\text{m}\;(l_k = -l_r)$$
+
+$$
+\dot{p}_k = J_k(\theta)\, u = \begin{bmatrix} \cos\theta & -l_k \sin\theta \\ \sin\theta & l_k \cos\theta \end{bmatrix} \begin{bmatrix} v \\ \omega \end{bmatrix}, \qquad k \in \{f, r\},\; l_f = +0.020\,\text{m},\; l_r = 0.060\,\text{m}\;(l_k = -l_r)
+$$
+
    - *(센서 프레임 정합)*: `hls_lfcd_lds` 광선 원점은 `base_footprint` 기준 `(-0.032, 0, 0.171)` (`model.sdf` L174, L406)이므로, 스캔 점군 $(x_s, y_s)$를 차축 좌표계 $(x_b = x_s - 0.032, y_b = y_s)$로 정렬한 뒤 $p_f, p_r$ 거리를 평가한다.
 3. **정적 안전 반경 $R_{\text{safe}}$ 및 $0.28\,\text{m}$ 협소 문틀 여유·Soft 슬랙 작동 조건**:
    - 정적 LiDAR 표면 점: $r_{o,i} = 0.015\,\text{m}$ (LDS-01 거리 분해능 $0.015\,\text{m}$, `model.sdf` L188) + $m_{\text{pad}} = 0.020\,\text{m}$ (LDS-01 가우시안 거리 노이즈 $2\sigma = 2 \times 0.01\,\text{m}$, `model.sdf` L193)
    - 정적 안전 반경:
-     $$R_{\text{safe,static}} = r_{\text{circle}} + r_{o,i} + m_{\text{pad}} = 0.098 + 0.015 + 0.020 = 0.133\,\text{m}$$
+
+$$
+R_{\text{safe,static}} = r_{\text{circle}} + r_{o,i} + m_{\text{pad}} = 0.098 + 0.015 + 0.020 = 0.133\,\text{m}
+$$
+
    - **$0.28\,\text{m}$ 문틀 통과 수치 검증**:
-     $$2 R_{\text{safe,static}} = 0.266\,\text{m} < 0.280\,\text{m}$$
+
+$$
+2 R_{\text{safe,static}} = 0.266\,\text{m} < 0.280\,\text{m}
+$$
+
      - 정면 중심 진입 시 총 여유 **$0.014\,\text{m}$ ($7\,\text{mm}$/측)**이 확보되어 **슬랙 $\delta = 0$인 엄격 Feasible 통과**가 가능하다.
      - 방위각 오차 $\phi$가 있을 때 전·후단 원 중심의 횡방향 투영 폭은 $(l_f + l_r)\lvert\sin\phi\rvert = 0.080\lvert\sin\phi\rvert$이므로, 중심 기준 $\lvert\phi\rvert \le \arcsin(0.014 / 0.080) \approx 10.1^\circ$ 이내에서는 $\delta = 0$을 유지한다.
      - 편심 진입, $\lvert\phi\rvert > 10.1^\circ$, 또는 실물 보수 패딩($m_{\text{pad}} = 0.025\,\text{m} \Rightarrow 2R_{\text{safe}} = 0.276\,\text{m}$, 여유 $4\,\text{mm}$) 하에서 양측 벽 제약이 동시 충돌할 때만 Soft 슬랙 $\delta_m > 0$이 작동하여 교착(Infeasibility) 없이 중심선으로 복원·통과한다(실제 차체 최대 폭 $0.178\,\text{m}$ 대비 물리 여유 $0.102\,\text{m}$).
@@ -258,21 +298,41 @@ flowchart TB
    - 기존 LiDAR 8섹터($45^\circ$) 대표점 압축은 협소 문틀 모서리 및 동일 섹터 내 복수 기둥을 누락하므로 폐기한다.
    - 대신 반경 $1.2\,\text{m}$ 이내 유효 LiDAR 점군에 **`0.10 m` 공간 복셀 필터(Spatial Voxel Downsampling)**를 적용한 뒤 **2-Circle 기준 최근접 최대 16점**을 추출하고, 여기에 `Ch1` 저상 장애물, `Ch2` 가스 구역, Stage 1 확정 동적 객체(중간 틱 KF 외삽 상태)를 합쳐 원형 장애물 집합 $\mathcal{O}_t$를 구성한다.
    - 각 장애물 $i \in \mathcal{O}_t$와 원 $k \in \{f, r\}$ 쌍 $m = (i, k)$에 대한 방벽 함수는 다음과 같다:
-     $$h_m(p_k, p_{o,i}) = \lVert p_k - p_{o,i}\rVert^2 - R_{\text{safe},i}^2, \qquad R_{\text{safe},i} = r_{\text{circle}} + r_{o,i} + m_{\text{pad},i}$$
+
+$$
+h_m(p_k, p_{o,i}) = \lVert p_k - p_{o,i}\rVert^2 - R_{\text{safe},i}^2, \qquad R_{\text{safe},i} = r_{\text{circle}} + r_{o,i} + m_{\text{pad},i}
+$$
+
      - 정적 LiDAR 점: $r_{o,i} = 0.015\,\text{m},\; m_{\text{pad}} = 0.020\,\text{m}$ ($R_{\text{safe}} = 0.133\,\text{m}$).
      - 동적 장애물: 불확실성 패딩 $m_{\text{pad},i} = 0.04 + 1.2\sqrt{\lambda_{\max}(\Sigma_{p,i})}$.
      - `Ch1` 저상 장애물 / `Ch2` 가스 구역: 캐시 반경 $r_{o,i}$ + 안전 마진 $m_{\text{pad}} = 0.05\,\text{m}$.
 2. **연속 감쇠율 $\gamma_{\text{cbf}}$ 파라미터화 및 보수성 순서 역전 교정**:
    - 이산 방벽 부등식 $h_m(x_{k+1}) \ge (1 - \alpha_i(\Delta t)) h_m(x_k) - \delta_m \Delta t$에서 **$\alpha_i$가 작을수록 더 이르게·보수적으로 감속·회피**한다.
    - 따라서 제어 주기 $\Delta t$에 무관한 연속시간 감쇠율 $\gamma_{\text{cbf},i}\,[\text{s}^{-1}]$을 다음과 같이 올바른 보수성 순서로 재설계한다:
-     $$\gamma_{\text{cbf,dynamic}} < \gamma_{\text{cbf,static}} \le \gamma_{\text{cbf,gas}}$$
-     $$\alpha_i(\Delta t) = 1 - e^{-\gamma_{\text{cbf},i}\,\Delta t} \implies \alpha_{\text{dynamic}}(\Delta t) < \alpha_{\text{static}}(\Delta t) \le \alpha_{\text{gas}}(\Delta t)$$
+
+$$
+\gamma_{\text{cbf,dynamic}} < \gamma_{\text{cbf,static}} \le \gamma_{\text{cbf,gas}}
+$$
+
+
+$$
+\alpha_i(\Delta t) = 1 - e^{-\gamma_{\text{cbf},i}\,\Delta t} \implies \alpha_{\text{dynamic}}(\Delta t) < \alpha_{\text{static}}(\Delta t) \le \alpha_{\text{gas}}(\Delta t)
+$$
+
      - 기본값: $\gamma_{\text{cbf,dynamic}} = 3.0\,\text{s}^{-1}$ ($\Delta t=0.1\,\text{s}$ 시 $\alpha \approx 0.259$, $\Delta t=0.05\,\text{s}$ 시 $\alpha \approx 0.139$), $\gamma_{\text{cbf,static}} = 6.0\,\text{s}^{-1}$ ($\alpha \approx 0.451 / 0.259$), $\gamma_{\text{cbf,gas}} = 8.0\,\text{s}^{-1}$ ($\alpha \approx 0.551 / 0.330$).
 3. **강인 이산 CBF 부등식 및 $\epsilon_{\text{inter}}$ 명시 정의**:
    각 제약 $m = (i, k)$에 대해 시간 변화율 단위($[\text{m}^2/\text{s}]$)의 선형 부등식 $a_m^T u - \delta_m \le b_m$을 구성한다:
-   $$\underbrace{-2 (p_k - p_{o,i})^T J_k(\theta)}_{a_m^T}\, u - \delta_m \le \underbrace{\frac{\alpha_i(\Delta t)}{\Delta t} h_m(x_k) - 2 (p_k - p_{o,i})^T \hat{v}_{o,i} - \epsilon_{\text{dt,slip},m}}_{b_m}$$
+
+$$
+\underbrace{-2 (p_k - p_{o,i})^T J_k(\theta)}_{a_m^T}\, u - \delta_m \le \underbrace{\frac{\alpha_i(\Delta t)}{\Delta t} h_m(x_k) - 2 (p_k - p_{o,i})^T \hat{v}_{o,i} - \epsilon_{\text{dt,slip},m}}_{b_m}
+$$
+
    여기서 $\epsilon_{\text{dt,slip},m} = 2\lVert p_k - p_{o,i}\rVert \Delta v_{\text{slip}} + \epsilon_{\text{inter},m} > 0$이며, 2차 변위 항 $+\lVert \Delta p_{\text{rel}}\rVert^2 \ge 0$을 제외한 **비홀로노믹 회전 곡률 2차 오차항($p_{\text{rel}}^T \cdot \frac{1}{2}\dot{J}_k(\theta) u \Delta t^2$)과 장애물 최대 가속도($\lvert a_{o,\max,i}\rvert$) 기반 스텝 간 오차 마진 $\epsilon_{\text{inter},m}\,[\text{m}^2/\text{s}]$**을 다음과 같이 명시 정의한다:
-   $$\epsilon_{\text{inter},m} = \lVert p_k - p_{o,i}\rVert \left(\lvert v_{\max}\omega_{\max}\rvert + \lvert l_k\rvert \omega_{\max}^2 + \lvert a_{o,\max,i}\rvert\right)\Delta t$$
+
+$$
+\epsilon_{\text{inter},m} = \lVert p_k - p_{o,i}\rVert \left(\lvert v_{\max}\omega_{\max}\rvert + \lvert l_k\rvert \omega_{\max}^2 + \lvert a_{o,\max,i}\rvert\right)\Delta t
+$$
+
    (정적 장애물 $\lvert a_{o,\max,i}\rvert = 0$, 동적 장애물 조화 진동 실측 상한 포함 $\lvert a_{o,\max,i}\rvert = 0.40\,\text{m/s}^2$).
 4. **구동기 물리 권한 한계 명시 및 역할 배분**:
    - `dynamic_crossfire_alley` ($0.36\,\text{m/s}$) 및 `dynamic_gauntlet` ($0.42\,\text{m/s}$)의 동적 장애물 속도는 TurtleBot3 Burger 최대 선속도($v_{\max} = 0.20\,\text{m/s}$, 실물 $0.15\,\text{m/s}$)의 $1.8 \sim 2.1$배이다.
@@ -283,17 +343,33 @@ flowchart TB
 
 #### 2.4 Soft-Constrained QP 및 순수 NumPy $2 \times 2$ PDAS 솔버 확정
 1. **원 문제 및 입력 제약 집합 $\mathcal{U}$ (`v_min` 명시)**:
-   $$\min_{u \in \mathcal{U},\; \delta \ge 0}\; \frac{1}{2}(u - u_{\text{nom}})^T Q (u - u_{\text{nom}}) + \frac{1}{2}\sum_{m=1}^{M} p_{\delta,m}\,\delta_m^2 \qquad \text{s.t.}\quad a_m^T u - \delta_m \le b_m$$
+
+$$
+\min_{u \in \mathcal{U},\; \delta \ge 0}\; \frac{1}{2}(u - u_{\text{nom}})^T Q (u - u_{\text{nom}}) + \frac{1}{2}\sum_{m=1}^{M} p_{\delta,m}\,\delta_m^2 \qquad \text{s.t.}\quad a_m^T u - \delta_m \le b_m
+$$
+
    - **입력 제약 집합 $\mathcal{U}$**:
-     $$\mathcal{U} = \left\{ (v, \omega) \mid v_{\min} \le v \le v_{\max},\; -\omega_{\max} \le \omega \le \omega_{\max} \right\}$$
+
+$$
+\mathcal{U} = \left\{ (v, \omega) \mid v_{\min} \le v \le v_{\max},\; -\omega_{\max} \le \omega \le \omega_{\max} \right\}
+$$
+
      시뮬레이션 기본값은 `rl_context_policy.py` L43과 일치하는 **$v_{\min} = -0.10\,\text{m/s}$, $v_{\max} = 0.20\,\text{m/s}$, $\omega_{\max} = 0.65\,\text{rad/s}$**이며(`cbf_v_min: -0.10`), 실물 보수 프로필(`recovery_params_real.yaml`)은 $v_{\min} = -0.08\,\text{m/s}$, $v_{\max} = 0.15\,\text{m/s}$, $\omega_{\max} = 0.55\,\text{rad/s}$를 적용한다.
    - 가중 행렬 $Q = \text{diag}(w_v, w_\omega)$, 우선순위별 슬랙 페널티 $p_{\delta,m}$: **동적 장애물(`5000`) $>$ 정적 LiDAR·`Ch1`(`2000`) $>$ `Ch2` 가스 구역(`400`)**.
 2. **슬랙 해석적 소거 기반 순수 NumPy $2 \times 2$ PDAS (Semismooth Newton) + 1D 선탐색 (PGD 폐기)**:
    - 기존 15회 1차 NumPy PGD는 조건수 $\kappa \sim 10^4$에서 수렴 실패하므로 폐기한다.
    - 외부 C 패키지(`daqp`/`osqp`) 의존성 없이, 각 제약 $m$의 최적 슬랙을
-     $$\delta_m^*(u) = \max\!\left(0,\; a_m^T u - b_m\right)$$
+
+$$
+\delta_m^*(u) = \max\!\left(0,\; a_m^T u - b_m\right)
+$$
+
      로 **해석적 소거**하면 원 문제는 $u \in \mathcal{U} \subset \mathbb{R}^2$에 대한 강볼록 조각별 이차 최소화 문제로 축소된다:
-     $$\min_{u \in \mathcal{U}}\; \Phi(u) = \frac{1}{2}(u - u_{\text{nom}})^T Q (u - u_{\text{nom}}) + \frac{1}{2}\sum_{m=1}^{M} p_{\delta,m}\,\max\!\left(0,\; a_m^T u - b_m\right)^2$$
+
+$$
+\min_{u \in \mathcal{U}}\; \Phi(u) = \frac{1}{2}(u - u_{\text{nom}})^T Q (u - u_{\text{nom}}) + \frac{1}{2}\sum_{m=1}^{M} p_{\delta,m}\,\max\!\left(0,\; a_m^T u - b_m\right)^2
+$$
+
    - 이를 **순수 NumPy $2 \times 2$ Primal-Dual Active Set (PDAS / Semismooth Newton) + Armijo 1D 선탐색**으로 풀이한다:
      - 1차 검사에서 $u_{\text{nom}} \in \mathcal{U}$가 모든 제약을 만족($\mathcal{A} = \emptyset$)하면 0회 반복 즉시 반환한다.
      - 활성 집합 $\mathcal{A} = \{m \mid a_m^T u - b_m > 0\}$와 박스 경계 활성 집합에 대해 일반화 헤시안 $H_{\mathcal{A}} = Q + \sum_{m \in \mathcal{A}} p_{\delta,m} a_m a_m^T \in \mathbb{R}^{2\times 2}$의 역행렬을 **닫힌 형식 $2\times 2$ 공식(Cramer's rule)**으로 직접 풀어 뉴턴 방향 $\Delta u$를 구하고, $\mathcal{U}$ 투영 + 1D 선탐색으로 단조 하강을 보장한다(통상 2~6회, 최대 15회 상한).
@@ -317,16 +393,27 @@ flowchart TB
    - **PLICP 속도 노이즈 DR**: Stage 0.3에 따라 실측 PLICP 오차 분포 기반 노이즈($\sigma_v \in [0.03, 0.08]\,\text{m/s}$, $\sigma_\omega \in [0.04, 0.12]\,\text{rad/s}$, `5 Hz` 샘플홀드)를 `act_v, act_w`에 주입한다.
 3. **순수 물리 안전 비용 $c_t$와 CBF 개입 보상 페널티 분리**:
    - 안전 제약 비용 $c_t \ge 0$에서 CBF 개입량과 슬랙 항을 분리 제거하여 **$c_t$를 순수 물리 위반 비용으로 순화**한다:
-     $$c_t = w_{\text{col}}\mathbb{I}(\text{collision}) + w_{\text{low}}\mathbb{I}(\text{hit\_low}) + w_{\text{gas}}\,\text{pen\_depth}_{\text{gas}} + w_{\text{dyn}}\max(0, 0.28 - d_{\text{dyn}})$$
+
+$$
+c_t = w_{\text{col}}\mathbb{I}(\text{collision}) + w_{\text{low}}\mathbb{I}(\text{hit\_low}) + w_{\text{gas}}\,\text{pen\_depth}_{\text{gas}} + w_{\text{dyn}}\max(0, 0.28 - d_{\text{dyn}})
+$$
+
    - CBF 개입량 및 슬랙 억제는 **보상 함수 페널티**로 분리해 보상 $r_t$에서 차감한다:
-     $$r_t^{\text{total}} = r_t^{\text{nav}} - w_{\text{cbf}}\lVert u_{\text{cbf}} - u_{\text{rl}} \rVert_W^2 - w_{\text{slack}}\sum_m \delta_m^2$$
+
+$$
+r_t^{\text{total}} = r_t^{\text{nav}} - w_{\text{cbf}}\lVert u_{\text{cbf}} - u_{\text{rl}} \rVert_W^2 - w_{\text{slack}}\sum_m \delta_m^2
+$$
 
 #### 3.2 4채널 비퇴행 아키텍처, 호모토피 단일화 및 비퇴행 구분 (`train_phase2_v100.py`, `rl_context_policy.py`)
 1. `FrozenBackboneSemanticTeacher` 및 `FrozenBackboneSemanticStudent`의 `patch_channels`를 `4`까지 확장한다(`sem_channels = 3`: `Ch1, Ch2, Ch3`), 내장 `sem_safety_head`는 Phase 4 Student ONNX 그래프에서 제거(`scale_gate = 0.0`)한다.
 2. **호모토피 충돌 방지 단일 확정 규칙 (`Blend(u_base, u_rl)` 정리)**:
    - 배포 시 A\* 기저 제어 $u_{\text{base}}$와 RL 제어 $u_{\text{rl}}$을 선형 블렌딩하면 장애물 앞에서 좌/우 우회 위상이 상쇄되는 호모토피 충돌이 발생한다.
    - **확정 규칙 (연속 보간 기반 호모토피 단일화)**: **A\*는 우회 `subgoal_xy`만 제공하고, 불리언 하드 스위칭 대신 `res_gate`($g_{\text{res}} = \text{clip}((\text{ch123\_peak} - 10^{-4})/0.04,\, 0.0,\, 1.0)$)를 이용한 연속 보간으로 공칭 명령을 산출한다:**
-     $$u_{\text{nom}} = (1 - g_{\text{res}}) \cdot \text{Blend}(u_{\text{base}}, u_{\text{rl}}) + g_{\text{res}} \cdot u_{\text{rl}}$$
+
+$$
+u_{\text{nom}} = (1 - g_{\text{res}}) \cdot \text{Blend}(u_{\text{base}}, u_{\text{rl}}) + g_{\text{res}} \cdot u_{\text{rl}}
+$$
+
      **`Ch1 = Ch2 = Ch3 = 0`($g_{\text{res}} = 0$)인 순수 LiDAR 구간에서는 Phase 2-B 기존 블렌딩 `Blend(u_base, u_rl)`(`alpha_rl`)을 100% 유지하며, `Ch1/Ch2/Ch3` 활성 구간에서는 $g_{\text{res}} \to 1$로 연속 수렴해 불연속 토크 스파이크 없이 `u_nom = u_rl`로 제어 출력을 단일화한다.**
 3. **모듈 단위 비퇴행 vs 폐루프 비퇴행 구분 명시**:
    - **모듈 단위 비퇴행**: `Ch1 = Ch2 = Ch3 = 0`에서 `res_gate = clip((ch123_peak - 1e-4) / 0.04, 0.0, 1.0) = 0`이므로 4-Ch ONNX 함수 출력이 Phase 2-B 1-Ch ONNX와 **`max_abs_diff == 0.0`**임을 단위 테스트로 보장한다.
@@ -336,18 +423,38 @@ flowchart TB
 1. **`QuantileCostCritic` 제거 및 Rockafellar-Uryasev 변분 정식화 기반 CPPO 채택**:
    - `QuantileCostCritic`($N_q = 16$, Pinball Loss)을 폐기하고, On-policy PPO에 수학적으로 정합하며 경량인 **CPPO (Rockafellar-Uryasev 변분 보조 스칼라 $\nu$ + 꼬리 에피소드 가중 + PID Lagrangian)**로 교체한다.
    - 에피소드 누적 안전 비용 $G_C$의 상위 $\alpha = 0.1$ 꼬리 위험에 대한 변분 표현:
-     $$\text{CVaR}_{\alpha}(G_C) = \min_{\nu \in \mathbb{R}}\left\{\nu + \frac{1}{\alpha}\mathbb{E}\!\left[(G_C - \nu)_+\right]\right\}$$
+
+$$
+\text{CVaR}_{\alpha}(G_C) = \min_{\nu \in \mathbb{R}}\left\{\nu + \frac{1}{\alpha}\mathbb{E}\!\left[(G_C - \nu)_+\right]\right\}
+$$
+
    - 매 롤아웃 배치마다 보조 스칼라 $\nu$를 확률적 경사 규칙(또는 배치 경험적 $(1 - \alpha)$-분위수 EMA 추정)으로 갱신한다:
-     $$\nu \leftarrow \nu - \eta_\nu \left(1 - \frac{1}{\alpha}\,\hat{P}(G_C > \nu)\right)$$
+
+$$
+\nu \leftarrow \nu - \eta_\nu \left(1 - \frac{1}{\alpha}\,\hat{P}(G_C > \nu)\right)
+$$
+
 2. **Critic 학습 분리, 꼬리 가중 및 비용 어드밴티지 독립 `std` 정규화 제거**:
    - **보상 Critic $V_R(s)$**: 전체 롤아웃 샘플(100%)로 표준 GAE/TD 타깃을 학습한다.
    - **경량 스칼라 비용 Critic $V_C(s)$ 및 꼬리 에피소드 가중**: 비용 어드밴티지 $A_C(s_t, a_t)$는 $V_C(s)$ 기반 GAE로 산출하되, 정책 경사 결합 시에는 **에피소드 누적 비용이 $G_C > \nu$인 꼬리 에피소드 구간에만 활성화**한다:
-     $$A_C^{\text{cvar}}(s_t, a_t) = \frac{1}{\alpha}\,\mathbb{I}(G_C > \nu)\, A_C(s_t, a_t)$$
+
+$$
+A_C^{\text{cvar}}(s_t, a_t) = \frac{1}{\alpha}\,\mathbb{I}(G_C > \nu)\, A_C(s_t, a_t)
+$$
+
    - **비용 어드밴티지 독립 표준편차 정규화 제거**: 비용이 `0`에 수렴하는 후반부에 미세 노이즈를 $\sigma_C \approx 0$으로 나누어 정책 경사가 폭발하는 현상을 막기 위해, 보상 어드밴티지 $\tilde{A}_R$만 배치 표준편차로 정규화하고 **$A_C^{\text{cvar}}$에는 독립 `std` 정규화를 적용하지 않는다**(고정 스케일 상수 $s_C$만 사용):
-     $$A_{\text{total}}(s_t, a_t) = \frac{\tilde{A}_R(s_t, a_t) - \lambda \cdot \left(A_C^{\text{cvar}}(s_t, a_t) / s_C\right)}{1 + \lambda}$$
+
+$$
+A_{\text{total}}(s_t, a_t) = \frac{\tilde{A}_R(s_t, a_t) - \lambda \cdot \left(A_C^{\text{cvar}}(s_t, a_t) / s_C\right)}{1 + \lambda}
+$$
+
 3. **PID Lagrangian 쌍대 변수 $\lambda$ 갱신**:
    - 실측 꼬리 초과량 $\Delta_k = \widehat{\text{CVaR}}_{0.1}(G_C) - d_{\text{thresh}}$에 대해 진동·오버슈트를 억제하는 PID Lagrangian을 적용한다(초기 25% 업데이트 $d_{\text{thresh}}$ 선형 완화 커리큘럼 병행):
-     $$I_k = \text{clip}\!\left(I_{k-1} + \Delta_k,\; 0,\; I_{\max}\right), \quad D_k = \max(0,\; \Delta_k - \Delta_{k-1}), \quad \lambda_k = \text{clip}\!\left(K_P \max(0, \Delta_k) + K_I I_k + K_D D_k,\; 0.0,\; \lambda_{\max}\right)$$
+
+$$
+I_k = \text{clip}\!\left(I_{k-1} + \Delta_k,\; 0,\; I_{\max}\right), \quad D_k = \max(0,\; \Delta_k - \Delta_{k-1}), \quad \lambda_k = \text{clip}\!\left(K_P \max(0, \Delta_k) + K_I I_k + K_D D_k,\; 0.0,\; \lambda_{\max}\right)
+$$
+
 4. **Markovian 배포 정책 제한 가정의 정직한 명시**:
    - 엄밀한 동적 일관성 CVaR 최적해는 누적 비용 $y_t$를 상태에 증강한 비마르코프 정책 $\pi(a \mid s, y_t)$를 요구하나, 본 연구는 `1120`차원 고정 Edge ONNX 및 Phase 2-B 백본 호환성을 위해 $y_t$ 확장을 배제하고 배포 Actor를 **Markovian 정책 $\pi(a \mid s)$**로 제한한다. 이는 이론적 비마르코프 최적해 대비 **보수적 준최적해**를 허용하는 실용적 근사임을 명시한다.
 5. **CBF OFF $\rightarrow$ CBF-in-the-loop 전환 시 Value Shock 방지 절차**:
