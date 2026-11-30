@@ -224,7 +224,7 @@ Phase 4는 Phase 3 Clean 150-Trial 감사에서 식별된 두 핵심 병목(① 
 | **`Real TB3`** ([`real_tb3_policy_student_phase4.onnx`](src/disaster_recovery/config/real_tb3_policy_student_phase4.onnx)) | v3 / `-0.08 m/s` | `403.8 KB` / `frozen_residual` (`1120`) | **`0.0`** | `80.5%` / `74.5%` | `73.0%` / `71.8%` | `80.0%` | `0.062 ms` / `0.069 ms` |
 
 <details>
-<summary><strong>[PNG] Phase 4 V100 Dual-Track 4-Ch CPPO 학습 곡선 및 단계별 롤아웃 진화 (10종) 펼쳐보기</strong></summary>
+<summary><strong>[PNG] · [GIF] Phase 4 V100 Dual-Track 4-Ch CPPO 학습 곡선 및 단계별 롤아웃 진화 (10종) 펼쳐보기</strong></summary>
 
 **(1) V100 학습 곡선**
 
@@ -234,15 +234,15 @@ Phase 4는 Phase 3 Clean 150-Trial 감사에서 식별된 두 핵심 병목(① 
 
 **(2) Sim 트랙 단계별 롤아웃 진화**
 
-| `[PNG]` Early (upd 25) | `[PNG]` Mid (upd 150) | `[PNG]` CBF ON (upd 207) | `[PNG]` Final Student |
+| `[GIF]` Early (upd 25) | `[GIF]` Mid (upd 150) | `[GIF]` CBF ON (upd 207) | `[GIF]` Final Student |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_early_upd25.png" width="100%" alt="[PNG] Phase 4 Sim Early upd 25"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_mid_upd150.png" width="100%" alt="[PNG] Phase 4 Sim Mid upd 150"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_cbf_on_upd207.png" width="100%" alt="[PNG] Phase 4 Sim CBF ON upd 207"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_final_student.png" width="100%" alt="[PNG] Phase 4 Sim Final Student"> |
+| <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_early_upd25.gif" width="100%" alt="[GIF] Phase 4 Sim Early upd 25"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_mid_upd150.gif" width="100%" alt="[GIF] Phase 4 Sim Mid upd 150"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_cbf_on_upd207.gif" width="100%" alt="[GIF] Phase 4 Sim CBF ON upd 207"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_final_student.gif" width="100%" alt="[GIF] Phase 4 Sim Final Student"> |
 
 **(3) Real TB3 트랙 단계별 롤아웃 진화**
 
-| `[PNG]` Early (upd 25) | `[PNG]` Mid (upd 150) | `[PNG]` CBF ON (upd 207) | `[PNG]` Final Student |
+| `[GIF]` Early (upd 25) | `[GIF]` Mid (upd 150) | `[GIF]` CBF ON (upd 207) | `[GIF]` Final Student |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_early_upd25.png" width="100%" alt="[PNG] Phase 4 Real TB3 Early upd 25"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_mid_upd150.png" width="100%" alt="[PNG] Phase 4 Real TB3 Mid upd 150"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_cbf_on_upd207.png" width="100%" alt="[PNG] Phase 4 Real TB3 CBF ON upd 207"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_final_student.png" width="100%" alt="[PNG] Phase 4 Real TB3 Final Student"> |
+| <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_early_upd25.gif" width="100%" alt="[GIF] Phase 4 Real TB3 Early upd 25"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_mid_upd150.gif" width="100%" alt="[GIF] Phase 4 Real TB3 Mid upd 150"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_cbf_on_upd207.gif" width="100%" alt="[GIF] Phase 4 Real TB3 CBF ON upd 207"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_final_student.gif" width="100%" alt="[GIF] Phase 4 Real TB3 Final Student"> |
 
 </details>
 
