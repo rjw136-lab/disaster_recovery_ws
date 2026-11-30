@@ -522,6 +522,8 @@
       const activeDirs = new Set();
       let teleopTimer = null;
       let heartbeatEnabled = true;
+      let heartbeatLockUntil = 0;
+      let lastToggleTs = 0;
 
       function updateBlackoutButtonUI() {
         dom.btnBlackoutH.classList.toggle('active-blackout', !heartbeatEnabled);
@@ -530,6 +532,10 @@
       }
 
       function toggleBlackoutH() {
+        const now = performance.now();
+        if (now - lastToggleTs < 250) return; // 우발적 중복 입력 방지
+        lastToggleTs = now;
+        heartbeatLockUntil = now + 700; // SSE 이전 패킷으로 인한 깜빡임 차단
         heartbeatEnabled = !heartbeatEnabled;
         updateBlackoutButtonUI();
         if (isHttpServed) {
@@ -1153,7 +1159,7 @@
             try {
               const d = JSON.parse(ev.data);
               liveData = d;
-              if (typeof d.heartbeat_enabled === 'boolean' && d.heartbeat_enabled !== heartbeatEnabled) {
+              if (performance.now() > heartbeatLockUntil && typeof d.heartbeat_enabled === 'boolean' && d.heartbeat_enabled !== heartbeatEnabled) {
                 heartbeatEnabled = d.heartbeat_enabled;
                 updateBlackoutButtonUI();
               }
