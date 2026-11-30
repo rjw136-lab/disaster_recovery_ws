@@ -673,8 +673,8 @@
         if (sim.scenario === 'crossfire') {
           sim.robot = { x: 8.6, y: 0.0, yaw: Math.PI, v: 0.18, w: 0.0 };
           sim.obstacles = [
-            { x: 2.6, y: 0.0, r: 0.23, amp: 0.92, omega: 0.95, phase: 0.2 },
-            { x: 5.4, y: 0.0, r: 0.23, amp: 0.92, omega: 1.12, phase: 2.1 }
+            { x: 2.6, y: 0.0, r: 0.23, amp: 0.95, omega: 0.68, phase: 0.2 },
+            { x: 5.4, y: 0.0, r: 0.23, amp: 0.95, omega: 0.74, phase: 2.1 }
           ];
           sim.state = 'BACKTRACKING_HYBRID'; sim.fault = 'COMM_LOST';
           pushLog('데모 시작: 4-Ch CPPO + 2-Circle CBF-QP (10 Hz)', 'sky');
@@ -738,12 +738,26 @@
         } else {
           const distBase = Math.hypot(r.x, r.y);
           if (distBase < 0.08) { sim.state = 'MISSION_COMPLETE'; r.v = 0; r.w = 0; sim.crossMode = 'DONE'; return; }
-          let targetY = 0.0, mode = 'DASH';
+          // CrossingLaneScheduler-style IMM 2.5s forecast + zero-collision HOLD/DASH
+          let targetY = 0.0, mode = 'DASH', holdStop = false;
           for (const o of sim.obstacles) {
             const dx = r.x - o.x;
-            if (dx > 0.1 && dx < 1.9) {
-              targetY = o.y >= 0 ? -0.56 : 0.56;
-              if (Math.hypot(r.x - o.x, r.y - o.y) < 0.72) { mode = 'YIELD'; sim.cbfIntv += 1; }
+            if (dx > 0.38 && dx < 0.65) {
+              let conflict = false;
+              for (let k = 0; k <= 14; k++) {
+                const tk = sim.t + k * 0.18;
+                const yPred = Math.sin(tk * o.omega + o.phase) * o.amp;
+                const rxPred = r.x - k * 0.18 * 0.30;
+                if (Math.abs(rxPred - o.x) < 0.36 && Math.abs(yPred - targetY) < (o.r + 0.18)) {
+                  conflict = true;
+                  break;
+                }
+              }
+              if (conflict) {
+                mode = 'HOLD';
+                holdStop = true;
+                sim.cbfIntv += 1;
+              }
             }
           }
           sim.crossMode = mode;
@@ -751,11 +765,11 @@
           const goalX = Math.max(0, r.x - 1.1), goalY = distBase < 1.0 ? 0.0 : targetY;
           const desiredYaw = Math.atan2(goalY - r.y, goalX - r.x);
           const errYaw = Math.atan2(Math.sin(desiredYaw - r.yaw), Math.cos(desiredYaw - r.yaw));
-          let vCmd = mode === 'YIELD' ? 0.05 : (distBase <= 0.55 ? 0.11 : 0.20);
-          if (sim.gasLevel >= 0.40) vCmd = 0.22;
-          const wCmd = Math.max(-1.6, Math.min(1.6, errYaw * 2.4));
-          r.v += (vCmd - r.v) * Math.min(1, dt * 8);
-          r.w += (wCmd - r.w) * Math.min(1, dt * 10);
+          let vCmd = holdStop ? 0.0 : (distBase <= 0.55 ? 0.12 : 0.30);
+          if (sim.gasLevel >= 0.40 && !holdStop) vCmd = 0.30;
+          const wCmd = Math.max(-1.6, Math.min(1.6, errYaw * 2.6));
+          r.v += (vCmd - r.v) * Math.min(1, dt * 16);
+          r.w += (wCmd - r.w) * Math.min(1, dt * 16);
         }
         r.yaw += r.w * dt;
         r.x = Math.max(-0.4, Math.min(8.9, r.x + Math.cos(r.yaw) * r.v * dt));
