@@ -101,7 +101,7 @@ flowchart LR
     T --> P["전역·시공간 계획 계층 (Planner)<br/>LIFO 지름길 · CrossingLaneScheduler (우선)<br/>축방향 스윕 & 시맨틱 A*"]
     P --> R["4-Ch Context-RL 계층 (Policy)<br/>Frozen 백본 + 4-Ch 잔차 (Ch0-Ch3)<br/>Sim v4.4 / Real TB3 v3 ONNX"]
     R --> C["실시간 안전 차폐 계층 (Shield)<br/>2-Circle Soft CBF-QP (mean 0.407 ms)<br/>초근접 클램프 · Ch2 mq2_escape 분리"]
-    C --> D["오차 보정 계층 (Drift Reset)<br/>순수 관측 2분기 2D LiDAR SVD ICP<br/>(Step A-2)"]
+    C --> D["오차 보정 계층 (Drift Reset)<br/>순수 관측 2분기 2D LiDAR SVD ICP"]
     D --> P
     P -->|"기지 0.5m 진입"| A["종말 도킹 계층 (Terminal)<br/>ArUco 2cm 도킹 (+10s 가드)"]
 ```
