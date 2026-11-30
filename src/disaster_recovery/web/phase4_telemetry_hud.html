@@ -3,436 +3,397 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>재난 구조 로봇 · Phase 4 통합 관제 + YOLO26n</title>
+  <title>TB3 재난 구조 관제 · Phase 4</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&display=swap');
     :root {
-      --bg-base: #060a13;
-      --border-dim: rgba(56, 189, 248, 0.16);
-      --border-bright: rgba(56, 189, 248, 0.38);
+      --bg: #09090b;
+      --surface: #111114;
+      --surface-2: #18181b;
+      --line: #27272a;
+      --line-hi: #3f3f46;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      background:
-        radial-gradient(ellipse 80% 50% at 18% -10%, rgba(14, 116, 144, 0.22) 0%, transparent 60%),
-        radial-gradient(ellipse 60% 45% at 85% 0%, rgba(16, 185, 129, 0.10) 0%, transparent 55%),
-        var(--bg-base);
-      color: #e2e8f0;
-      font-family: 'Noto Sans KR', 'Inter', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: #f4f4f5;
+      font-family: 'Noto Sans KR', 'Inter', -apple-system, sans-serif;
       min-height: 100vh;
     }
     .mono {
       font-family: 'JetBrains Mono', ui-monospace, monospace;
       font-variant-numeric: tabular-nums;
     }
-    .panel {
-      background: linear-gradient(180deg, rgba(15, 24, 43, 0.94) 0%, rgba(9, 15, 29, 0.97) 100%);
-      border: 1px solid var(--border-dim);
-      border-radius: 14px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
     }
-    .panel-header-line {
-      position: relative;
-      overflow: hidden;
+    .glass {
+      background: rgba(9, 9, 11, 0.78);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
     }
-    .panel-header-line::before {
-      content: '';
-      position: absolute;
-      top: 0; left: 16px; right: 16px; height: 1px;
-      background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.55), rgba(52, 211, 153, 0.45), transparent);
-    }
-    .pill {
-      border: 1px solid rgba(148, 163, 184, 0.18);
-      background: rgba(15, 23, 42, 0.78);
-    }
-    .ctrl-btn {
-      transition: all 140ms ease;
-    }
-    .ctrl-btn:active {
-      transform: scale(0.97);
-    }
-    .toggle-btn {
-      transition: all 140ms ease;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(15, 23, 42, 0.72);
-      color: #94a3b8;
-    }
-    .toggle-btn.active {
-      border-color: rgba(56, 189, 248, 0.58);
-      background: rgba(14, 116, 144, 0.30);
-      color: #e0f2fe;
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.18);
-    }
-    .dpad-btn {
-      transition: all 90ms ease;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: linear-gradient(180deg, rgba(24, 36, 62, 0.92) 0%, rgba(13, 21, 38, 0.96) 100%);
-      color: #cbd5e1;
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    /* Mechanical Keycap Style for D-Pad */
+    .keycap {
+      background: linear-gradient(180deg, #27272a 0%, #1c1c20 100%);
+      border: 1px solid #3f3f46;
+      border-bottom: 3px solid #09090b;
+      color: #e4e4e7;
+      border-radius: 9px;
+      transition: transform 70ms ease, background 90ms ease, border-color 90ms ease;
       touch-action: none;
     }
-    .dpad-btn:hover {
-      border-color: rgba(56, 189, 248, 0.55);
-      background: linear-gradient(180deg, rgba(14, 116, 144, 0.32) 0%, rgba(12, 74, 110, 0.35) 100%);
-      color: #f0f9ff;
-    }
-    .dpad-btn.pressed {
-      border-color: #38bdf8;
-      background: rgba(56, 189, 248, 0.34);
+    .keycap:hover {
+      background: linear-gradient(180deg, #323238 0%, #232328 100%);
+      border-color: #52525b;
       color: #ffffff;
-      box-shadow: 0 0 18px rgba(56, 189, 248, 0.45);
-      transform: scale(0.95);
     }
-    .dpad-stop {
-      border-color: rgba(251, 113, 133, 0.36);
-      background: linear-gradient(180deg, rgba(76, 18, 35, 0.55) 0%, rgba(45, 11, 24, 0.72) 100%);
-      color: #fda4af;
+    .keycap.pressed {
+      transform: translateY(2px);
+      border-bottom-width: 1px;
+      background: #2563eb;
+      border-color: #60a5fa;
+      color: #ffffff;
+      box-shadow: 0 0 14px rgba(59, 130, 246, 0.5);
     }
-    .dpad-stop:hover {
-      border-color: rgba(251, 113, 133, 0.65);
-      background: rgba(190, 18, 60, 0.36);
-      color: #ffe4e6;
+    .keycap-stop {
+      background: linear-gradient(180deg, #2b1418 0%, #1d0d10 100%);
+      border-color: #522029;
+      color: #fca5a5;
     }
-    .dpad-blackout {
-      border-color: rgba(245, 158, 11, 0.38);
-      background: linear-gradient(180deg, rgba(69, 26, 3, 0.55) 0%, rgba(41, 17, 4, 0.72) 100%);
+    .keycap-stop:hover {
+      background: linear-gradient(180deg, #3f1820 0%, #2a1015 100%);
+      border-color: #ef4444;
+    }
+    .keycap-stop.pressed {
+      background: #dc2626;
+      border-color: #f87171;
+      color: #ffffff;
+      box-shadow: 0 0 14px rgba(239, 68, 68, 0.55);
+    }
+    .kill-btn {
+      background: linear-gradient(180deg, #2c1c0b 0%, #1c1207 100%);
+      border: 1px solid #78350f;
+      border-bottom: 3px solid #09090b;
       color: #fcd34d;
+      border-radius: 10px;
+      transition: all 120ms ease;
     }
-    .dpad-blackout:hover {
-      border-color: rgba(245, 158, 11, 0.7);
-      background: rgba(180, 83, 9, 0.38);
+    .kill-btn:hover {
+      background: linear-gradient(180deg, #3f260c 0%, #291808 100%);
+      border-color: #f59e0b;
       color: #fef3c7;
     }
-    .dpad-blackout.active-blackout {
-      border-color: #fb7185;
-      background: rgba(225, 29, 72, 0.42);
-      color: #ffe4e6;
-      box-shadow: 0 0 18px rgba(244, 63, 94, 0.5);
+    .kill-btn.active-blackout {
+      background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+      border-color: #f87171;
+      color: #ffffff;
+      box-shadow: 0 0 20px rgba(239, 68, 68, 0.45);
     }
-    .dpad-stop.pressed {
-      border-color: #fb7185;
-      background: rgba(244, 63, 94, 0.42);
-      box-shadow: 0 0 18px rgba(244, 63, 94, 0.5);
+    .chip {
+      border: 1px solid var(--line);
+      background: var(--surface-2);
+      color: #a1a1aa;
+      transition: all 120ms ease;
     }
-    .step-card {
-      border: 1px solid rgba(148, 163, 184, 0.16);
-      background: rgba(15, 23, 42, 0.58);
-      color: #64748b;
-      transition: all 200ms ease;
+    .chip.active {
+      border-color: #52525b;
+      background: #27272a;
+      color: #fafafa;
     }
-    .step-card.done {
-      border-color: rgba(56, 189, 248, 0.38);
-      background: rgba(12, 74, 110, 0.28);
-      color: #7dd3fc;
+    .rail-step {
+      position: relative;
+      color: #52525b;
+      transition: color 180ms ease;
     }
-    .step-card.active {
-      border-color: rgba(52, 211, 153, 0.75);
-      background: linear-gradient(180deg, rgba(6, 95, 70, 0.45) 0%, rgba(6, 78, 59, 0.52) 100%);
-      color: #a7f3d0;
-      box-shadow: 0 0 18px rgba(52, 211, 153, 0.24), inset 0 1px 0 rgba(167, 243, 208, 0.18);
+    .rail-step .dot {
+      width: 9px; height: 9px; border-radius: 9999px;
+      background: #27272a; border: 2px solid #3f3f46;
+      transition: all 180ms ease;
     }
-    .cam-corner {
-      position: absolute;
-      width: 12px;
-      height: 12px;
-      border-color: rgba(56, 189, 248, 0.55);
-      pointer-events: none;
+    .rail-step.done { color: #a1a1aa; }
+    .rail-step.done .dot { background: #3b82f6; border-color: #60a5fa; }
+    .rail-step.active { color: #fafafa; font-weight: 600; }
+    .rail-step.active .dot {
+      background: #10b981; border-color: #6ee7b7;
+      box-shadow: 0 0 10px rgba(16, 185, 129, 0.8);
     }
-    .live-dot {
-      animation: liveBlink 1.6s ease-in-out infinite;
+    .dark-scroll::-webkit-scrollbar { width: 4px; }
+    .dark-scroll::-webkit-scrollbar-track { background: transparent; }
+    .dark-scroll::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 4px; }
+    .pulse-alert { animation: pAlert 1.1s ease-in-out infinite; }
+    @keyframes pAlert {
+      0%, 100% { border-color: rgba(239, 68, 68, 0.5); }
+      50% { border-color: rgba(239, 68, 68, 1); box-shadow: 0 0 18px rgba(239, 68, 68, 0.35); }
     }
-    @keyframes liveBlink {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.35; }
-    }
-    .alert-pulse {
-      animation: pulseBorder 1.1s ease-in-out infinite;
-    }
-    @keyframes pulseBorder {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(251, 113, 133, 0.45); }
-      50% { box-shadow: 0 0 20px 2px rgba(251, 113, 133, 0.6); }
-    }
-    /* Custom dark thin scrollbar for Chrome on Windows */
-    .dark-scroll::-webkit-scrollbar { width: 5px; }
-    .dark-scroll::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.4); border-radius: 4px; }
-    .dark-scroll::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.75); border-radius: 4px; }
-    .dark-scroll::-webkit-scrollbar-thumb:hover { background: rgba(56, 189, 248, 0.55); }
   </style>
 </head>
-<body class="p-3 lg:p-3.5 select-none">
-  <div class="max-w-[1560px] mx-auto flex flex-col gap-3">
-    <!-- 상단 상태 헤더 -->
-    <header class="panel panel-header-line px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+<body class="p-3 select-none">
+  <div class="max-w-[1580px] mx-auto flex flex-col gap-2.5">
+    <!-- 미니멀 상단 바 -->
+    <header class="card px-4 py-2 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-3">
-        <div class="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-300 shadow-[0_0_14px_rgba(56,189,248,0.18)]">
-          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-            <circle cx="12" cy="12" r="8"></circle>
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path>
-          </svg>
+        <div class="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" id="conn-dot"></div>
+        <div class="flex items-baseline gap-2.5">
+          <h1 class="text-sm font-bold tracking-tight text-zinc-100">TB3 재난 구조 관제</h1>
+          <span class="mono text-[11px] text-zinc-500">Phase 4 · CPPO + 2-Circle CBF + YOLO26n</span>
         </div>
-        <div>
-          <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-slate-100">
-              재난 구조 로봇 · Phase 4 통합 관제
-            </h1>
-            <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 text-amber-300 font-semibold">
-              시뮬레이션 데모
-            </span>
-          </div>
-          <p class="text-[11px] text-slate-400">
-            RPi 4 온보드: 4-Ch CPPO ONNX + 2-Circle CBF-QP · 호스트 PC: YOLO26n + Faster-Whisper INT8
-          </p>
-        </div>
+        <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">
+          데모 모드
+        </span>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 text-xs">
-        <span id="badge-state" class="px-3 py-1 rounded-full border border-emerald-400/45 bg-emerald-500/15 text-emerald-300 font-semibold flex items-center gap-1.5 shadow-[0_0_12px_rgba(52,211,153,0.16)]">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 live-dot"></span>
+        <span id="state-pill" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100 font-semibold flex items-center gap-1.5">
+          <span id="state-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
           <span id="state-text">하이브리드 복귀</span>
         </span>
-        <span class="pill mono px-2.5 py-1 rounded-full text-sky-300">제어 <span id="hz-val">10.0</span> Hz</span>
-        <span class="pill mono px-2.5 py-1 rounded-full text-slate-200">CBF <span id="cbf-ms-top">0.40</span> ms</span>
-        <span class="pill mono px-2.5 py-1 rounded-full text-slate-300">경과 <span id="sim-clock">00.0s</span></span>
+        <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+          루프 <strong id="hz-val" class="text-zinc-200">10.0</strong> Hz
+        </span>
+        <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+          CBF <strong id="cbf-ms-top" class="text-zinc-200">0.40</strong> ms
+        </span>
+        <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-500">
+          <span id="sim-clock">00.0s</span>
+        </span>
       </div>
     </header>
 
-    <!-- 메인 그리드 -->
-    <main class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-      <!-- 좌측: 2D 라이다 전술 맵 + 수동 조종 패드 (7 cols) -->
-      <section class="panel lg:col-span-7 p-3.5 flex flex-col justify-between gap-3">
-        <!-- 맵 컨트롤 바 (ROS 2 실전 모드에서는 데모 버튼 자동 숨김) -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div id="live-controls" class="hidden flex flex-wrap items-center gap-1.5">
-            <span class="text-xs font-bold text-slate-200 pr-1">실시간 2D 라이다 관제</span>
-            <button id="btn-follow" class="toggle-btn active text-[11px] px-2.5 py-1 rounded-md">로봇 중심 추적</button>
-            <button id="btn-clear-trail" class="ctrl-btn text-[11px] px-2.5 py-1 rounded-md border border-slate-600/60 bg-slate-800/75 text-slate-300 hover:bg-slate-700/75">궤적 지우기</button>
-          </div>
-          <div id="demo-controls" class="flex flex-wrap items-center gap-1.5">
-            <select id="scenario-select" class="text-xs bg-slate-900/95 border border-slate-700/80 text-slate-200 rounded-lg px-2.5 py-1.5 outline-none focus:border-sky-400">
-              <option value="crossfire">데모: 동적 교차 통로</option>
-              <option value="smoke">데모: 가스 누출 복도</option>
-              <option value="docking">데모: ArUco 정밀 도킹</option>
-            </select>
-            <button id="btn-play" class="ctrl-btn text-xs px-2.5 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25">일시정지</button>
-            <button id="btn-reset" class="ctrl-btn text-xs px-2.5 py-1.5 rounded-lg border border-slate-600/60 bg-slate-800/75 text-slate-300 hover:bg-slate-700/75">초기화</button>
-            <button id="btn-gas" class="ctrl-btn text-xs px-2.5 py-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25">가스 테스트</button>
-            <button id="btn-survivor" class="ctrl-btn text-xs px-2.5 py-1.5 rounded-lg border border-rose-400/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25">생존자 테스트</button>
-          </div>
-          <div class="flex flex-wrap items-center gap-1 text-[11px]">
-            <button data-layer="lidar" class="toggle-btn active px-2.5 py-1 rounded-md">라이다</button>
-            <button data-layer="cbf" class="toggle-btn active px-2.5 py-1 rounded-md">2-Circle CBF</button>
-            <button data-layer="imm" class="toggle-btn active px-2.5 py-1 rounded-md">IMM 예측</button>
-            <button data-layer="lane" class="toggle-btn active px-2.5 py-1 rounded-md">회피 차선</button>
-          </div>
-        </div>
-
-        <!-- 2D 전술 캔버스 -->
-        <div class="relative rounded-xl overflow-hidden border border-slate-800/90 bg-[#040811] flex-1 min-h-[340px] lg:min-h-[395px] shadow-inner">
+    <!-- 메인 2단 코크핏 (좌 7 : 우 5) -->
+    <main class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
+      <!-- 좌측: 풀블리드 2D 라이다 캔버스 + 하단 조종 콘솔 -->
+      <section class="lg:col-span-7 flex flex-col gap-2.5">
+        <!-- 2D 라이다 뷰포트 -->
+        <div class="card relative overflow-hidden flex-1 min-h-[380px] lg:min-h-[445px] bg-[#070709]">
           <canvas id="tactical-canvas" class="w-full h-full block"></canvas>
-          <div class="absolute top-2.5 left-2.5 text-[10.5px] px-2.5 py-1 rounded-lg bg-slate-950/85 backdrop-blur-sm border border-slate-700/70 text-slate-300 flex flex-wrap gap-3">
-            <span class="flex items-center gap-1.5"><i class="w-2 h-2 rounded-full bg-sky-400 inline-block"></i>기지 (0,0)</span>
-            <span class="flex items-center gap-1.5"><i class="w-2 h-2 rounded-full bg-cyan-300 inline-block"></i>360° 라이다</span>
-            <span class="flex items-center gap-1.5"><i class="w-2 h-2 rounded-full bg-orange-400 inline-block"></i>동적 장애물 + IMM</span>
-            <span class="flex items-center gap-1.5"><i class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></i>복귀 궤적</span>
+
+          <!-- 좌상단 플로팅 컨트롤 -->
+          <div class="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
+            <div id="live-controls" class="hidden flex items-center gap-1.5">
+              <button type="button" id="btn-follow" class="glass chip active text-[11px] px-2.5 py-1 rounded-md">로봇 추적</button>
+              <button type="button" id="btn-clear-trail" class="glass chip text-[11px] px-2.5 py-1 rounded-md hover:text-white">궤적 초기화</button>
+            </div>
+            <div id="demo-controls" class="flex flex-wrap items-center gap-1.5">
+              <select id="scenario-select" class="glass text-[11px] text-zinc-200 rounded-md px-2 py-1 outline-none">
+                <option value="crossfire">데모: 동적 교차 통로</option>
+                <option value="smoke">데모: 가스 누출 복도</option>
+                <option value="docking">데모: ArUco 도킹</option>
+              </select>
+              <button type="button" id="btn-play" class="glass chip text-[11px] px-2 py-1 rounded-md">일시정지</button>
+              <button type="button" id="btn-reset" class="glass chip text-[11px] px-2 py-1 rounded-md">리셋</button>
+              <button type="button" id="btn-gas" class="glass text-[11px] px-2 py-1 rounded-md text-amber-300 border-amber-500/30">가스</button>
+              <button type="button" id="btn-survivor" class="glass text-[11px] px-2 py-1 rounded-md text-rose-300 border-rose-500/30">생존자</button>
+            </div>
           </div>
-          <div class="absolute bottom-2.5 left-2.5 mono text-[11px] px-2.5 py-1 rounded-lg bg-slate-950/88 backdrop-blur-sm border border-slate-700/70 text-slate-300">
-            위치: (<span id="pose-x">0.00</span>, <span id="pose-y">0.00</span>) m · 방위 <span id="pose-yaw">0</span>° · 기지거리 <span id="dist-base">0.00</span> m
+
+          <!-- 우상단 레이어 토글 -->
+          <div class="absolute top-3 right-3 flex items-center gap-1 text-[10.5px]">
+            <button type="button" data-layer="lidar" class="glass chip active px-2 py-1 rounded-md">라이다</button>
+            <button type="button" data-layer="cbf" class="glass chip active px-2 py-1 rounded-md">CBF</button>
+            <button type="button" data-layer="imm" class="glass chip active px-2 py-1 rounded-md">IMM</button>
+            <button type="button" data-layer="lane" class="glass chip active px-2 py-1 rounded-md">경로</button>
           </div>
-          <div class="absolute bottom-2.5 right-2.5 mono text-[10.5px] px-2.5 py-1 rounded-lg bg-slate-950/88 backdrop-blur-sm border border-slate-700/70 text-slate-400">
-            스택 <span id="stack-cnt" class="text-sky-300 font-semibold">24</span>점 · CBF 개입 <span id="cbf-intv" class="text-emerald-300 font-semibold">0</span>회
+
+          <!-- 좌하단 좌표 오버레이 -->
+          <div class="absolute bottom-3 left-3 glass mono text-[11px] px-2.5 py-1 rounded-md text-zinc-300">
+            X <span id="pose-x" class="text-white font-semibold">0.00</span> ·
+            Y <span id="pose-y" class="text-white font-semibold">0.00</span> m ·
+            방위 <span id="pose-yaw" class="text-white font-semibold">0</span>° ·
+            기지 <span id="dist-base" class="text-emerald-400 font-semibold">0.00</span> m
+          </div>
+
+          <!-- 우하단 스택/CBF 오버레이 -->
+          <div class="absolute bottom-3 right-3 glass mono text-[10.5px] px-2.5 py-1 rounded-md text-zinc-400">
+            스택 <span id="stack-cnt" class="text-zinc-200 font-semibold">0</span> ·
+            CBF 개입 <span id="cbf-intv" class="text-zinc-200 font-semibold">0</span> ·
+            교차 <span id="lane-badge" class="text-blue-400 font-semibold">대기</span>
           </div>
         </div>
 
-        <!-- 수동 조종 패드 (방향키 / WASD -> /cmd_vel_remote) -->
-        <div class="rounded-xl bg-slate-900/70 border border-slate-800/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-col gap-1.5 flex-1 min-w-[230px]">
+        <!-- 하단 수동 조종 콘솔 (꾹 눌러서 이동 + H 통신단절 킬스위치) -->
+        <div class="card px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+          <!-- 좌측: 조종 안내 + 속도 슬라이더 -->
+          <div class="flex flex-col gap-2 flex-1 min-w-[220px]">
             <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-slate-100">수동 조종 패드</span>
-              <span class="mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-slate-300">WASD / ↑↓←→</span>
-              <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">대기 중</span>
+              <span class="text-xs font-bold text-zinc-100">수동 조종 콘솔</span>
+              <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
             </div>
-            <p class="text-[11px] text-slate-400">
-              꾹 누르는 동안만 이동 · 떼면 즉시 정지 (<span class="mono text-amber-300">H</span>: 통신단절 발동)
+            <p class="text-[11px] text-zinc-400 leading-relaxed">
+              방향키 / <span class="mono text-zinc-200">WASD</span>를 <strong class="text-zinc-200">꾹 누르는 동안만</strong> 이동하며, 떼면 즉시 정지합니다.
             </p>
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-[11px]">
-              <label class="flex items-center gap-2 text-slate-400 whitespace-nowrap">
-                <span>선속도</span>
-                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="w-24 accent-sky-400" />
-                <span id="speed-v-lbl" class="mono text-sky-300 font-medium w-[54px] text-right">0.16 m/s</span>
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] pt-0.5">
+              <label class="flex items-center gap-2 text-zinc-400 whitespace-nowrap">
+                선속도
+                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="w-24 accent-blue-500" />
+                <span id="speed-v-lbl" class="mono text-zinc-200 w-[52px] text-right">0.16 m/s</span>
               </label>
-              <label class="flex items-center gap-2 text-slate-400 whitespace-nowrap">
-                <span>회전</span>
-                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="w-24 accent-emerald-400" />
-                <span id="speed-w-lbl" class="mono text-emerald-300 font-medium w-[62px] text-right">1.0 rad/s</span>
+              <label class="flex items-center gap-2 text-zinc-400 whitespace-nowrap">
+                회전
+                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="w-24 accent-emerald-500" />
+                <span id="speed-w-lbl" class="mono text-zinc-200 w-[58px] text-right">1.0 rad/s</span>
               </label>
             </div>
           </div>
 
-          <!-- 3x3 D-Pad 버튼 (우상단: H 통신단절 토글) -->
-          <div class="grid grid-cols-3 gap-1.5 w-[234px] shrink-0">
+          <!-- 중앙: 기계식 키캡 D-Pad -->
+          <div class="grid grid-cols-3 gap-1.5 w-[186px] shrink-0">
             <div></div>
-            <button type="button" id="key-up" data-dir="up" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
-              <span class="text-sm font-bold">▲</span>
-              <span class="mono text-[9px] opacity-75">W / ↑</span>
+            <button type="button" id="key-up" data-dir="up" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
+              <span class="text-xs font-bold">▲</span>
+              <span class="mono text-[9px] text-zinc-400">W · ↑</span>
             </button>
-            <button type="button" id="btn-blackout-h" title="통신 단절 발동/복구 (단축키 H)" class="dpad-btn dpad-blackout h-11 rounded-lg flex flex-col items-center justify-center leading-tight px-1">
-              <span id="blackout-h-label" class="text-[10.5px] font-bold">통신단절</span>
-              <span class="mono text-[9px] opacity-80">KEY H</span>
-            </button>
+            <div></div>
 
-            <button type="button" id="key-left" data-dir="left" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
-              <span class="text-sm font-bold">◀</span>
-              <span class="mono text-[9px] opacity-75">A / ←</span>
+            <button type="button" id="key-left" data-dir="left" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
+              <span class="text-xs font-bold">◀</span>
+              <span class="mono text-[9px] text-zinc-400">A · ←</span>
             </button>
-            <button type="button" id="key-stop" data-dir="stop" class="dpad-btn dpad-stop h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
-              <span class="text-xs font-bold">정지</span>
-              <span class="mono text-[9px] opacity-75">SPACE</span>
+            <button type="button" id="key-stop" data-dir="stop" class="keycap keycap-stop h-11 flex flex-col items-center justify-center leading-none gap-0.5">
+              <span class="text-[11px] font-bold">정지</span>
+              <span class="mono text-[8.5px] opacity-75">SPACE</span>
             </button>
-            <button type="button" id="key-right" data-dir="right" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
-              <span class="text-sm font-bold">▶</span>
-              <span class="mono text-[9px] opacity-75">D / →</span>
+            <button type="button" id="key-right" data-dir="right" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
+              <span class="text-xs font-bold">▶</span>
+              <span class="mono text-[9px] text-zinc-400">D · →</span>
             </button>
 
             <div></div>
-            <button type="button" id="key-down" data-dir="down" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
-              <span class="text-sm font-bold">▼</span>
-              <span class="mono text-[9px] opacity-75">S / ↓</span>
+            <button type="button" id="key-down" data-dir="down" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
+              <span class="text-xs font-bold">▼</span>
+              <span class="mono text-[9px] text-zinc-400">S · ↓</span>
             </button>
             <div></div>
           </div>
+
+          <!-- 우측: 독립 H 통신단절 킬스위치 (눈에 확 띄는 전용 버튼) -->
+          <button type="button" id="btn-blackout-h" class="kill-btn w-[112px] h-[100px] shrink-0 flex flex-col items-center justify-center gap-1.5 px-2">
+            <span class="mono text-lg font-bold tracking-wider px-2 py-0.5 rounded bg-black/35 border border-current/25">H</span>
+            <span id="blackout-h-label" class="text-xs font-bold">통신 단절</span>
+            <span id="blackout-h-sub" class="mono text-[9.5px] opacity-75">하트비트 차단</span>
+          </button>
         </div>
       </section>
 
-      <!-- 우측: 확대된 YOLO26n 카메라 + 속도/CBF + 안전 센서 & 로그 (5 cols) -->
-      <section class="lg:col-span-5 flex flex-col gap-3">
-        <!-- YOLO26n 실시간 영상 & 구조 경보 (확대) -->
-        <div id="vision-card" class="panel p-3.5 flex flex-col gap-2.5">
-          <div class="flex items-center justify-between gap-2">
+      <!-- 우측: 대형 YOLO26n 카메라 + 정밀 텔레메트리 지표 + 이벤트 로그 -->
+      <section class="lg:col-span-5 flex flex-col gap-2.5">
+        <!-- 대형 YOLO26n 카메라 피드 -->
+        <div id="vision-card" class="card p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-rose-400 live-dot"></span>
-              <h2 class="text-xs font-bold text-slate-100">YOLO26n 실시간 영상 &amp; 구조 경보</h2>
-              <span id="yolo-fps-badge" class="mono text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-300 font-semibold">15.0 FPS</span>
+              <span class="w-2 h-2 rounded-full bg-red-500"></span>
+              <h2 class="text-xs font-bold text-zinc-100">YOLO26n 실시간 카메라</h2>
+              <span id="yolo-fps-badge" class="mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">15.0 FPS</span>
             </div>
-            <span class="mono text-[10px] text-slate-400">/detection/image</span>
+            <div class="flex items-center gap-2 text-[11px]">
+              <span class="text-zinc-500">탐지 <strong id="yolo-obj-count" class="mono text-zinc-200">0개</strong></span>
+              <span class="text-zinc-600">|</span>
+              <span class="text-zinc-500">음성 <strong id="whisper-status" class="text-zinc-500">미실행</strong></span>
+            </div>
           </div>
 
-          <div class="relative rounded-xl overflow-hidden border border-slate-700/80 bg-[#03060d] h-[220px] sm:h-[240px] shadow-inner">
-            <img id="yolo-mjpeg" alt="YOLO26n 실시간 스트림" class="hidden w-full h-full object-contain bg-black" />
+          <div class="relative rounded-lg overflow-hidden bg-black border border-zinc-800 h-[250px] sm:h-[268px]">
+            <img id="yolo-mjpeg" alt="YOLO26n 스트림" class="hidden w-full h-full object-contain bg-black" />
             <canvas id="yolo-sim-canvas" class="w-full h-full block"></canvas>
-            <!-- 전술 코너 브래킷 -->
-            <span class="cam-corner top-2 left-2 border-t-2 border-l-2 rounded-tl-sm"></span>
-            <span class="cam-corner top-2 right-2 border-t-2 border-r-2 rounded-tr-sm"></span>
-            <span class="cam-corner bottom-2 left-2 border-b-2 border-l-2 rounded-bl-sm"></span>
-            <span class="cam-corner bottom-2 right-2 border-b-2 border-r-2 rounded-br-sm"></span>
-
-            <div id="alert-banner" class="hidden absolute top-2.5 left-3 right-3 text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-rose-600/92 backdrop-blur-sm border border-rose-300/60 text-white flex items-center justify-between shadow-lg">
+            <div id="alert-banner" class="hidden absolute top-2.5 left-2.5 right-2.5 text-xs font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white flex items-center justify-between shadow-lg">
               <span id="alert-banner-text">생존자 감지됨</span>
-              <span class="mono text-[10px] bg-black/35 px-1.5 py-0.5 rounded">긴급 경보</span>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2 text-[11px]">
-            <div class="rounded-lg bg-slate-900/80 border border-slate-800 px-3 py-1.5 flex items-center justify-between">
-              <span class="text-slate-400 text-[10.5px]">YOLO 탐지 객체</span>
-              <span id="yolo-obj-count" class="mono text-sky-300 font-semibold">0개</span>
-            </div>
-            <div class="rounded-lg bg-slate-900/80 border border-slate-800 px-3 py-1.5 flex items-center justify-between">
-              <span class="text-slate-400 text-[10.5px]">음성 구조 감지</span>
-              <span id="whisper-status" class="text-emerald-300 font-semibold">감시 중</span>
+              <span class="mono text-[10px] bg-black/30 px-1.5 py-0.5 rounded">긴급 경보</span>
             </div>
           </div>
         </div>
 
-        <!-- 속도 및 CBF-QP 제어 (컴팩트 정렬) -->
-        <div class="panel p-3.5 flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <h2 class="text-xs font-bold text-slate-100">속도 및 CBF-QP 제어</h2>
-            <span class="mono text-[10px] text-slate-400">후진 하한 v_min = -0.08 m/s</span>
-          </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="rounded-xl bg-slate-900/75 border border-slate-800 p-1.5 flex flex-col items-center">
-              <svg viewBox="0 0 140 76" class="w-full max-w-[128px]">
-                <path d="M 16 66 A 54 54 0 0 1 124 66" fill="none" stroke="#1e293b" stroke-width="9.5" stroke-linecap="round"></path>
-                <path id="gauge-v-arc" d="M 16 66 A 54 54 0 0 1 124 66" fill="none" stroke="#38bdf8" stroke-width="9.5" stroke-linecap="round" stroke-dasharray="170" stroke-dashoffset="90"></path>
-                <text id="gauge-v-val" x="70" y="52" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="700" class="mono">0.18</text>
-                <text x="70" y="68" text-anchor="middle" fill="#94a3b8" font-size="9">선속도 (m/s)</text>
-              </svg>
+        <!-- 정밀 계기판 (숫자 중심 미니멀 4-Metric 그리드 + 스파크라인) -->
+        <div class="card p-3 flex flex-col gap-2.5">
+          <div class="grid grid-cols-2 gap-2">
+            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
+                <span>선속도 (Linear)</span>
+                <span class="mono text-zinc-500">m/s</span>
+              </div>
+              <div class="flex items-baseline justify-between mt-0.5">
+                <span id="val-v" class="mono text-xl font-bold text-white">0.00</span>
+                <div class="w-20 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                  <div id="bar-v" class="h-full bg-blue-500 rounded-full transition-all duration-100" style="width: 26%"></div>
+                </div>
+              </div>
             </div>
-            <div class="rounded-xl bg-slate-900/75 border border-slate-800 p-1.5 flex flex-col items-center">
-              <svg viewBox="0 0 140 76" class="w-full max-w-[128px]">
-                <path d="M 16 66 A 54 54 0 0 1 124 66" fill="none" stroke="#1e293b" stroke-width="9.5" stroke-linecap="round"></path>
-                <path id="gauge-w-arc" d="M 16 66 A 54 54 0 0 1 124 66" fill="none" stroke="#34d399" stroke-width="9.5" stroke-linecap="round" stroke-dasharray="170" stroke-dashoffset="85"></path>
-                <text id="gauge-w-val" x="70" y="52" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="700" class="mono">0.00</text>
-                <text x="70" y="68" text-anchor="middle" fill="#94a3b8" font-size="9">각속도 (rad/s)</text>
-              </svg>
+
+            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
+                <span>각속도 (Angular)</span>
+                <span class="mono text-zinc-500">rad/s</span>
+              </div>
+              <div class="flex items-baseline justify-between mt-0.5">
+                <span id="val-w" class="mono text-xl font-bold text-white">0.00</span>
+                <div class="w-20 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                  <div id="bar-w" class="h-full bg-emerald-500 rounded-full transition-all duration-100" style="width: 50%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
+                <span>최소 라이다 거리</span>
+                <span id="imm-count" class="mono text-[10px] text-amber-400">IMM 0</span>
+              </div>
+              <div class="flex items-baseline justify-between mt-0.5">
+                <span id="lidar-min-val" class="mono text-lg font-bold text-emerald-400">3.50 m</span>
+                <div class="w-16 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                  <div id="lidar-min-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 100%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
+                <span>MQ-2 가스 (0.40)</span>
+                <span id="fault-val" class="mono text-[10px] text-zinc-400">없음</span>
+              </div>
+              <div class="flex items-baseline justify-between mt-0.5">
+                <span id="gas-val" class="mono text-lg font-bold text-emerald-400">0.00 안전</span>
+                <div class="w-16 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                  <div id="gas-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 4%"></div>
+                </div>
+              </div>
             </div>
           </div>
+
+          <!-- CBF-QP 스파크라인 -->
+          <div>
+            <div class="flex items-center justify-between text-[10.5px] text-zinc-400 mb-1">
+              <span>CBF-QP 연산 지연</span>
+              <span id="cbf-ms-val" class="mono text-zinc-200 font-semibold">0.40 ms</span>
+            </div>
+            <canvas id="sparkline-canvas" class="w-full h-8 rounded-md bg-zinc-950 border border-zinc-800 block"></canvas>
+          </div>
+        </div>
+
+        <!-- 이벤트 로그 -->
+        <div class="card p-3 flex flex-col gap-1.5 flex-1">
           <div class="flex items-center justify-between text-[11px]">
-            <span class="text-slate-400">CBF-QP 연산 지연</span>
-            <span id="cbf-ms-val" class="mono text-sky-300 font-semibold">0.40 ms</span>
+            <span class="font-bold text-zinc-200">시스템 로그</span>
+            <span class="mono text-[10px] text-zinc-500">/recovery/status · /disaster/*</span>
           </div>
-          <canvas id="sparkline-canvas" class="w-full h-8 rounded-lg bg-slate-950/80 border border-slate-800/80 block"></canvas>
-        </div>
-
-        <!-- 안전 센서 & 실시간 이벤트 로그 -->
-        <div class="panel p-3.5 flex flex-col gap-2 flex-1">
-          <div class="flex items-center justify-between">
-            <h2 class="text-xs font-bold text-slate-100">안전 센서 &amp; 상태 로그</h2>
-            <span id="lane-badge" class="mono text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-300 font-medium">교차: DASH</span>
-          </div>
-
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <div class="flex justify-between text-[11px] mb-1">
-                <span class="text-slate-400">최소 라이다 거리</span>
-                <span id="lidar-min-val" class="mono font-semibold text-emerald-300">0.74 m</span>
-              </div>
-              <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                <div id="lidar-min-bar" class="h-full bg-emerald-400 rounded-full transition-all duration-150" style="width: 74%"></div>
-              </div>
-            </div>
-            <div>
-              <div class="flex justify-between text-[11px] mb-1">
-                <span class="text-slate-400">MQ-2 가스 (0.40)</span>
-                <span id="gas-val" class="mono font-semibold text-emerald-300">0.03 안전</span>
-              </div>
-              <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                <div id="gas-bar" class="h-full bg-emerald-400 rounded-full transition-all duration-150" style="width: 6%"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2 text-[11px]">
-            <div class="rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1 flex items-center justify-between">
-              <span class="text-slate-400 text-[10.5px]">IMM 추적 객체</span>
-              <span id="imm-count" class="mono text-amber-300 font-semibold">2개 활성</span>
-            </div>
-            <div class="rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1 flex items-center justify-between">
-              <span class="text-slate-400 text-[10.5px]">복귀 트리거</span>
-              <span id="fault-val" class="mono text-sky-300 font-semibold truncate max-w-[105px]">통신 두절</span>
-            </div>
-          </div>
-
-          <div id="event-log" class="dark-scroll mono text-[10.5px] leading-snug space-y-1 max-h-[62px] overflow-y-auto pt-1.5 border-t border-slate-800/80"></div>
+          <div id="event-log" class="dark-scroll mono text-[10.5px] leading-relaxed space-y-0.5 max-h-[76px] overflow-y-auto"></div>
         </div>
       </section>
     </main>
 
-    <!-- 하단 5단계 자율 복귀 상태 머신 -->
-    <footer class="panel px-4 py-2.5 flex flex-col gap-2">
-      <div class="flex items-center justify-between">
-        <span class="text-[11px] font-bold text-slate-200">자율 복귀 상태 머신</span>
-        <span class="text-[10.5px] text-slate-400">통신 두절 중엔 온보드 단독 주행 · 기지 근접 재연결(또는 가스 복귀) 시 실시간 갱신</span>
-      </div>
-      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11.5px]">
-        <div id="step-0" class="step-card done rounded-lg px-2.5 py-1.5 text-center font-semibold">1. 수동 조종</div>
-        <div id="step-1" class="step-card done rounded-lg px-2.5 py-1.5 text-center font-semibold">2. 두절 / 온보드 복귀</div>
-        <div id="step-2" class="step-card active rounded-lg px-2.5 py-1.5 text-center font-semibold">3. 재연결 / 가스복귀</div>
-        <div id="step-3" class="step-card rounded-lg px-2.5 py-1.5 text-center font-semibold">4. ArUco 도킹</div>
-        <div id="step-4" class="step-card rounded-lg px-2.5 py-1.5 text-center font-semibold">5. 임무 완료</div>
+    <!-- 하단 슬림 5단계 진행 레일 -->
+    <footer class="card px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-6 flex-1 justify-between min-w-[540px] text-xs">
+        <div id="step-0" class="rail-step flex items-center gap-2"><span class="dot"></span><span>1. 수동 조종</span></div>
+        <div class="h-px flex-1 bg-zinc-800"></div>
+        <div id="step-1" class="rail-step flex items-center gap-2"><span class="dot"></span><span>2. 두절 / 온보드 복귀</span></div>
+        <div class="h-px flex-1 bg-zinc-800"></div>
+        <div id="step-2" class="rail-step flex items-center gap-2"><span class="dot"></span><span>3. 재연결 / 가스복귀</span></div>
+        <div class="h-px flex-1 bg-zinc-800"></div>
+        <div id="step-3" class="rail-step flex items-center gap-2"><span class="dot"></span><span>4. ArUco 도킹</span></div>
+        <div class="h-px flex-1 bg-zinc-800"></div>
+        <div id="step-4" class="rail-step flex items-center gap-2"><span class="dot"></span><span>5. 임무 완료</span></div>
       </div>
     </footer>
   </div>
@@ -442,17 +403,19 @@
       const isHttpServed = window.location.protocol === 'http:' || window.location.protocol === 'https:';
       let liveMode = false;
       let liveData = null;
-
-      const layers = { lidar: true, cbf: true, imm: true, lane: true };
       let followRobot = true;
       let trailSkipLen = 0;
+      const layers = { lidar: true, cbf: true, imm: true, lane: true };
+
       const dom = {
         canvas: document.getElementById('tactical-canvas'),
         yoloCanvas: document.getElementById('yolo-sim-canvas'),
         yoloImg: document.getElementById('yolo-mjpeg'),
         spark: document.getElementById('sparkline-canvas'),
+        connDot: document.getElementById('conn-dot'),
         sourceBadge: document.getElementById('source-badge'),
         stateText: document.getElementById('state-text'),
+        stateDot: document.getElementById('state-dot'),
         hzVal: document.getElementById('hz-val'),
         cbfMsTop: document.getElementById('cbf-ms-top'),
         cbfMsVal: document.getElementById('cbf-ms-val'),
@@ -463,10 +426,10 @@
         distBase: document.getElementById('dist-base'),
         stackCnt: document.getElementById('stack-cnt'),
         cbfIntv: document.getElementById('cbf-intv'),
-        gaugeVArc: document.getElementById('gauge-v-arc'),
-        gaugeVVal: document.getElementById('gauge-v-val'),
-        gaugeWArc: document.getElementById('gauge-w-arc'),
-        gaugeWVal: document.getElementById('gauge-w-val'),
+        valV: document.getElementById('val-v'),
+        barV: document.getElementById('bar-v'),
+        valW: document.getElementById('val-w'),
+        barW: document.getElementById('bar-w'),
         lidarMinVal: document.getElementById('lidar-min-val'),
         lidarMinBar: document.getElementById('lidar-min-bar'),
         gasVal: document.getElementById('gas-val'),
@@ -497,6 +460,7 @@
         speedWLbl: document.getElementById('speed-w-lbl'),
         btnBlackoutH: document.getElementById('btn-blackout-h'),
         blackoutHLabel: document.getElementById('blackout-h-label'),
+        blackoutHSub: document.getElementById('blackout-h-sub'),
         dpad: {
           up: document.getElementById('key-up'),
           down: document.getElementById('key-down'),
@@ -513,7 +477,7 @@
 
       function translateState(raw) {
         const s = (raw || '').toUpperCase();
-        if (s === 'OFFLINE') return '로봇 신호 대기 (미연결)';
+        if (s === 'OFFLINE') return '로봇 신호 대기';
         if (s === 'BLACKOUT_EST') return '통신 두절 · 온보드 복귀 추정';
         if (s.includes('COMPLETE')) return '임무 완료';
         if (s.includes('ARUCO') || s.includes('DOCK')) return 'ArUco 도킹';
@@ -525,34 +489,59 @@
 
       function translateFault(raw) {
         const s = (raw || '').toUpperCase();
-        if (!s || s === 'NONE') return '없음';
-        if (s === 'OFFLINE') return '로봇 미연결';
+        if (!s || s === 'NONE') return '트리거 없음';
+        if (s === 'OFFLINE') return '미연결';
         if (s.includes('GAS')) return '가스 누출';
         if (s.includes('COMM') || s.includes('HEARTBEAT')) return '통신 두절';
         return raw;
       }
 
-      function pushLog(msg, tone = 'slate') {
+      function pushLog(msg, tone = 'zinc') {
         const colors = {
-          slate: 'text-slate-300',
-          sky: 'text-sky-300',
-          emerald: 'text-emerald-300',
-          amber: 'text-amber-300',
-          rose: 'text-rose-300'
+          zinc: 'text-zinc-400',
+          sky: 'text-blue-400',
+          emerald: 'text-emerald-400',
+          amber: 'text-amber-400',
+          rose: 'text-red-400'
         };
         const t = liveMode && liveData ? (liveData.uptime_s || 0).toFixed(1).padStart(4, '0') : sim.t.toFixed(1).padStart(4, '0');
         const line = document.createElement('div');
-        line.className = colors[tone] || colors.slate;
+        line.className = colors[tone] || colors.zinc;
         line.textContent = `[${t}s] ${msg}`;
         dom.eventLog.prepend(line);
         while (dom.eventLog.children.length > 24) dom.eventLog.lastChild.remove();
       }
 
       // =========================================================================
-      // 수동 조종 패드 (방향키 / WASD / 터치 / 마우스 -> POST /api/teleop)
+      // Hold-to-Move 수동 조종 + H 통신단절 킬스위치
       // =========================================================================
       const activeDirs = new Set();
       let teleopTimer = null;
+      let heartbeatEnabled = true;
+
+      function updateBlackoutButtonUI() {
+        dom.btnBlackoutH.classList.toggle('active-blackout', !heartbeatEnabled);
+        dom.blackoutHLabel.textContent = heartbeatEnabled ? '통신 단절' : '단절 발동 중';
+        dom.blackoutHSub.textContent = heartbeatEnabled ? '하트비트 차단' : '다시 눌러 복구';
+      }
+
+      function toggleBlackoutH() {
+        heartbeatEnabled = !heartbeatEnabled;
+        updateBlackoutButtonUI();
+        if (isHttpServed) {
+          fetch('/api/heartbeat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enable: heartbeatEnabled })
+          }).catch(() => {});
+        }
+        if (!liveMode) {
+          sim.state = heartbeatEnabled ? 'TELEOP' : 'BACKTRACKING_HYBRID';
+          sim.fault = heartbeatEnabled ? 'NONE' : 'COMM_LOST';
+        }
+        pushLog(heartbeatEnabled ? 'H 키: 통신 복구 (하트비트 재개)' : 'H 키: 통신 단절 발동 (하트비트 차단)', heartbeatEnabled ? 'emerald' : 'rose');
+      }
+      dom.btnBlackoutH.addEventListener('click', (e) => { e.preventDefault(); toggleBlackoutH(); });
 
       function currentTeleopCmd() {
         const vMax = parseFloat(dom.speedV.value);
@@ -575,37 +564,12 @@
         }).catch(() => {});
       }
 
-      let heartbeatEnabled = true;
-      function updateBlackoutButtonUI() {
-        dom.btnBlackoutH.classList.toggle('active-blackout', !heartbeatEnabled);
-        dom.blackoutHLabel.textContent = heartbeatEnabled ? '통신단절' : '단절 발동중';
-      }
-      function toggleBlackoutH() {
-        heartbeatEnabled = !heartbeatEnabled;
-        updateBlackoutButtonUI();
-        if (isHttpServed) {
-          fetch('/api/heartbeat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enable: heartbeatEnabled })
-          }).catch(() => {});
-        }
-        if (!liveMode) {
-          sim.state = heartbeatEnabled ? 'TELEOP' : 'BACKTRACKING_HYBRID';
-          sim.fault = heartbeatEnabled ? 'NONE' : 'COMM_LOST';
-        }
-        pushLog(heartbeatEnabled ? 'H 키: 통신 복구 (하트비트 재개)' : 'H 키: 통신 단절 발동 (하트비트 차단)', heartbeatEnabled ? 'emerald' : 'rose');
-      }
-      dom.btnBlackoutH.addEventListener('click', (e) => { e.preventDefault(); toggleBlackoutH(); });
-
       function syncTeleopUI() {
-        Object.entries(dom.dpad).forEach(([k, el]) => {
-          el.classList.toggle('pressed', activeDirs.has(k));
-        });
+        Object.entries(dom.dpad).forEach(([k, el]) => el.classList.toggle('pressed', activeDirs.has(k)));
         const cmd = currentTeleopCmd();
         if (activeDirs.size > 0 && !activeDirs.has('stop')) {
           dom.teleopBadge.textContent = `이동 v=${cmd.v.toFixed(2)} w=${cmd.w.toFixed(1)}`;
-          dom.teleopBadge.className = 'mono text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/50 text-sky-200';
+          dom.teleopBadge.className = 'mono text-[10px] px-2 py-0.5 rounded bg-blue-600/25 border border-blue-500/40 text-blue-300';
           if (!teleopTimer) {
             sendTeleop(cmd.v, cmd.w);
             teleopTimer = setInterval(() => {
@@ -619,8 +583,8 @@
           setTimeout(() => { if (activeDirs.size === 0) sendTeleop(0.0, 0.0); }, 40);
           dom.teleopBadge.textContent = activeDirs.has('stop') ? '긴급 정지' : '대기 중';
           dom.teleopBadge.className = activeDirs.has('stop')
-            ? 'mono text-[10px] px-2 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/50 text-rose-200'
-            : 'mono text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400';
+            ? 'mono text-[10px] px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300'
+            : 'mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400';
         }
       }
 
@@ -633,11 +597,7 @@
           activeDirs.add(dir);
           syncTeleopUI();
         };
-        const up = (e) => {
-          e.preventDefault();
-          activeDirs.delete(dir);
-          syncTeleopUI();
-        };
+        const up = (e) => { e.preventDefault(); activeDirs.delete(dir); syncTeleopUI(); };
         el.addEventListener('pointerdown', down);
         el.addEventListener('pointerup', up);
         el.addEventListener('pointercancel', up);
@@ -655,11 +615,7 @@
       window.addEventListener('keydown', (e) => {
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
         if (e.repeat) return;
-        if (e.code === 'KeyH') {
-          e.preventDefault();
-          toggleBlackoutH();
-          return;
-        }
+        if (e.code === 'KeyH') { e.preventDefault(); toggleBlackoutH(); return; }
         const dir = keyMap[e.code];
         if (!dir) return;
         e.preventDefault();
@@ -680,67 +636,44 @@
       dom.speedW.addEventListener('input', () => { dom.speedWLbl.textContent = `${parseFloat(dom.speedW.value).toFixed(1)} rad/s`; });
 
       // =========================================================================
-      // 데모 시뮬레이터 (ROS 2 서버 미연결 시 자동 동작)
+      // 데모 시뮬레이터 (오프라인 프리뷰용)
       // =========================================================================
       const sim = {
-        running: true,
-        scenario: 'crossfire',
-        t: 0,
+        running: true, scenario: 'crossfire', t: 0,
         robot: { x: 8.6, y: 0.0, yaw: Math.PI, v: 0.0, w: 0.0 },
-        trail: [],
-        cbfHistory: new Array(60).fill(0.40),
-        gasSpikeTimer: 0,
-        survivorTimer: 0,
-        gasLevel: 0.03,
-        cbfIntv: 0,
-        state: 'BACKTRACKING_HYBRID',
-        fault: 'COMM_LOST',
-        crossMode: 'DASH',
+        trail: [], cbfHistory: new Array(60).fill(0.40),
+        gasSpikeTimer: 0, survivorTimer: 0, gasLevel: 0.02, cbfIntv: 0,
+        state: 'BACKTRACKING_HYBRID', fault: 'COMM_LOST', crossMode: 'DASH',
         obstacles: [],
         walls: [
-          { x1: -0.6, y1: -1.75, x2: 9.2, y2: -1.75 },
-          { x1: -0.6, y1: 1.75, x2: 9.2, y2: 1.75 },
-          { x1: -0.6, y1: -1.75, x2: -0.6, y2: 1.75 },
-          { x1: 9.2, y1: -1.75, x2: 9.2, y2: 1.75 },
-          { x1: 2.6, y1: -1.75, x2: 2.6, y2: -0.58 },
-          { x1: 2.6, y1: 0.58, x2: 2.6, y2: 1.75 },
-          { x1: 5.4, y1: -1.75, x2: 5.4, y2: -0.58 },
-          { x1: 5.4, y1: 0.58, x2: 5.4, y2: 1.75 }
+          { x1: -0.6, y1: -1.75, x2: 9.2, y2: -1.75 }, { x1: -0.6, y1: 1.75, x2: 9.2, y2: 1.75 },
+          { x1: -0.6, y1: -1.75, x2: -0.6, y2: 1.75 }, { x1: 9.2, y1: -1.75, x2: 9.2, y2: 1.75 },
+          { x1: 2.6, y1: -1.75, x2: 2.6, y2: -0.58 }, { x1: 2.6, y1: 0.58, x2: 2.6, y2: 1.75 },
+          { x1: 5.4, y1: -1.75, x2: 5.4, y2: -0.58 }, { x1: 5.4, y1: 0.58, x2: 5.4, y2: 1.75 }
         ]
       };
 
       function resetSim() {
-        sim.t = 0;
-        sim.gasSpikeTimer = 0;
-        sim.survivorTimer = 0;
-        sim.gasLevel = 0.03;
-        sim.cbfIntv = 0;
+        sim.t = 0; sim.gasSpikeTimer = 0; sim.survivorTimer = 0; sim.gasLevel = 0.02; sim.cbfIntv = 0;
         sim.cbfHistory = new Array(60).fill(0.40);
         dom.eventLog.innerHTML = '';
-
         if (sim.scenario === 'crossfire') {
           sim.robot = { x: 8.6, y: 0.0, yaw: Math.PI, v: 0.18, w: 0.0 };
           sim.obstacles = [
             { x: 2.6, y: 0.0, r: 0.23, amp: 0.92, omega: 0.95, phase: 0.2 },
             { x: 5.4, y: 0.0, r: 0.23, amp: 0.92, omega: 1.12, phase: 2.1 }
           ];
-          sim.state = 'BACKTRACKING_HYBRID';
-          sim.fault = 'COMM_LOST';
-          pushLog('통신 두절 (>3.0s) → 온보드 자율 복귀 시작', 'amber');
-          pushLog('4-Ch CPPO ONNX + 2-Circle CBF-QP (10 Hz) 활성화', 'sky');
+          sim.state = 'BACKTRACKING_HYBRID'; sim.fault = 'COMM_LOST';
+          pushLog('데모 시작: 4-Ch CPPO + 2-Circle CBF-QP (10 Hz)', 'sky');
         } else if (sim.scenario === 'smoke') {
           sim.robot = { x: 8.2, y: 0.35, yaw: Math.PI, v: 0.17, w: 0.0 };
           sim.obstacles = [{ x: 4.0, y: 0.0, r: 0.24, amp: 0.78, omega: 0.85, phase: 0.6 }];
-          sim.gasSpikeTimer = 6.0;
-          sim.state = 'GAS_ESCAPE';
-          sim.fault = 'GAS_HAZARD';
-          pushLog('MQ-2 가스 임계치(0.40) 초과 → 긴급 탈출 모드', 'rose');
+          sim.gasSpikeTimer = 6.0; sim.state = 'GAS_ESCAPE'; sim.fault = 'GAS_HAZARD';
+          pushLog('MQ-2 가스 임계치 초과 → 긴급 탈출', 'rose');
         } else {
           sim.robot = { x: 1.9, y: -0.25, yaw: Math.PI - 0.12, v: 0.12, w: 0.0 };
-          sim.obstacles = [];
-          sim.state = 'ARUCO_DOCKING';
-          sim.fault = 'COMM_LOST';
-          pushLog('기지 근접 (≤ 0.50 m) → ArUco 마커 0 정밀 도킹', 'emerald');
+          sim.obstacles = []; sim.state = 'ARUCO_DOCKING'; sim.fault = 'COMM_LOST';
+          pushLog('ArUco 마커 0 정밀 도킹 모드', 'emerald');
         }
         sim.trail = [{ x: sim.robot.x, y: sim.robot.y }];
       }
@@ -765,22 +698,15 @@
       }
 
       function computeDemoScan() {
-        const rays = 120, pts = [];
-        let minD = 3.5;
+        const rays = 120, pts = []; let minD = 3.5;
         for (let i = 0; i < rays; i++) {
           const ang = (i / rays) * Math.PI * 2;
           const dx = Math.cos(ang), dy = Math.sin(ang);
           let best = 3.5;
-          for (const w of sim.walls) {
-            const d = raySegDist(sim.robot.x, sim.robot.y, dx, dy, w);
-            if (d !== null && d < best) best = d;
-          }
-          for (const o of sim.obstacles) {
-            const d = rayCircleDist(sim.robot.x, sim.robot.y, dx, dy, o.x, o.y, o.r);
-            if (d !== null && d < best) best = d;
-          }
+          for (const w of sim.walls) { const d = raySegDist(sim.robot.x, sim.robot.y, dx, dy, w); if (d !== null && d < best) best = d; }
+          for (const o of sim.obstacles) { const d = rayCircleDist(sim.robot.x, sim.robot.y, dx, dy, o.x, o.y, o.r); if (d !== null && d < best) best = d; }
           if (best < minD) minD = best;
-          pts.push({ x: sim.robot.x + dx * best, y: sim.robot.y + dy * best, d: best });
+          pts.push({ x: sim.robot.x + dx * best, y: sim.robot.y + dy * best });
         }
         return { pts, minD };
       }
@@ -789,33 +715,22 @@
         if (!sim.running || liveMode) return;
         sim.t += dt;
         for (const o of sim.obstacles) o.y = Math.sin(sim.t * o.omega + o.phase) * o.amp;
-        if (sim.gasSpikeTimer > 0) {
-          sim.gasSpikeTimer = Math.max(0, sim.gasSpikeTimer - dt);
-          sim.gasLevel = Math.min(0.84, sim.gasLevel + dt * 0.48);
-        } else {
-          sim.gasLevel = Math.max(0.02 + 0.015 * Math.sin(sim.t * 1.4), sim.gasLevel - dt * 0.25);
-        }
+        if (sim.gasSpikeTimer > 0) { sim.gasSpikeTimer = Math.max(0, sim.gasSpikeTimer - dt); sim.gasLevel = Math.min(0.84, sim.gasLevel + dt * 0.48); }
+        else sim.gasLevel = Math.max(0.02 + 0.01 * Math.sin(sim.t * 1.4), sim.gasLevel - dt * 0.25);
         if (sim.survivorTimer > 0) sim.survivorTimer = Math.max(0, sim.survivorTimer - dt);
 
         const r = sim.robot;
         if (activeDirs.size > 0) {
-          const cmd = currentTeleopCmd();
-          r.v = cmd.v;
-          r.w = cmd.w;
-          sim.state = 'TELEOP';
+          const cmd = currentTeleopCmd(); r.v = cmd.v; r.w = cmd.w; sim.state = 'TELEOP';
         } else {
           const distBase = Math.hypot(r.x, r.y);
-          if (distBase < 0.08) {
-            sim.state = 'MISSION_COMPLETE';
-            r.v = 0; r.w = 0; sim.crossMode = 'DONE';
-            return;
-          }
+          if (distBase < 0.08) { sim.state = 'MISSION_COMPLETE'; r.v = 0; r.w = 0; sim.crossMode = 'DONE'; return; }
           let targetY = 0.0, mode = 'DASH';
           for (const o of sim.obstacles) {
             const dx = r.x - o.x;
             if (dx > 0.1 && dx < 1.9) {
               targetY = o.y >= 0 ? -0.56 : 0.56;
-              if (Math.hypot(r.x - o.x, r.y - o.y) < 0.72) { mode = 'HOLD_YIELD'; sim.cbfIntv += 1; }
+              if (Math.hypot(r.x - o.x, r.y - o.y) < 0.72) { mode = 'YIELD'; sim.cbfIntv += 1; }
             }
           }
           sim.crossMode = mode;
@@ -823,28 +738,25 @@
           const goalX = Math.max(0, r.x - 1.1), goalY = distBase < 1.0 ? 0.0 : targetY;
           const desiredYaw = Math.atan2(goalY - r.y, goalX - r.x);
           const errYaw = Math.atan2(Math.sin(desiredYaw - r.yaw), Math.cos(desiredYaw - r.yaw));
-          let vCmd = mode === 'HOLD_YIELD' ? 0.05 : (distBase <= 0.55 ? 0.11 : 0.20);
+          let vCmd = mode === 'YIELD' ? 0.05 : (distBase <= 0.55 ? 0.11 : 0.20);
           if (sim.gasLevel >= 0.40) vCmd = 0.22;
           const wCmd = Math.max(-1.6, Math.min(1.6, errYaw * 2.4));
           r.v += (vCmd - r.v) * Math.min(1, dt * 8);
           r.w += (wCmd - r.w) * Math.min(1, dt * 10);
         }
-
         r.yaw += r.w * dt;
         r.x = Math.max(-0.4, Math.min(8.9, r.x + Math.cos(r.yaw) * r.v * dt));
         r.y = Math.max(-1.45, Math.min(1.45, r.y + Math.sin(r.yaw) * r.v * dt));
         const last = sim.trail[sim.trail.length - 1];
         if (!last || Math.hypot(r.x - last.x, r.y - last.y) > 0.06) {
-          sim.trail.push({ x: r.x, y: r.y });
-          if (sim.trail.length > 260) sim.trail.shift();
+          sim.trail.push({ x: r.x, y: r.y }); if (sim.trail.length > 260) sim.trail.shift();
         }
-        const solveMs = 0.37 + 0.06 * Math.sin(sim.t * 3.1) + (sim.crossMode === 'HOLD_YIELD' ? 0.22 : 0.0);
-        sim.cbfHistory.push(solveMs);
+        sim.cbfHistory.push(0.37 + 0.06 * Math.sin(sim.t * 3.1) + (sim.crossMode === 'YIELD' ? 0.22 : 0.0));
         if (sim.cbfHistory.length > 60) sim.cbfHistory.shift();
       }
 
       // =========================================================================
-      // 캔버스 렌더링
+      // 캔버스 렌더러 (Foxglove / Obsidian 스타일)
       // =========================================================================
       function fitCanvas(c) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -869,18 +781,17 @@
             minY = robot.y - 2.6; maxY = robot.y + 2.6;
           } else {
             const span = Math.max(4.5, Math.hypot(robot.x, robot.y) + 2.2);
-            minX = Math.min(-1.5, robot.x - span * 0.5);
-            maxX = Math.max(3.5, robot.x + span * 0.65);
-            minY = Math.min(-2.5, robot.y - span * 0.45);
-            maxY = Math.max(2.5, robot.y + span * 0.45);
+            minX = Math.min(-1.5, robot.x - span * 0.5); maxX = Math.max(3.5, robot.x + span * 0.65);
+            minY = Math.min(-2.5, robot.y - span * 0.45); maxY = Math.max(2.5, robot.y + span * 0.45);
           }
         }
-        const scale = Math.min((w - 44) / (maxX - minX), (h - 44) / (maxY - minY));
+        const scale = Math.min((w - 50) / (maxX - minX), (h - 50) / (maxY - minY));
         const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
         const toX = x => w / 2 + (x - cx) * scale;
         const toY = y => h / 2 - (y - cy) * scale;
 
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.065)';
+        // 도트 매트릭스 스타일 미세 그리드
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
         ctx.lineWidth = 1;
         for (let gx = Math.floor(minX); gx <= Math.ceil(maxX); gx++) {
           ctx.beginPath(); ctx.moveTo(toX(gx), 0); ctx.lineTo(toX(gx), h); ctx.stroke();
@@ -890,54 +801,52 @@
         }
 
         if (!isLive) {
-          ctx.strokeStyle = 'rgba(100, 116, 139, 0.65)';
-          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#3f3f46';
+          ctx.lineWidth = 2.2;
           for (const wl of sim.walls) {
             ctx.beginPath(); ctx.moveTo(toX(wl.x1), toY(wl.y1)); ctx.lineTo(toX(wl.x2), toY(wl.y2)); ctx.stroke();
           }
         }
 
+        // 기지 원점 (0,0)
         const bx = toX(0), by = toY(0);
-        const grad = ctx.createRadialGradient(bx, by, 4, bx, by, 26);
-        grad.addColorStop(0, 'rgba(56, 189, 248, 0.48)');
-        grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath(); ctx.arc(bx, by, 26, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(bx, by, 13, 0, Math.PI * 2); ctx.stroke();
-        ctx.fillStyle = '#7dd3fc';
-        ctx.font = '600 10.5px "Noto Sans KR", sans-serif';
+        ctx.strokeStyle = 'rgba(59, 130, 246, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(bx, by, 16, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#3b82f6';
+        ctx.beginPath(); ctx.arc(bx, by, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#a1a1aa';
+        ctx.font = '500 10px "Noto Sans KR", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('기지 (0,0)', bx, by + 26);
+        ctx.fillText('BASE (0,0)', bx, by + 28);
 
         if (layers.lane && !isLive) {
-          ctx.setLineDash([5, 5]);
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.38)';
-          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.35)';
+          ctx.lineWidth = 1.4;
           ctx.beginPath(); ctx.moveTo(toX(robot.x), toY(robot.y)); ctx.lineTo(bx, by); ctx.stroke();
           ctx.setLineDash([]);
         }
 
         if (trail.length > 1) {
-          ctx.strokeStyle = '#34d399';
-          ctx.lineWidth = 2.3;
+          ctx.strokeStyle = '#10b981';
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
           trail.forEach((p, i) => i === 0 ? ctx.moveTo(toX(p.x), toY(p.y)) : ctx.lineTo(toX(p.x), toY(p.y)));
           ctx.stroke();
         }
 
         if (layers.lidar && scanPts.length) {
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.88)';
-          for (const p of scanPts) ctx.fillRect(toX(p.x) - 1.5, toY(p.y) - 1.5, 3, 3);
+          ctx.fillStyle = '#60a5fa';
+          for (const p of scanPts) ctx.fillRect(toX(p.x) - 1.4, toY(p.y) - 1.4, 2.8, 2.8);
         }
 
         for (const o of obstacles) {
           const ox = toX(o.x), oy = toY(o.y);
           if (layers.imm && o.amp) {
             ctx.setLineDash([3, 3]);
-            ctx.strokeStyle = 'rgba(251, 146, 60, 0.68)';
-            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             for (let k = 0; k <= 12; k++) {
               const fy = Math.sin((sim.t + k * 0.25) * o.omega + o.phase) * o.amp;
@@ -947,34 +856,28 @@
             ctx.stroke();
             ctx.setLineDash([]);
           }
-          ctx.fillStyle = 'rgba(249, 115, 22, 0.90)';
-          ctx.strokeStyle = '#fed7aa';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath(); ctx.arc(ox, oy, Math.max(7.5, (o.r || 0.22) * scale), 0, Math.PI * 2);
-          ctx.fill(); ctx.stroke();
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.9)';
+          ctx.beginPath(); ctx.arc(ox, oy, Math.max(7, (o.r || 0.22) * scale), 0, Math.PI * 2); ctx.fill();
         }
 
         const rx = toX(robot.x), ry = toY(robot.y);
         if (layers.cbf) {
           const rcPx = Math.max(10, 0.098 * scale * 1.45);
-          const lfX = toX(robot.x + Math.cos(robot.yaw) * 0.06);
-          const lfY = toY(robot.y + Math.sin(robot.yaw) * 0.06);
-          const lrX = toX(robot.x - Math.cos(robot.yaw) * 0.12);
-          const lrY = toY(robot.y - Math.sin(robot.yaw) * 0.12);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.76)';
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
-          ctx.lineWidth = 1.5;
+          const lfX = toX(robot.x + Math.cos(robot.yaw) * 0.06), lfY = toY(robot.y + Math.sin(robot.yaw) * 0.06);
+          const lrX = toX(robot.x - Math.cos(robot.yaw) * 0.12), lrY = toY(robot.y - Math.sin(robot.yaw) * 0.12);
+          ctx.strokeStyle = 'rgba(250, 250, 250, 0.45)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+          ctx.lineWidth = 1.2;
           [[lfX, lfY], [lrX, lrY]].forEach(([cxp, cyp]) => {
             ctx.beginPath(); ctx.arc(cxp, cyp, rcPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           });
         }
 
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#ffffff';
         ctx.beginPath(); ctx.arc(rx, ry, 5.5, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#34d399';
+        ctx.strokeStyle = '#10b981';
         ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.moveTo(rx, ry);
+        ctx.beginPath(); ctx.moveTo(rx, ry);
         ctx.lineTo(rx + Math.cos(robot.yaw) * 15, ry - Math.sin(robot.yaw) * 15);
         ctx.stroke();
       }
@@ -982,11 +885,10 @@
       function drawDemoYoloFeed() {
         if (liveMode) return;
         const { w, h } = fitCanvas(dom.yoloCanvas);
-        yCtx.fillStyle = '#050912';
+        yCtx.fillStyle = '#09090b';
         yCtx.fillRect(0, 0, w, h);
 
-        // 원근 복도 가이드 + 중앙 십자선
-        yCtx.strokeStyle = 'rgba(56, 189, 248, 0.13)';
+        yCtx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
         yCtx.lineWidth = 1;
         yCtx.beginPath();
         yCtx.moveTo(0, h); yCtx.lineTo(w * 0.34, h * 0.36);
@@ -996,34 +898,20 @@
         yCtx.strokeRect(w * 0.34, h * 0.36, w * 0.32, h * 0.34);
         yCtx.stroke();
 
-        // 중앙 레티클
-        yCtx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
-        yCtx.beginPath();
-        yCtx.moveTo(w / 2 - 10, h / 2); yCtx.lineTo(w / 2 + 10, h / 2);
-        yCtx.moveTo(w / 2, h / 2 - 10); yCtx.lineTo(w / 2, h / 2 + 10);
-        yCtx.stroke();
-
         const sway = Math.sin(sim.t * 1.1) * 44;
-        const boxes = [{ x: w * 0.45 + sway, y: h * 0.28, bw: 56, bh: 92, label: '장애물 0.84', col: '#f59e0b' }];
-        if (sim.survivorTimer > 0) {
-          boxes.push({ x: w * 0.20, y: h * 0.20, bw: 66, bh: 122, label: '생존자 0.91', col: '#fb7185' });
-        }
+        const boxes = [{ x: w * 0.45 + sway, y: h * 0.28, bw: 58, bh: 96, label: '장애물 0.84', col: '#f59e0b' }];
+        if (sim.survivorTimer > 0) boxes.push({ x: w * 0.20, y: h * 0.20, bw: 68, bh: 128, label: '생존자 0.91', col: '#ef4444' });
 
         for (const b of boxes) {
-          yCtx.strokeStyle = b.col;
-          yCtx.lineWidth = 2;
-          yCtx.strokeRect(b.x, b.y, b.bw, b.bh);
+          yCtx.strokeStyle = b.col; yCtx.lineWidth = 2; yCtx.strokeRect(b.x, b.y, b.bw, b.bh);
           yCtx.font = '700 10.5px "Noto Sans KR", sans-serif';
           const lw = Math.max(b.bw, yCtx.measureText(b.label).width + 12);
-          yCtx.fillStyle = b.col;
-          yCtx.fillRect(b.x, b.y - 18, lw, 18);
-          yCtx.fillStyle = '#020617';
-          yCtx.fillText(b.label, b.x + 5, b.y - 5);
+          yCtx.fillStyle = b.col; yCtx.fillRect(b.x, b.y - 18, lw, 18);
+          yCtx.fillStyle = '#09090b'; yCtx.fillText(b.label, b.x + 5, b.y - 5);
         }
-
-        yCtx.fillStyle = 'rgba(148, 163, 184, 0.80)';
-        yCtx.font = '500 10px "JetBrains Mono", "Noto Sans KR", sans-serif';
-        yCtx.fillText('YOLO26n · 640×480 · NMS-free (데모 피드)', 14, h - 12);
+        yCtx.fillStyle = '#71717a';
+        yCtx.font = '500 10px "JetBrains Mono", sans-serif';
+        yCtx.fillText('YOLO26n · 640×480 · NMS-free (데모)', 12, h - 10);
       }
 
       function drawSparkline(arr) {
@@ -1031,25 +919,19 @@
         sCtx.clearRect(0, 0, w, h);
         if (!arr.length) return;
         const maxV = Math.max(1.0, ...arr);
-
-        // 그라데이션 채우기
         const grad = sCtx.createLinearGradient(0, 0, 0, h);
-        grad.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
-        grad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+        grad.addColorStop(0, 'rgba(59, 130, 246, 0.25)');
+        grad.addColorStop(1, 'rgba(59, 130, 246, 0.0)');
         sCtx.beginPath();
         arr.forEach((v, i) => {
           const x = (i / Math.max(1, arr.length - 1)) * w;
           const y = h - 4 - (v / maxV) * (h - 8);
           i === 0 ? sCtx.moveTo(x, y) : sCtx.lineTo(x, y);
         });
-        sCtx.lineTo(w, h);
-        sCtx.lineTo(0, h);
-        sCtx.closePath();
-        sCtx.fillStyle = grad;
-        sCtx.fill();
+        sCtx.lineTo(w, h); sCtx.lineTo(0, h); sCtx.closePath();
+        sCtx.fillStyle = grad; sCtx.fill();
 
-        sCtx.strokeStyle = '#38bdf8';
-        sCtx.lineWidth = 1.9;
+        sCtx.strokeStyle = '#3b82f6'; sCtx.lineWidth = 1.6;
         sCtx.beginPath();
         arr.forEach((v, i) => {
           const x = (i / Math.max(1, arr.length - 1)) * w;
@@ -1057,15 +939,6 @@
           i === 0 ? sCtx.moveTo(x, y) : sCtx.lineTo(x, y);
         });
         sCtx.stroke();
-      }
-
-      function updateGauges(v, w) {
-        const vNorm = Math.max(0, Math.min(1, (v + 0.08) / 0.30));
-        dom.gaugeVArc.setAttribute('stroke-dashoffset', (170 * (1 - vNorm)).toFixed(1));
-        dom.gaugeVVal.textContent = v.toFixed(2);
-        const wNorm = Math.max(0, Math.min(1, (w + 1.8) / 3.6));
-        dom.gaugeWArc.setAttribute('stroke-dashoffset', (170 * (1 - wNorm)).toFixed(1));
-        dom.gaugeWVal.textContent = w.toFixed(2);
       }
 
       function updateStateSteps(stateStr) {
@@ -1084,59 +957,65 @@
         });
       }
 
-      function updateUI(payload) {
-        dom.stateText.textContent = translateState(payload.state);
-        dom.hzVal.textContent = (payload.loop_hz || 10.0).toFixed(1);
-        dom.cbfMsTop.textContent = payload.cbf_ms.toFixed(2);
-        dom.cbfMsVal.textContent = `${payload.cbf_ms.toFixed(2)} ms`;
-        dom.simClock.textContent = `${payload.clock.toFixed(1).padStart(4, '0')}s`;
-        dom.poseX.textContent = payload.robot.x.toFixed(2);
-        dom.poseY.textContent = payload.robot.y.toFixed(2);
-        dom.poseYaw.textContent = Math.round(((payload.robot.yaw * 180 / Math.PI) % 360 + 360) % 360);
-        dom.distBase.textContent = Math.hypot(payload.robot.x, payload.robot.y).toFixed(2);
-        dom.stackCnt.textContent = payload.stack;
-        dom.cbfIntv.textContent = payload.cbf_intv;
-        dom.laneBadge.textContent = `교차: ${payload.cross_mode}`;
-        dom.immCount.textContent = `${payload.dyn_tracks}개 활성`;
-        dom.faultVal.textContent = translateFault(payload.fault);
+      function updateUI(p) {
+        dom.stateText.textContent = translateState(p.state);
+        dom.stateDot.className = `w-1.5 h-1.5 rounded-full ${p.state === 'OFFLINE' ? 'bg-zinc-500' : (p.state === 'BLACKOUT_EST' ? 'bg-amber-400' : 'bg-emerald-400')}`;
+        dom.hzVal.textContent = (p.loop_hz || 0).toFixed(1);
+        dom.cbfMsTop.textContent = p.cbf_ms.toFixed(2);
+        dom.cbfMsVal.textContent = `${p.cbf_ms.toFixed(2)} ms`;
+        dom.simClock.textContent = `${p.clock.toFixed(1).padStart(4, '0')}s`;
+        dom.poseX.textContent = p.robot.x.toFixed(2);
+        dom.poseY.textContent = p.robot.y.toFixed(2);
+        dom.poseYaw.textContent = Math.round(((p.robot.yaw * 180 / Math.PI) % 360 + 360) % 360);
+        dom.distBase.textContent = Math.hypot(p.robot.x, p.robot.y).toFixed(2);
+        dom.stackCnt.textContent = p.stack;
+        dom.cbfIntv.textContent = p.cbf_intv;
+        dom.laneBadge.textContent = p.cross_mode;
+        dom.immCount.textContent = `IMM ${p.dyn_tracks}`;
+        dom.faultVal.textContent = translateFault(p.fault);
 
-        const minD = payload.min_lidar;
+        dom.valV.textContent = p.robot.v.toFixed(2);
+        dom.barV.style.width = `${Math.max(0, Math.min(100, ((p.robot.v + 0.08) / 0.30) * 100)).toFixed(0)}%`;
+        dom.valW.textContent = p.robot.w.toFixed(2);
+        dom.barW.style.width = `${Math.max(0, Math.min(100, ((p.robot.w + 1.8) / 3.6) * 100)).toFixed(0)}%`;
+
+        const minD = p.min_lidar;
         dom.lidarMinVal.textContent = `${minD.toFixed(2)} m`;
+        dom.lidarMinVal.className = `mono text-lg font-bold ${minD < 0.25 ? 'text-red-400' : minD < 0.45 ? 'text-amber-400' : 'text-emerald-400'}`;
         dom.lidarMinBar.style.width = `${Math.min(100, (minD / 1.5) * 100).toFixed(0)}%`;
-        dom.lidarMinBar.className = `h-full rounded-full transition-all duration-150 ${minD < 0.25 ? 'bg-rose-400' : minD < 0.45 ? 'bg-amber-400' : 'bg-emerald-400'}`;
+        dom.lidarMinBar.className = `h-full rounded-full transition-all duration-150 ${minD < 0.25 ? 'bg-red-500' : minD < 0.45 ? 'bg-amber-500' : 'bg-emerald-500'}`;
 
-        const g = payload.gas;
+        const g = p.gas;
         dom.gasVal.textContent = `${g.toFixed(2)} ${g >= 0.40 ? '위험' : '안전'}`;
-        dom.gasVal.className = `mono font-semibold ${g >= 0.40 ? 'text-rose-300' : 'text-emerald-300'}`;
+        dom.gasVal.className = `mono text-lg font-bold ${g >= 0.40 ? 'text-red-400' : 'text-emerald-400'}`;
         dom.gasBar.style.width = `${Math.min(100, (g / 0.8) * 100).toFixed(0)}%`;
-        dom.gasBar.className = `h-full rounded-full transition-all duration-150 ${g >= 0.40 ? 'bg-rose-400' : 'bg-emerald-400'}`;
+        dom.gasBar.className = `h-full rounded-full transition-all duration-150 ${g >= 0.40 ? 'bg-red-500' : 'bg-emerald-500'}`;
 
-        dom.yoloObjCount.textContent = `${payload.yolo_count}개`;
-        dom.yoloFps.textContent = `${(payload.yolo_fps || 15.0).toFixed(1)} FPS`;
+        dom.yoloObjCount.textContent = `${p.yolo_count}개`;
+        dom.yoloFps.textContent = `${(p.yolo_fps || 0).toFixed(1)} FPS`;
 
-        const wOnline = payload.whisper_online !== false;
-        if (payload.victim_alert || payload.audio_alert) {
+        const wOnline = p.whisper_online !== false;
+        if (p.victim_alert || p.audio_alert) {
           dom.alertBanner.classList.remove('hidden');
-          dom.visionCard.classList.add('alert-pulse');
-          dom.alertBannerText.textContent = payload.victim_alert || payload.audio_alert;
-          dom.whisperStatus.textContent = payload.audio_alert ? '구조 요청!' : (wOnline ? '감시 중' : '미실행');
-          dom.whisperStatus.className = payload.audio_alert ? 'text-rose-300 font-semibold' : (wOnline ? 'text-emerald-300 font-semibold' : 'text-slate-500 font-semibold');
+          dom.visionCard.classList.add('pulse-alert');
+          dom.alertBannerText.textContent = p.victim_alert || p.audio_alert;
+          dom.whisperStatus.textContent = p.audio_alert ? '구조 요청!' : (wOnline ? '감시 중' : '미실행');
+          dom.whisperStatus.className = p.audio_alert ? 'text-red-400 font-semibold' : (wOnline ? 'text-emerald-400 font-semibold' : 'text-zinc-500');
         } else {
           dom.alertBanner.classList.add('hidden');
-          dom.visionCard.classList.remove('alert-pulse');
+          dom.visionCard.classList.remove('pulse-alert');
           dom.whisperStatus.textContent = wOnline ? '감시 중' : '미실행';
-          dom.whisperStatus.className = wOnline ? 'text-emerald-300 font-semibold' : 'text-slate-500 font-semibold';
+          dom.whisperStatus.className = wOnline ? 'text-emerald-400 font-semibold' : 'text-zinc-500';
         }
 
-        updateGauges(payload.robot.v, payload.robot.w);
-        updateStateSteps(payload.state);
-        drawSparkline(payload.cbf_history);
+        updateStateSteps(p.state);
+        drawSparkline(p.cbf_history);
       }
 
       // =========================================================================
       // ROS 2 실시간 SSE 연결
       // =========================================================================
-      const liveCbfHistory = new Array(60).fill(0.40);
+      const liveCbfHistory = new Array(60).fill(0.0);
       function tryConnectLiveROS() {
         if (!isHttpServed) return;
         try {
@@ -1145,12 +1024,12 @@
             liveMode = true;
             dom.demoControls.classList.add('hidden');
             dom.liveControls.classList.remove('hidden');
-            dom.sourceBadge.textContent = 'ROS 2 실시간 연결';
-            dom.sourceBadge.className = 'mono text-[10px] px-2 py-0.5 rounded-full border border-emerald-400/45 bg-emerald-500/15 text-emerald-300 font-semibold';
+            dom.sourceBadge.textContent = 'ROS 2 실시간';
+            dom.sourceBadge.className = 'mono text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 font-medium';
             dom.yoloCanvas.classList.add('hidden');
             dom.yoloImg.classList.remove('hidden');
             dom.yoloImg.src = '/video/yolo';
-            pushLog('ROS 2 web_telemetry_node 연결 완료 (/api/events)', 'emerald');
+            pushLog('ROS 2 web_telemetry_node 연결 완료', 'emerald');
           };
           es.onmessage = (ev) => {
             try {
@@ -1170,35 +1049,20 @@
           es.onerror = () => {
             if (liveMode) {
               liveMode = false;
-              dom.sourceBadge.textContent = '재연결 중...';
-              dom.sourceBadge.className = 'mono text-[10px] px-2 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 text-amber-300 font-semibold';
+              dom.sourceBadge.textContent = '재연결 중';
+              dom.sourceBadge.className = 'mono text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-400 font-medium';
             }
           };
         } catch (_) {}
       }
 
       dom.scenarioSelect.addEventListener('change', (e) => { sim.scenario = e.target.value; resetSim(); });
-      dom.btnPlay.addEventListener('click', () => {
-        sim.running = !sim.running;
-        dom.btnPlay.textContent = sim.running ? '일시정지' : '재생';
-      });
+      dom.btnPlay.addEventListener('click', () => { sim.running = !sim.running; dom.btnPlay.textContent = sim.running ? '일시정지' : '재생'; });
       dom.btnReset.addEventListener('click', resetSim);
-      dom.btnFollow.addEventListener('click', () => {
-        followRobot = !followRobot;
-        dom.btnFollow.classList.toggle('active', followRobot);
-      });
-      dom.btnClearTrail.addEventListener('click', () => {
-        trailSkipLen = (liveData && liveData.trail) ? liveData.trail.length : 0;
-        pushLog('화면 복귀 궤적을 초기화했습니다.', 'slate');
-      });
-      dom.btnGas.addEventListener('click', () => {
-        sim.gasSpikeTimer = 5.0;
-        pushLog('수동 가스 경보 주입 → MQ-2 > 0.40', 'rose');
-      });
-      dom.btnSurvivor.addEventListener('click', () => {
-        sim.survivorTimer = 5.0;
-        pushLog('YOLO26n: 생존자 감지 (신뢰도 0.91) + 구조 음성 경보', 'rose');
-      });
+      dom.btnFollow.addEventListener('click', () => { followRobot = !followRobot; dom.btnFollow.classList.toggle('active', followRobot); });
+      dom.btnClearTrail.addEventListener('click', () => { trailSkipLen = (liveData && liveData.trail) ? liveData.trail.length : 0; pushLog('궤적을 초기화했습니다.', 'zinc'); });
+      dom.btnGas.addEventListener('click', () => { sim.gasSpikeTimer = 5.0; pushLog('수동 가스 테스트 주입', 'rose'); });
+      dom.btnSurvivor.addEventListener('click', () => { sim.survivorTimer = 5.0; pushLog('생존자 + 음성 경보 테스트', 'rose'); });
       document.querySelectorAll('[data-layer]').forEach(btn => {
         btn.addEventListener('click', () => {
           const k = btn.getAttribute('data-layer');
@@ -1211,16 +1075,13 @@
       function frame(ts) {
         const dt = Math.min(0.05, (ts - lastTs) / 1000);
         lastTs = ts;
-
         if (liveMode && liveData) {
           drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).slice(trailSkipLen), [], true);
           const everSeen = Boolean(liveData.robot_ever_seen);
           const isOnline = Boolean(liveData.robot_online);
-          const effectiveState = !everSeen ? 'OFFLINE' : (!isOnline ? 'BLACKOUT_EST' : (liveData.state || 'TELEOP'));
-          const effectiveFault = !everSeen ? 'OFFLINE' : (!isOnline ? 'COMM_LOST' : (liveData.fault || 'NONE'));
           updateUI({
-            state: effectiveState,
-            fault: effectiveFault,
+            state: !everSeen ? 'OFFLINE' : (!isOnline ? 'BLACKOUT_EST' : (liveData.state || 'TELEOP')),
+            fault: !everSeen ? 'OFFLINE' : (!isOnline ? 'COMM_LOST' : (liveData.fault || 'NONE')),
             stack: liveData.stack || 0,
             cbf_intv: liveData.cbf_intv || 0,
             cbf_ms: isOnline ? (liveData.cbf_ms || 0.0) : 0.0,
@@ -1244,20 +1105,13 @@
           drawTacticalMap(scan.pts, sim.robot, sim.trail, sim.obstacles, false);
           drawDemoYoloFeed();
           updateUI({
-            state: sim.state,
-            fault: sim.fault,
+            state: sim.state, fault: sim.fault,
             stack: Math.max(0, Math.round(Math.hypot(sim.robot.x, sim.robot.y) * 3)),
-            cbf_intv: sim.cbfIntv,
-            cbf_ms: sim.cbfHistory[sim.cbfHistory.length - 1],
-            loop_hz: 10.0,
-            clock: sim.t,
-            robot: sim.robot,
-            min_lidar: scan.minD,
-            gas: sim.gasLevel,
-            dyn_tracks: sim.obstacles.length,
-            cross_mode: sim.crossMode,
-            yolo_count: sim.survivorTimer > 0 ? 2 : 1,
-            yolo_fps: 15.0,
+            cbf_intv: sim.cbfIntv, cbf_ms: sim.cbfHistory[sim.cbfHistory.length - 1],
+            loop_hz: 10.0, clock: sim.t, robot: sim.robot, min_lidar: scan.minD,
+            gas: sim.gasLevel, dyn_tracks: sim.obstacles.length, cross_mode: sim.crossMode,
+            yolo_count: sim.survivorTimer > 0 ? 2 : 1, yolo_fps: 15.0,
+            whisper_online: false,
             victim_alert: sim.survivorTimer > 0 ? '생존자 감지됨 (신뢰도 0.91)' : '',
             audio_alert: sim.survivorTimer > 2.5 ? '구조 요청 음성: "살려주세요"' : '',
             cbf_history: sim.cbfHistory
