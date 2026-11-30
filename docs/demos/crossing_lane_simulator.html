@@ -1810,7 +1810,7 @@ button.lumi-sort-btn:focus-visible, .lumi-sort-btn:focus-visible {
   </nav>
   <div class="header-block">
     <h2 class="lumi-headline-m">협소 게이트 2D 측면 레인 사전 정렬 및 위상 출발 스케줄링</h2>
-    <p class="lumi-body-m">Step B-4 <code>dynamic_crossfire_alley</code> 실측 사양(A = 0.38 m, v_obs = 0.36 m/s, 5 Hz 스캔 + 10 Hz 비파괴 외삽)에 정합한 개념 시뮬레이션(직선 등속 돌파 v_max = 0.20 m/s 단순화 모델)으로, 1D 중앙선 데드락과 2D 양측 측면 레인(±0.38 m) IMM 위상 출발의 무충돌 통과 차이를 실시간 검증한다.</p>
+    <p class="lumi-body-m">Step B-4 <code>dynamic_crossfire_alley</code> 시뮬레이션 사양(A = 0.45 m, 기본 v_obs = 0.36 m/s, 5 Hz 스캔 + 10 Hz 비파괴 외삽)에 정합한 개념 시뮬레이션(직선 등속 돌파 v_max = 0.20 m/s 단순화 모델)으로, 1D 중앙선 데드락과 2D 양측 측면 레인(±0.38 m) IMM 위상 출발의 무충돌 통과 차이를 실시간 검증한다.</p>
   </div>
 
   <div class="metrics-deck" id="metrics-zone">
@@ -1822,7 +1822,7 @@ button.lumi-sort-btn:focus-visible, .lumi-sort-btn:focus-visible {
     <div class="metric-item">
       <span class="metric-label lumi-body-s">대기 경과 시간</span>
       <span class="metric-value lumi-headline-s" id="val-wait">0.00 s</span>
-      <span class="metric-sub lumi-body-s" id="val-period">주기 T 6.63 s</span>
+      <span class="metric-sub lumi-body-s" id="val-period">주기 T 7.85 s</span>
     </div>
     <div class="metric-item">
       <span class="metric-label lumi-body-s">최소 중심 이격</span>
@@ -1939,7 +1939,7 @@ button.lumi-sort-btn:focus-visible, .lumi-sort-btn:focus-visible {
     dSafe: 0.370,
     dCol: 0.310,
     vMax: 0.20,
-    A: 0.38,
+    A: 0.45,
     lanePlus: 0.38,
     laneMinus: -0.38,
     dashDuration: 4.75,
@@ -2095,7 +2095,8 @@ button.lumi-sort-btn:focus-visible, .lumi-sort-btn:focus-visible {
   }
 
   function findEarliestSafeDepartTau(yLane, minTau, useCv) {
-    const maxTau = GEOM.horizon;
+    const period = (2 * Math.PI * GEOM.A) / state.vObs;
+    const maxTau = Math.max(GEOM.horizon, Math.max(0, minTau) + period);
     const step = GEOM.stepTau;
     const dashSteps = Math.round(GEOM.dashDuration / step);
     for (let tau = Math.max(0, minTau); tau <= maxTau + 1e-6; tau += step) {
@@ -2134,8 +2135,8 @@ button.lumi-sort-btn:focus-visible, .lumi-sort-btn:focus-visible {
           scheduler.selected_lane = GEOM.laneMinus;
           scheduler.selected_depart_tau = depMinus;
         } else {
-          // Pick lane closer in phase to safe side
-          scheduler.selected_lane = obstacle.y >= 0 ? GEOM.laneMinus : GEOM.lanePlus;
+          // Keep current aligned lane to prevent oscillation during approach
+          scheduler.selected_lane = (robot.target_lane === GEOM.laneMinus) ? GEOM.laneMinus : GEOM.lanePlus;
           scheduler.selected_depart_tau = null;
         }
         robot.target_lane = scheduler.selected_lane;
@@ -2713,8 +2714,12 @@ button.lumi-sort-btn:focus-visible, .lumi-sort-btn:focus-visible {
   sliderVobs.addEventListener('input', (e) => {
     state.vObs = parseFloat(e.target.value);
     syncControlsFromState();
-    computeSafeWindowPercentages();
-    evaluateScheduler();
+    if (robot.state === 'PASSED' || robot.state === 'COLLISION') {
+      initSimulation(true);
+    } else {
+      computeSafeWindowPercentages();
+      evaluateScheduler();
+    }
     saveUserState();
     updateViz();
   });
