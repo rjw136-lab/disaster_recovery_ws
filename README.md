@@ -223,6 +223,29 @@ Phase 4는 Phase 3 Clean 150-Trial 감사에서 식별된 두 핵심 병목(① 
 | **`Sim`** ([`sim_policy_student_phase4.onnx`](src/disaster_recovery/config/sim_policy_student_phase4.onnx)) | v4.4 / `-0.06 m/s` | `574.2 KB` / `frozen_residual` (`1120`) | **`0.0`** | `91.5%` / `87.3%` | `86.0%` / `86.8%` | **`98.0%`** | `0.091 ms` / `0.102 ms` |
 | **`Real TB3`** ([`real_tb3_policy_student_phase4.onnx`](src/disaster_recovery/config/real_tb3_policy_student_phase4.onnx)) | v3 / `-0.08 m/s` | `403.8 KB` / `frozen_residual` (`1120`) | **`0.0`** | `80.5%` / `74.5%` | `73.0%` / `71.8%` | `80.0%` | `0.062 ms` / `0.069 ms` |
 
+<details>
+<summary><strong>[PNG] Phase 4 V100 Dual-Track 4-Ch CPPO 학습 곡선 및 단계별 롤아웃 진화 (10종) 펼쳐보기</strong></summary>
+
+**(1) V100 학습 곡선**
+
+| `[PNG]` Sim 트랙 학습 곡선 | `[PNG]` Real TB3 트랙 학습 곡선 |
+| :---: | :---: |
+| <img src="docs/images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_sim.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Sim"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_real_tb3.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Real TB3"> |
+
+**(2) Sim 트랙 단계별 롤아웃 진화**
+
+| `[PNG]` Early (upd 25) | `[PNG]` Mid (upd 150) | `[PNG]` CBF ON (upd 207) | `[PNG]` Final Student |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_early_upd25.png" width="100%" alt="[PNG] Phase 4 Sim Early upd 25"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_mid_upd150.png" width="100%" alt="[PNG] Phase 4 Sim Mid upd 150"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_cbf_on_upd207.png" width="100%" alt="[PNG] Phase 4 Sim CBF ON upd 207"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_final_student.png" width="100%" alt="[PNG] Phase 4 Sim Final Student"> |
+
+**(3) Real TB3 트랙 단계별 롤아웃 진화**
+
+| `[PNG]` Early (upd 25) | `[PNG]` Mid (upd 150) | `[PNG]` CBF ON (upd 207) | `[PNG]` Final Student |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_early_upd25.png" width="100%" alt="[PNG] Phase 4 Real TB3 Early upd 25"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_mid_upd150.png" width="100%" alt="[PNG] Phase 4 Real TB3 Mid upd 150"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_cbf_on_upd207.png" width="100%" alt="[PNG] Phase 4 Real TB3 CBF ON upd 207"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_real_tb3_final_student.png" width="100%" alt="[PNG] Phase 4 Real TB3 Final Student"> |
+
+</details>
+
 ---
 
 ### 2.2 2-Circle Soft CBF-QP 실시간 안전 필터 ([`cbf_safety_shield.py`](src/disaster_recovery/disaster_recovery/cbf_safety_shield.py))
@@ -468,6 +491,7 @@ $$
 | <img src="docs/images/evidence/comp5_semantic_rescue_map.gif" width="100%" alt="[GIF] Semantic Rescue Arena Comparison"> | <img src="docs/images/evidence/comp5_semantic_rviz_coords.png" width="100%" alt="[PNG] RViz2 and YOLO26n Stamped Semantic Map Coordinates"> |
 
 - **결과 판독**: `Baseline`(`low=0.204 m`, 벽 충돌, 미도착 `259.7 cm`), `Phase 1`(`low=0.191 m`, `gas=0.537 m`, 미도착 `265.5 cm`), `Phase 2-A`(`low=0.248 m`, 미도착 `279.7 cm`), `Phase 2-B`(`low=0.239 m`, 미도착 `260.0 cm`)는 모두 저상 장애물 충돌 및 미도착으로 실패했다. **`Phase 3 (Option 2)`(`low=0.449 m`, `gas=0.888 m`, `37.4 s`, 오차 `7.64 cm`)와 `Phase 4`(`low=0.543 m`, `gas=0.787 m`, `min_scan=0.127 m`, 오차 `8.03 cm`)만이 저상·가스·벽체 무위반 엄격 복귀(`PASS`)** 에 성공했다.
+- **Phase 4 3D E2E 시맨틱 주행 영상**: 위 2D `/map` 비교에 대응하는 Phase 4 단독 3D Gazebo+YOLO26n+RViz2 E2E 영상(`docs/images/evidence_v4/phase4_real_trial10_e2e_3d.gif`)과 키프레임 3장은 [§3.4](#34-phase-4-3d-e2e-시맨틱-증빙-및-3d2d-쇼케이스-gif)에서 확인할 수 있다.
 
 ### 4.3 Phase 3 Clean 150-Trial 비퇴행 검증 (3자 종합 집계표)
 
@@ -490,27 +514,27 @@ $$
 
 #### (1) 15대 시나리오별 세부 비교표 (각 10 Trials)
 
-| # | 시나리오 ID | Baseline<br>(도착 / 엄격 무충돌) | Phase 2-B Strict Clean<br>(도착 / 엄격 무충돌) | Phase 3 v3 Warm-Start (구버전·아카이브)<br>(도착 / 엄격 무충돌) | **Phase 3 Option 2 Clean (최신)**<br>**(도착 / 엄격 무충돌)** | Option 2 무충돌 평균시간<br>(전체 평균시간) · 종말오차 |
-| :-: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **1** | `collapsed` | `5/10` / `1/10` | `10/10` / `5/10` | `10/10` / `7/10` | `9/10` / **`5/10`** | `91.5 s` (`135.3 s`) · `13.4 cm` |
-| **2** | `collapsed_hard` | `5/10` / `0/10` | `10/10` / `5/10` | `9/10` / `7/10` | `10/10` / **`5/10`** | `94.5 s` (`105.4 s`) · `10.3 cm` |
-| **3** | `collapsed_heavy` | `5/10` / `0/10` | `10/10` / `8/10` | `10/10` / `7/10` | `10/10` / **`9/10`** | `92.7 s` (`87.0 s`) · `12.5 cm` |
-| **4** | `collapsed_heavy_hard` | `2/10` / `1/10` | `10/10` / `3/10` | `10/10` / `5/10` | `10/10` / **`3/10`** | `131.0 s` (`147.0 s`) · `12.0 cm` |
-| **5** | `dynamic_crossfire_alley` | `4/10` / `0/10` | `5/10` / `0/10` | `10/10` / `2/10` | `7/10` / `0/10` | `-` (`167.4 s`) · `-` |
-| **6** | `dynamic_gauntlet` | `8/10` / `0/10` | `6/10` / `2/10` | `10/10` / `3/10` | `8/10` / **`4/10`** | `111.3 s` (`160.5 s`) · `8.4 cm` |
-| **7** | `house` | `7/10` / `0/10` | `9/10` / **`6/10`** | `8/10` / `1/10` | `10/10` / `5/10` | `100.9 s` (`113.5 s`) · `8.7 cm` |
-| **8** | `house_hard` | `8/10` / `0/10` | `10/10` / **`6/10`** | `7/10` / `2/10` | `9/10` / `5/10` | `111.3 s` (`141.6 s`) · `8.7 cm` |
-| **9** | `maze` | `10/10` / `0/10` | `10/10` / `10/10` | `10/10` / `8/10` | `10/10` / **`10/10`** | `22.7 s` (`22.7 s`) · `8.0 cm` |
-| **10** | `maze_hard` | `9/10` / `0/10` | `10/10` / `10/10` | `9/10` / `4/10` | `10/10` / **`10/10`** | `22.6 s` (`22.6 s`) · `8.1 cm` |
-| **11** | `slip_chicane` | `2/10` / `0/10` | `10/10` / `4/10` | `10/10` / `3/10` | `10/10` / **`5/10`** | `109.1 s` (`116.2 s`) · `7.8 cm` |
-| **12** | `smoke_lidar_corruption` | `0/10` / `0/10` | `10/10` / `8/10` | `10/10` / `9/10` | `10/10` / **`8/10`** | `74.9 s` (`76.2 s`) · `7.8 cm` |
-| **13** | `tunnel` | `9/10` / `1/10` | `10/10` / **`9/10`** | `10/10` / `10/10` | `8/10` / `8/10` | `81.7 s` (`109.4 s`) · `8.3 cm` |
-| **14** | `tunnel_hard` | `7/10` / `0/10` | `10/10` / `10/10` | `10/10` / `9/10` | `10/10` / **`10/10`** | `110.5 s` (`110.5 s`) · `8.3 cm` |
-| **15** | `u_pocket_trap` | `8/10` / `0/10` | `10/10` / **`10/10`** | `10/10` / `10/10` | `10/10` / `9/10` | `90.0 s` (`89.3 s`) · `8.1 cm` |
-| **합계** | **150 Trials (`same_debris=150/150`)** | **`89/150 (59.3%)` / `3/150 (2.0%)`** | **`140/150 (93.3%)` / `96/150 (64.0%)`** | **`143/150 (95.3%)` / `87/150 (58.0%)`** | **`141/150 (94.0%)` / `96/150 (64.0%)`** | **`81.57 s` (`106.97 s`) · `9.08 cm`** |
+| # | 시나리오 ID | Baseline<br>(도착 / 엄격 무충돌) | Phase 2-B Strict Clean<br>(도착 / 엄격 무충돌) | **Phase 3 Option 2 Clean (최신)**<br>**(도착 / 엄격 무충돌)** | Option 2 무충돌 평균시간<br>(전체 평균시간) · 종말오차 |
+| :-: | :--- | :---: | :---: | :---: | :---: |
+| **1** | `collapsed` | `5/10` / `1/10` | `10/10` / `5/10` | `9/10` / **`5/10`** | `91.5 s` (`135.3 s`) · `13.4 cm` |
+| **2** | `collapsed_hard` | `5/10` / `0/10` | `10/10` / `5/10` | `10/10` / **`5/10`** | `94.5 s` (`105.4 s`) · `10.3 cm` |
+| **3** | `collapsed_heavy` | `5/10` / `0/10` | `10/10` / `8/10` | `10/10` / **`9/10`** | `92.7 s` (`87.0 s`) · `12.5 cm` |
+| **4** | `collapsed_heavy_hard` | `2/10` / `1/10` | `10/10` / `3/10` | `10/10` / **`3/10`** | `131.0 s` (`147.0 s`) · `12.0 cm` |
+| **5** | `dynamic_crossfire_alley` | `4/10` / `0/10` | `5/10` / `0/10` | `7/10` / `0/10` | `-` (`167.4 s`) · `-` |
+| **6** | `dynamic_gauntlet` | `8/10` / `0/10` | `6/10` / `2/10` | `8/10` / **`4/10`** | `111.3 s` (`160.5 s`) · `8.4 cm` |
+| **7** | `house` | `7/10` / `0/10` | `9/10` / **`6/10`** | `10/10` / `5/10` | `100.9 s` (`113.5 s`) · `8.7 cm` |
+| **8** | `house_hard` | `8/10` / `0/10` | `10/10` / **`6/10`** | `9/10` / `5/10` | `111.3 s` (`141.6 s`) · `8.7 cm` |
+| **9** | `maze` | `10/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `22.7 s` (`22.7 s`) · `8.0 cm` |
+| **10** | `maze_hard` | `9/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `22.6 s` (`22.6 s`) · `8.1 cm` |
+| **11** | `slip_chicane` | `2/10` / `0/10` | `10/10` / `4/10` | `10/10` / **`5/10`** | `109.1 s` (`116.2 s`) · `7.8 cm` |
+| **12** | `smoke_lidar_corruption` | `0/10` / `0/10` | `10/10` / `8/10` | `10/10` / **`8/10`** | `74.9 s` (`76.2 s`) · `7.8 cm` |
+| **13** | `tunnel` | `9/10` / `1/10` | `10/10` / **`9/10`** | `8/10` / `8/10` | `81.7 s` (`109.4 s`) · `8.3 cm` |
+| **14** | `tunnel_hard` | `7/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `110.5 s` (`110.5 s`) · `8.3 cm` |
+| **15** | `u_pocket_trap` | `8/10` / `0/10` | `10/10` / **`10/10`** | `10/10` / `9/10` | `90.0 s` (`89.3 s`) · `8.1 cm` |
+| **합계** | **150 Trials (`same_debris=150/150`)** | **`89/150 (59.3%)` / `3/150 (2.0%)`** | **`140/150 (93.3%)` / `96/150 (64.0%)`** | **`141/150 (94.0%)` / `96/150 (64.0%)`** | **`81.57 s` (`106.97 s`) · `9.08 cm`** |
 
 > **Baseline 열 및 모델 명칭 기준 안내:**
-> - `Baseline` 열(`89/150 = 59.3%` / `3/150 = 2.0%`, `coll=136 [debris=69, lidar=136]`)은 [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/) 및 [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/) 원본 JSON 기준이다(두 디렉터리 간 Baseline `150/150` 완전 일치). 반면 구버전 아카이브 [`phase3_semantic_v3/`](benchmark_results/phase3_semantic_v3/) 내 baseline `passes` 합계(`57/150`)는 구버전 도착 기준(`<= 85 cm`) JSON 재사용 및 `AUD-03`(`<= 25 cm`) 감사 이전 기록이 혼재된 수치다.
+> - `Baseline` 열(`89/150 = 59.3%` / `3/150 = 2.0%`, `coll=136 [debris=69, lidar=136]`)은 [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/) 및 [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/) 원본 JSON 기준이다(두 디렉터리 간 Baseline `150/150` 완전 일치).
 > - 동일 잔해 시드(`same_debris=150/150`)·클린 감사(`AUD-01`-`AUD-05`) 조건의 엄밀한 비교는 **Baseline vs Phase 2-B Strict Clean vs Phase 3 Option 2 Clean** 3자 간에 성립한다.
 > - 최신 Option 2 모델의 ONNX 파일명이 `*_semantic_v3.onnx`인 이유는 기존 런치·파라미터 드롭인 호환을 유지하기 위함이며, 내부 아키텍처는 `frozen_residual` Option 2다.
 
@@ -584,21 +608,21 @@ sequenceDiagram
 
 Teacher(`FrozenBackboneSemanticTeacher`)와 배포 ONNX Student(`FrozenBackboneSemanticStudent`)는 `atanh` 왕복 없이 동일한 `pre-tanh` 잔차 합성 및 후단 Safety Shield 구조를 사용한다 ([`train_phase2_v100.py`](scripts/host/train_phase2_v100.py)):
 
-```math
+$$
 a_{\text{cand}} = \mathrm{scale}\Bigl(\tanh\bigl(z_{\text{P2B}}(s_{\text{1ch}}) + g_{\text{res}} \cdot \Delta_{\text{sem}}(s_{\text{sem}})\bigr)\Bigr), \qquad a_{\text{final}} = \mathcal{S}_{\text{safe}}\bigl(s,\, a_{\text{cand}},\, g_{\text{safe}}\bigr)
-```
+$$
 
 - **잔차 게이트** ($`g_{\text{res}}`$, 전방위 12×12 패치 `Ch1`, `Ch2` 스칼라 무한 노름 피크 기준):
 
-  ```math
-  g_{\text{res}} = \mathrm{clamp}\left(\frac{\max\bigl(\lVert Ch_1 \rVert_\infty,\, \lVert Ch_2 \rVert_\infty\bigr) - 10^{-4}}{0.04},\; 0,\; 1\right)
-  ```
+$$
+g_{\text{res}} = \mathrm{clamp}\left(\frac{\max\bigl(\lVert Ch_1 \rVert_\infty,\, \lVert Ch_2 \rVert_\infty\bigr) - 10^{-4}}{0.04},\; 0,\; 1\right)
+$$
 
 - **안전 쉴드 게이트** ($`g_{\text{safe}}`$, 전방 25-ray 코리더 투영 비용 $`c_{\text{sem}}`$ 기준, $`\gamma_{\text{gate}}`$는 영속 버퍼 `scale_gate`로 ONNX 상수 `1.0`):
 
-  ```math
-  g_{\text{safe}} = \mathrm{clamp}\left(\frac{\max(c_{\text{sem}}) - 0.08}{0.14},\; 0,\; 1\right) \cdot \gamma_{\text{gate}}
-  ```
+$$
+g_{\text{safe}} = \mathrm{clamp}\left(\frac{\max(c_{\text{sem}}) - 0.08}{0.14},\; 0,\; 1\right) \cdot \gamma_{\text{gate}}
+$$
 
 - **비시맨틱 항등 보존 조건**: $`Ch_1 = Ch_2 = 0 \implies c_{\text{sem}} = 0`$ 이므로 $`g_{\text{res}} = 0`$, $`g_{\text{safe}} = 0`$이 성립하며, $`\mathcal{S}_{\text{safe}}(s,\, a_{\text{cand}},\, 0) = a_{\text{cand}}`$ 항등 사상 조건에 의해 Phase 2-B 1-Ch 출력과 수치적으로 완전히 일치한다(`max_abs_diff = 0.0`).
 
