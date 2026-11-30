@@ -40,7 +40,7 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, LaserScan
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Bool, Float32, String
 
 
 def parse_recovery_status(raw: str) -> Dict[str, object]:
@@ -99,7 +99,7 @@ class WebTelemetryNode(Node):
         self.declare_parameter('jpeg_quality', 75)
         self.declare_parameter('scan_downsample', 3)
         self.declare_parameter('alert_hold_sec', 5.0)
-        self.declare_parameter('teleop_timeout_sec', 0.5)
+        self.declare_parameter('teleop_timeout_sec', 0.20)
         self.declare_parameter('html_path', '')
 
         self.bind_host = str(self.get_parameter('host').value)
@@ -146,6 +146,7 @@ class WebTelemetryNode(Node):
 
         self._teleop_active = False
         self._teleop_last_ts = 0.0
+        self._heartbeat_enabled = True
         self._last_robot_rx = 0.0
         self._last_yolo_rx = 0.0
 
@@ -156,7 +157,8 @@ class WebTelemetryNode(Node):
         )
 
         self.pub_teleop = self.create_publisher(Twist, '/cmd_vel_remote', 10)
-        self.create_timer(0.1, self._teleop_watchdog)
+        self.pub_enable_hb = self.create_publisher(Bool, '/host/enable_heartbeat', 10)
+        self.create_timer(0.05, self._teleop_watchdog)
 
         self.create_subscription(Odometry, '/odom', self._cb_odom, qos_sensor)
         self.create_subscription(LaserScan, '/scan', self._cb_scan, qos_sensor)
@@ -190,6 +192,19 @@ class WebTelemetryNode(Node):
         )
         ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         return buf.tobytes() if ok else b''
+
+    def set_heartbeat_enabled(self, enable: bool):
+        """Toggle /host/enable_heartbeat (False triggers COMM_LOST blackout on robot)."""
+        flag = bool(enable)
+        msg = Bool()
+        msg.data = flag
+        self.pub_enable_hb.publish(msg)
+        with self._lock:
+            self._heartbeat_enabled = flag
+            self._pending_event = {
+                'msg': '통신 단절 발동 (/host/enable_heartbeat=False)' if not flag else '하트비트 복구 (/host/enable_heartbeat=True)',
+                'tone': 'rose' if not flag else 'emerald',
+            }
 
     def publish_teleop(self, v: float, w: float):
         """Clamp and publish web D-Pad command to /cmd_vel_remote."""
@@ -354,6 +369,7 @@ class WebTelemetryNode(Node):
             payload['last_rx_age_s'] = rx_age
             payload['whisper_online'] = whisper_online
             payload['yolo_online'] = yolo_online
+            payload['heartbeat_enabled'] = self._heartbeat_enabled
             if self._pending_event is not None:
                 payload['new_event'] = self._pending_event
                 self._pending_event = None
@@ -381,6 +397,17 @@ class WebTelemetryNode(Node):
                         self.end_headers()
                     except Exception:
                         self.send_error(400, 'Invalid teleop payload')
+                    return
+                if self.path == '/api/heartbeat':
+                    try:
+                        length = int(self.headers.get('Content-Length', '0'))
+                        raw = self.rfile.read(min(length, 1024))
+                        data = json.loads(raw.decode('utf-8'))
+                        node.set_heartbeat_enabled(bool(data.get('enable', True)))
+                        self.send_response(204)
+                        self.end_headers()
+                    except Exception:
+                        self.send_error(400, 'Invalid heartbeat payload')
                     return
                 self.send_error(404, 'Not Found')
 

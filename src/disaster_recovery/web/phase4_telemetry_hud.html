@@ -95,6 +95,22 @@
       background: rgba(190, 18, 60, 0.36);
       color: #ffe4e6;
     }
+    .dpad-blackout {
+      border-color: rgba(245, 158, 11, 0.38);
+      background: linear-gradient(180deg, rgba(69, 26, 3, 0.55) 0%, rgba(41, 17, 4, 0.72) 100%);
+      color: #fcd34d;
+    }
+    .dpad-blackout:hover {
+      border-color: rgba(245, 158, 11, 0.7);
+      background: rgba(180, 83, 9, 0.38);
+      color: #fef3c7;
+    }
+    .dpad-blackout.active-blackout {
+      border-color: #fb7185;
+      background: rgba(225, 29, 72, 0.42);
+      color: #ffe4e6;
+      box-shadow: 0 0 18px rgba(244, 63, 94, 0.5);
+    }
     .dpad-stop.pressed {
       border-color: #fb7185;
       background: rgba(244, 63, 94, 0.42);
@@ -239,7 +255,7 @@
               <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">대기 중</span>
             </div>
             <p class="text-[11px] text-slate-400">
-              버튼 길게 누르기 또는 키보드 입력 → <span class="mono text-emerald-300">/cmd_vel_remote</span> (0.5초 자동 정지)
+              꾹 누르는 동안만 이동 · 떼면 즉시 정지 (<span class="mono text-amber-300">H</span>: 통신단절 발동)
             </p>
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-[11px]">
               <label class="flex items-center gap-2 text-slate-400 whitespace-nowrap">
@@ -255,30 +271,33 @@
             </div>
           </div>
 
-          <!-- 3x3 D-Pad 버튼 -->
-          <div class="grid grid-cols-3 gap-1.5 w-[228px] shrink-0">
+          <!-- 3x3 D-Pad 버튼 (우상단: H 통신단절 토글) -->
+          <div class="grid grid-cols-3 gap-1.5 w-[234px] shrink-0">
             <div></div>
-            <button id="key-up" data-dir="up" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
+            <button type="button" id="key-up" data-dir="up" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
               <span class="text-sm font-bold">▲</span>
               <span class="mono text-[9px] opacity-75">W / ↑</span>
             </button>
-            <div></div>
+            <button type="button" id="btn-blackout-h" title="통신 단절 발동/복구 (단축키 H)" class="dpad-btn dpad-blackout h-11 rounded-lg flex flex-col items-center justify-center leading-tight px-1">
+              <span id="blackout-h-label" class="text-[10.5px] font-bold">통신단절</span>
+              <span class="mono text-[9px] opacity-80">KEY H</span>
+            </button>
 
-            <button id="key-left" data-dir="left" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
+            <button type="button" id="key-left" data-dir="left" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
               <span class="text-sm font-bold">◀</span>
               <span class="mono text-[9px] opacity-75">A / ←</span>
             </button>
-            <button id="key-stop" data-dir="stop" class="dpad-btn dpad-stop h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
+            <button type="button" id="key-stop" data-dir="stop" class="dpad-btn dpad-stop h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
               <span class="text-xs font-bold">정지</span>
               <span class="mono text-[9px] opacity-75">SPACE</span>
             </button>
-            <button id="key-right" data-dir="right" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
+            <button type="button" id="key-right" data-dir="right" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
               <span class="text-sm font-bold">▶</span>
               <span class="mono text-[9px] opacity-75">D / →</span>
             </button>
 
             <div></div>
-            <button id="key-down" data-dir="down" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
+            <button type="button" id="key-down" data-dir="down" class="dpad-btn h-11 rounded-lg flex flex-col items-center justify-center leading-tight">
               <span class="text-sm font-bold">▼</span>
               <span class="mono text-[9px] opacity-75">S / ↓</span>
             </button>
@@ -476,6 +495,8 @@
         speedW: document.getElementById('speed-w'),
         speedVLbl: document.getElementById('speed-v-lbl'),
         speedWLbl: document.getElementById('speed-w-lbl'),
+        btnBlackoutH: document.getElementById('btn-blackout-h'),
+        blackoutHLabel: document.getElementById('blackout-h-label'),
         dpad: {
           up: document.getElementById('key-up'),
           down: document.getElementById('key-down'),
@@ -554,24 +575,48 @@
         }).catch(() => {});
       }
 
+      let heartbeatEnabled = true;
+      function updateBlackoutButtonUI() {
+        dom.btnBlackoutH.classList.toggle('active-blackout', !heartbeatEnabled);
+        dom.blackoutHLabel.textContent = heartbeatEnabled ? '통신단절' : '단절 발동중';
+      }
+      function toggleBlackoutH() {
+        heartbeatEnabled = !heartbeatEnabled;
+        updateBlackoutButtonUI();
+        if (isHttpServed) {
+          fetch('/api/heartbeat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enable: heartbeatEnabled })
+          }).catch(() => {});
+        }
+        if (!liveMode) {
+          sim.state = heartbeatEnabled ? 'TELEOP' : 'BACKTRACKING_HYBRID';
+          sim.fault = heartbeatEnabled ? 'NONE' : 'COMM_LOST';
+        }
+        pushLog(heartbeatEnabled ? 'H 키: 통신 복구 (하트비트 재개)' : 'H 키: 통신 단절 발동 (하트비트 차단)', heartbeatEnabled ? 'emerald' : 'rose');
+      }
+      dom.btnBlackoutH.addEventListener('click', (e) => { e.preventDefault(); toggleBlackoutH(); });
+
       function syncTeleopUI() {
         Object.entries(dom.dpad).forEach(([k, el]) => {
           el.classList.toggle('pressed', activeDirs.has(k));
         });
         const cmd = currentTeleopCmd();
         if (activeDirs.size > 0 && !activeDirs.has('stop')) {
-          dom.teleopBadge.textContent = `조종 v=${cmd.v.toFixed(2)} w=${cmd.w.toFixed(1)}`;
+          dom.teleopBadge.textContent = `이동 v=${cmd.v.toFixed(2)} w=${cmd.w.toFixed(1)}`;
           dom.teleopBadge.className = 'mono text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/50 text-sky-200';
           if (!teleopTimer) {
             sendTeleop(cmd.v, cmd.w);
             teleopTimer = setInterval(() => {
               const c = currentTeleopCmd();
               sendTeleop(c.v, c.w);
-            }, 100);
+            }, 80);
           }
         } else {
           if (teleopTimer) { clearInterval(teleopTimer); teleopTimer = null; }
           sendTeleop(0.0, 0.0);
+          setTimeout(() => { if (activeDirs.size === 0) sendTeleop(0.0, 0.0); }, 40);
           dom.teleopBadge.textContent = activeDirs.has('stop') ? '긴급 정지' : '대기 중';
           dom.teleopBadge.className = activeDirs.has('stop')
             ? 'mono text-[10px] px-2 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/50 text-rose-200'
@@ -580,12 +625,24 @@
       }
 
       Object.entries(dom.dpad).forEach(([dir, el]) => {
-        const down = (e) => { e.preventDefault(); activeDirs.add(dir); syncTeleopUI(); };
-        const up = (e) => { e.preventDefault(); activeDirs.delete(dir); syncTeleopUI(); };
+        const down = (e) => {
+          e.preventDefault();
+          if (el.setPointerCapture && e.pointerId !== undefined) {
+            try { el.setPointerCapture(e.pointerId); } catch (_) {}
+          }
+          activeDirs.add(dir);
+          syncTeleopUI();
+        };
+        const up = (e) => {
+          e.preventDefault();
+          activeDirs.delete(dir);
+          syncTeleopUI();
+        };
         el.addEventListener('pointerdown', down);
         el.addEventListener('pointerup', up);
-        el.addEventListener('pointerleave', up);
         el.addEventListener('pointercancel', up);
+        el.addEventListener('lostpointercapture', up);
+        el.addEventListener('contextmenu', (e) => e.preventDefault());
       });
 
       const keyMap = {
@@ -597,6 +654,12 @@
       };
       window.addEventListener('keydown', (e) => {
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+        if (e.repeat) return;
+        if (e.code === 'KeyH') {
+          e.preventDefault();
+          toggleBlackoutH();
+          return;
+        }
         const dir = keyMap[e.code];
         if (!dir) return;
         e.preventDefault();
@@ -1093,6 +1156,10 @@
             try {
               const d = JSON.parse(ev.data);
               liveData = d;
+              if (typeof d.heartbeat_enabled === 'boolean' && d.heartbeat_enabled !== heartbeatEnabled) {
+                heartbeatEnabled = d.heartbeat_enabled;
+                updateBlackoutButtonUI();
+              }
               if (typeof d.cbf_ms === 'number') {
                 liveCbfHistory.push(d.cbf_ms);
                 if (liveCbfHistory.length > 60) liveCbfHistory.shift();
