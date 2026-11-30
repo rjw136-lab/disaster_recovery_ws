@@ -167,7 +167,7 @@ class ArUcoDockingNode(Node):
         )
 
         self.sub_cam_info = self.create_subscription(
-            CameraInfo, '/camera/camera_info', self.cb_camera_info, qos_reliable
+            CameraInfo, '/camera/camera_info', self.cb_camera_info, qos_best_effort
         )
         self.sub_image = self.create_subscription(
             Image, '/camera/image_raw', self.cb_image, qos_best_effort

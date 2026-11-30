@@ -170,6 +170,7 @@ def generate_launch_description():
             parameters=[{
                 'port': LaunchConfiguration('web_hud_port'),
                 'use_sim_time': LaunchConfiguration('use_sim_time'),
+                'auto_launch_stack': False,
             }],
             condition=IfCondition(LaunchConfiguration('use_web_hud')),
             emulate_tty=True

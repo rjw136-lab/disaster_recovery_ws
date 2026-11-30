@@ -482,6 +482,7 @@
       function translateState(raw) {
         const s = (raw || '').toUpperCase();
         if (s === 'OFFLINE') return '로봇 신호 대기';
+        if (s === 'INIT') return '초기화 대기 (INIT)';
         if (s === 'BLACKOUT_EST') return '통신 두절 · 온보드 복귀 추정';
         if (s.includes('COMPLETE')) return '임무 완료';
         if (s.includes('ARUCO') || s.includes('DOCK')) return 'ArUco 도킹';
@@ -1070,7 +1071,7 @@
       function updateStateSteps(stateStr) {
         const s = (stateStr || '').toUpperCase();
         let idx = 0;
-        if (s === 'OFFLINE') idx = -1;
+        if (s === 'OFFLINE' || s === 'INIT') idx = -1;
         else if (s.includes('COMPLETE')) idx = 4;
         else if (s.includes('ARUCO') || s.includes('DOCK')) idx = 3;
         else if (s.includes('BACKTRACK') || s.includes('HYBRID') || s.includes('GAS') || s.includes('RECOVER')) idx = 2;

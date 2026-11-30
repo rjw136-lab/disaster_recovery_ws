@@ -235,7 +235,13 @@ class WebTelemetryNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
-        self.create_subscription(OccupancyGrid, '/map', self._cb_map, qos_latched)
+        qos_map_volatile = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.VOLATILE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self.create_subscription(OccupancyGrid, '/map', self._cb_map, qos_map_volatile)
         self.create_subscription(String, '/robot_description', self._cb_robot_description, qos_latched)
 
         self._http_server = self._start_http_server()
@@ -300,6 +306,7 @@ class WebTelemetryNode(Node):
             cmd_carto = [
                 'ros2', 'launch', 'turtlebot3_cartographer', 'cartographer.launch.py',
                 f'use_sim_time:={use_sim}',
+                'use_rviz:=false',
             ]
             try:
                 p_c = subprocess.Popen(cmd_carto, env=env, start_new_session=True,

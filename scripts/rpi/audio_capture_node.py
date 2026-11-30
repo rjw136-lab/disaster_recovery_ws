@@ -16,6 +16,7 @@ Description:
 =================================================================================================
 """
 
+import array
 import sys
 import time
 import subprocess
@@ -97,7 +98,7 @@ class AudioCaptureNode(Node):
 
                     # Publish raw PCM chunk
                     msg = UInt8MultiArray()
-                    msg.data = list(raw_data)
+                    msg.data = array.array('B', raw_data)
                     self.pub_audio_raw.publish(msg)
                     self.packet_count += 1
 
