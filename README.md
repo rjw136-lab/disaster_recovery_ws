@@ -31,17 +31,17 @@
 
 | 검증 항목 | 핵심 결과 | 비교 기준 및 실시간 지표 |
 | :--- | :---: | :--- |
+| **Phase 4 Sim Clean 150-Trial 전수 벤치마크** (15대 시나리오 × 10회) | **`126/150` (`84.0%`)** · 도착 `133/150` (`88.7%`)<br>충돌 **`12건`** (`debris=1`, `lidar=11`) | Phase 3 Option 2 Clean `96/150` (`64.0%`, 충돌 `54건`) 대비 **`+20.0%p`** (양측 Fisher `p = 1.18×10⁻⁴`, 충돌 `-77.8%` `p = 4.07×10⁻⁹`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건` |
 | **Phase 4 100-Trial 동적·강건성 성적** | **`89/100` (`89.0%`)** · 도착 `94/100` (`94.0%`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation OFF 동적 2대 맵 `7/40` (`17.5%`, 양측 Fisher `p = 3.93×10⁻⁷`, 최종 안정화 후 `p = 1.11×10⁻⁷`) · Phase 3 Option 2 동적 2대 맵 `4/20` (`20.0%`, `p = 7.53×10⁻⁵`) · 강건성 3대 맵 `22/30` (`73.3%`, `p = 5.17×10⁻⁴`) · `ctrl_hz_min 12.959 Hz` |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real TB3) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 `blind_phase2b 2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), `semantic_phase3 10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (`0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (`0.062 ms`)<br>CBF-QP **`0.407 ms`** (max `1.941 ms < 2.0 ms`) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` (x86 CPU 실측; RPi 4 온보드 실측은 미수행) |
 | **단위 테스트 (핵심 런타임·안전·회귀 8스위트)** | **`101/101 PASS`**<br>(전체 10스위트 `124/126 passed`) | ADS1115 `8` · CBF `19` · DynamicTracker `14` · Hybrid `9` · LocalGrid `13` · Phase4회귀 `17` · SemCtrl `4` · SemMapper `17` = `101/101` (구버전 학습/환경 테스트 2건 실패) |
-| **Phase 4 Sim Clean 150-Trial 전수 벤치마크** (15대 시나리오 × 10회) | **`126/150` (`84.0%`)** · 도착 `133/150` (`88.7%`)<br>충돌 **`12건`** (`debris=1`, `lidar=11`) | Phase 3 Option 2 Clean `96/150` (`64.0%`, 충돌 `54건`) 대비 **`+20.0%p`** (양측 Fisher `p = 1.18×10⁻⁴`, 충돌 `-77.8%` `p = 4.07×10⁻⁹`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건` |
 | *(보조)* **Phase 3 Clean 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
 > **명칭 안내**<br>
 > (1) **Phase 4**는 단일 최종 통합 시스템이며, 물리 파라미터에 따라 **Sim 트랙**(`sim_policy_student_phase4.onnx`)과 **Real TB3 트랙**(`real_tb3_policy_student_phase4.onnx`)으로 배포된다.<br>
-> (2) 벤치마크는 **동적 2대 맵(40회)** + **강건성 3대 맵(60회)** = 100회와 **시맨틱 10회**로 구성된다.<br>
+> (2) 벤치마크는 **15대 시나리오 전수 평가(150회, Sim)**, **동적 2대 맵(40회) + 강건성 3대 맵(60회) = 100회(Sim·Real TB3)**, **시맨틱 10회(Sim·Real TB3)**로 구성된다.<br>
 > (3) 위 수치는 모두 Gazebo 11 · ROS 2 Humble 실측 결과이며, 실물 TurtleBot3 Burger (RPi 4) 필드 실증은 아직 수행하지 않았다([§7 알려진 한계](#7-알려진-한계-및-해결-이슈) 참조).
 
 ### 목차
@@ -353,7 +353,49 @@ $$
 1. **기지 도착 (`arrival_success`)**: `terminal_error_cm <= 25.0 cm` (`final_dist_to_base_m <= 0.25 m`)
 2. **무충돌 (`collision_free`)**: 복귀 중 낙하 잔해 중심 거리 `min_debris_dist_m >= 0.265 m` (`not debris_collision`) **및** 360° 유효 LiDAR 최소 거리 `scan_all_min <= 0.121 m` (`0.120 <= r <= 3.5 m`) 누적 4스텝 미만 (`not lidar_collision`)
 
-### 3.1 Phase 4 100-Trial 동적·강건성 통합 성적표
+### 3.1 Phase 4 Sim 150-Trial 전수 벤치마크 (4자 종합 집계표 · 15대 시나리오별 세부 비교표)
+
+15개 재난 시나리오 × 10회(150 Trials) 무결성 감사(`AUD-01`-`AUD-05`: 리셋 실패·음수 시간·25 cm 초과 성공·`return_path` 점프·Baseline 불일치 모두 **`0건`**, 동일 잔해 시드 `same_debris = 150/150`) 기준 4자 전수 비교다 ([`phase4_sim_150_clean/`](benchmark_results/phase4_sim_150_clean/), [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/), [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/)).
+
+| 전략 (모델) | Strict Pass<br>(엄격 무충돌 복귀) | Arrival<br>(물리 도착 ≤ 25 cm) | 전체 충돌 (`coll`)<br>(`debris` / `lidar`) | Strict Pass 평균 복귀시간<br>(전체 150회 평균) | Strict Pass 종말오차<br>(전체 150회 평균) | Strict Pass 평균 이동경로 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Baseline** (`baseline`) | `3/150` (**`2.0%`**) | `89/150` (`59.3%`) | `136건` (`debris=69`, `lidar=136`) | `104.30 s` (`180.28 s`) | `4.73 cm` (`241.77 cm`) | `15.13 m` |
+| **Phase 2-B Strict Clean** (`sim_policy_student.onnx`, 1-Ch) | **`96/150` (`64.0%`)** | `140/150` (`93.3%`) | `54건` (`debris=10`, `lidar=53`) | **`79.72 s`** (`109.00 s`) | `9.05 cm` (`38.85 cm`) | **`12.18 m`** |
+| **Phase 3 Option 2 Clean** (`sim_policy_student_semantic_v3.onnx`, 3-Ch) | **`96/150` (`64.0%`)** | **`141/150` (`94.0%`)** | `54건` (`debris=8`, `lidar=53`) | `81.57 s` (`106.97 s`) | `9.08 cm` (`43.02 cm`) | `12.48 m` |
+| **Phase 4 Sim Clean** (`sim_policy_student_phase4.onnx`, 4-Ch + CBF-QP + IMM) | **`126/150` (`84.0%`)** | `133/150` (`88.7%`) | **`12건`** (`debris=1`, `lidar=11`) | `92.16 s` (**`103.86 s`**) | **`6.92 cm`** (**`37.72 cm`**) | `12.95 m` |
+
+- **Phase 4 개발 동기**: Option 2는 비시맨틱 환경 완전 비퇴행(`96/150 = 64.0%`, `max_abs_diff = 0.0`)을 입증했으나, 도착률(`94.0%`) 대비 엄격 무충돌 격차의 대부분이 근접 `lidar_collision`(`53건`)과 동적 교차 회피 부재(`dynamic_crossfire_alley 0/10`)에서 기인함이 확인되어 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
+
+
+**15대 시나리오별 세부 비교표 (각 10 Trials)**
+
+| # | 시나리오 ID | Baseline<br>(도착 / 엄격 무충돌) | Phase 2-B Strict Clean<br>(도착 / 엄격 무충돌) | Phase 3 Option 2 Clean<br>(도착 / 엄격 무충돌) | **Phase 4 Sim Clean (최신)**<br>**(도착 / 엄격 무충돌)** | Option 2 무충돌 평균시간<br>(전체 평균시간) · 종말오차 |
+| :-: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **1** | `collapsed` | `5/10` / `1/10` | `10/10` / `5/10` | `9/10` / **`5/10`** | `7/10` / **`6/10`** | `91.5 s` (`135.3 s`) · `13.4 cm` |
+| **2** | `collapsed_hard` | `5/10` / `0/10` | `10/10` / `5/10` | `10/10` / **`5/10`** | `10/10` / **`9/10`** | `94.5 s` (`105.4 s`) · `10.3 cm` |
+| **3** | `collapsed_heavy` | `5/10` / `0/10` | `10/10` / `8/10` | `10/10` / **`9/10`** | `6/10` / **`6/10`** | `92.7 s` (`87.0 s`) · `12.5 cm` |
+| **4** | `collapsed_heavy_hard` | `2/10` / `1/10` | `10/10` / `3/10` | `10/10` / **`3/10`** | `10/10` / **`10/10`** | `131.0 s` (`147.0 s`) · `12.0 cm` |
+| **5** | `dynamic_crossfire_alley` | `4/10` / `0/10` | `5/10` / `0/10` | `7/10` / `0/10` | `7/10` / **`7/10`** | `-` (`167.4 s`) · `-` |
+| **6** | `dynamic_gauntlet` | `8/10` / `0/10` | `6/10` / `2/10` | `8/10` / **`4/10`** | `10/10` / **`7/10`** | `111.3 s` (`160.5 s`) · `8.4 cm` |
+| **7** | `house` | `7/10` / `0/10` | `9/10` / **`6/10`** | `10/10` / `5/10` | `9/10` / **`9/10`** | `100.9 s` (`113.5 s`) · `8.7 cm` |
+| **8** | `house_hard` | `8/10` / `0/10` | `10/10` / **`6/10`** | `9/10` / `5/10` | `7/10` / **`6/10`** | `111.3 s` (`141.6 s`) · `8.7 cm` |
+| **9** | `maze` | `10/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `10/10` / **`10/10`** | `22.7 s` (`22.7 s`) · `8.0 cm` |
+| **10** | `maze_hard` | `9/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `10/10` / **`10/10`** | `22.6 s` (`22.6 s`) · `8.1 cm` |
+| **11** | `slip_chicane` | `2/10` / `0/10` | `10/10` / `4/10` | `10/10` / **`5/10`** | `9/10` / **`9/10`** | `109.1 s` (`116.2 s`) · `7.8 cm` |
+| **12** | `smoke_lidar_corruption` | `0/10` / `0/10` | `10/10` / `8/10` | `10/10` / **`8/10`** | `10/10` / **`10/10`** | `74.9 s` (`76.2 s`) · `7.8 cm` |
+| **13** | `tunnel` | `9/10` / `1/10` | `10/10` / **`9/10`** | `8/10` / `8/10` | `10/10` / **`10/10`** | `81.7 s` (`109.4 s`) · `8.3 cm` |
+| **14** | `tunnel_hard` | `7/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `8/10` / **`8/10`** | `110.5 s` (`110.5 s`) · `8.3 cm` |
+| **15** | `u_pocket_trap` | `8/10` / `0/10` | `10/10` / **`10/10`** | `10/10` / `9/10` | `10/10` / **`9/10`** | `90.0 s` (`89.3 s`) · `8.1 cm` |
+| **합계** | **150 Trials (`same_debris=150/150`)** | **`89/150 (59.3%)` / `3/150 (2.0%)`** | **`140/150 (93.3%)` / `96/150 (64.0%)`** | **`141/150 (94.0%)` / `96/150 (64.0%)`** | **`133/150 (88.7%)` / `126/150 (84.0%)`** | **`81.57 s` (`106.97 s`) · `9.08 cm`** |
+
+> **Baseline 열 및 모델 명칭 기준 안내:**
+> - `Baseline` 열(`89/150 = 59.3%` / `3/150 = 2.0%`, `coll=136 [debris=69, lidar=136]`)은 [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/) 및 [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/) 원본 JSON 기준이다(두 디렉터리 간 Baseline `150/150` 완전 일치).
+> - 동일 잔해 시드(`same_debris=150/150`)·클린 감사(`AUD-01`-`AUD-05`) 조건의 엄밀한 비교는 **Baseline vs Phase 2-B Strict Clean vs Phase 3 Option 2 Clean vs Phase 4 Sim Clean** 4자 간에 성립한다.
+> - 최신 Option 2 모델의 ONNX 파일명이 `*_semantic_v3.onnx`인 이유는 기존 런치·파라미터 드롭인 호환을 유지하기 위함이며, 내부 아키텍처는 `frozen_residual` Option 2다.
+
+- **전수 비교 핵심 결과**: Phase 4 Sim Clean(`126/150 = 84.0%`)은 Phase 3 Option 2 Clean(`96/150 = 64.0%`) 대비 **`+20.0%p`** 상승(양측 Fisher **`p = 1.18×10⁻⁴`**, 15대 시나리오 **`10승 3무 2패`**)했고, 전체 충돌은 **`54건 → 12건` (`-77.8%`, `p = 4.07×10⁻⁹`)**으로 감소했다.
+
+### 3.2 Phase 4 100-Trial 동적·강건성 통합 성적표 (Sim / Real TB3)
 
 | 평가 그룹 | `[맵 이름 + 모델]` | Trials | Strict Pass | Arrival | 충돌 (`coll`)<br>(`debris` / `lidar`) | Pass 평균시간<br>(전체 평균) | Pass 평균오차 |
 | :--- | :--- | :-: | :---: | :---: | :---: | :---: | :---: |
@@ -373,7 +415,7 @@ $$
 
 - **Phase 4 100-Trial 실시간 제어 텔레메트리**: `cbf_mean = 0.407 ms` (동적 2대 맵 `0.444 ms`, 강건성 3대 맵 `0.382 ms`), `cbf_max = 1.941 ms` (`< 2.0 ms`), `ctrl_hz_min = 12.959 Hz` (전체 평균 `59.34 Hz`).
 
-### 3.2 동적 2대 맵 (40회) 대조군 · Phase 4 최종 안정화 회귀 비교 (양측 Fisher 정확 검정)
+### 3.3 동적 2대 맵 (40회) 대조군 · Phase 4 최종 안정화 회귀 비교 (양측 Fisher 정확 검정)
 
 | 비교 구성 (동적 2대 맵 40회) | `dynamic_crossfire_alley + Sim` | `dynamic_gauntlet + Sim` | `dynamic_crossfire_alley + Real` | `dynamic_gauntlet + Real` | 합계 Strict Pass | 충돌 (`coll`) | 대조군 대비 양측 Fisher `p` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -386,7 +428,7 @@ $$
 
 ---
 
-### 3.3 시맨틱 10-Trial 4-모드 통합 비교 (동일 개선 `out_wps` 하네스)
+### 3.4 시맨틱 10-Trial 4-모드 통합 비교 (동일 개선 `out_wps` 하네스)
 
 [`disaster_semantic_rescue_world.world`](src/disaster_recovery/worlds/disaster_semantic_rescue_world.world) 에서 저상 장애물(`h=0.095 m`) 2개와 유해 가스(`r=0.55 m`)를 복귀 경로에 배치하고, 개선된 Outbound 경유지(`out_wps`, `10/10` 도달) 하네스(`enable_semantic_astar_cost: true`)에서 4개 모드를 공정 비교한 결과다 ([`semantic_avoidance_ab_10trials.json`](benchmark_results/phase3_semantic_v3/semantic_avoidance_ab_10trials.json), [`semantic_avoidance_phase4_10trials.json`](benchmark_results/phase4_semantic/semantic_avoidance_phase4_10trials.json)).
 
@@ -417,7 +459,7 @@ $$
 
 ---
 
-### 3.4 Phase 4 3D E2E 시맨틱 증빙 및 3D/2D 쇼케이스 GIF
+### 3.5 Phase 4 3D E2E 시맨틱 증빙 및 3D/2D 쇼케이스 GIF
 
 #### (1) Phase 4 시맨틱 3D E2E 증빙 (Phase 4 (Real TB3) Trial #10 · Seed 3336 · `38.0 s` · 오차 `3.42 cm`)
 
@@ -492,61 +534,24 @@ $$
 | <img src="docs/images/evidence/comp5_semantic_rescue_map.gif" width="100%" alt="[GIF] Semantic Rescue Arena Comparison"> | <img src="docs/images/evidence/comp5_semantic_rviz_coords.png" width="100%" alt="[PNG] RViz2 and YOLO26n Stamped Semantic Map Coordinates"> |
 
 - **결과 판독**: `Baseline`(`low=0.204 m`, 벽 충돌, 미도착 `259.7 cm`), `Phase 1`(`low=0.191 m`, `gas=0.537 m`, 미도착 `265.5 cm`), `Phase 2-A`(`low=0.248 m`, 미도착 `279.7 cm`), `Phase 2-B`(`low=0.239 m`, 미도착 `260.0 cm`)는 모두 저상 장애물 충돌 및 미도착으로 실패했다. **`Phase 3 (Option 2)`(`low=0.449 m`, `gas=0.888 m`, `37.4 s`, 오차 `7.64 cm`)와 `Phase 4`(`low=0.543 m`, `gas=0.787 m`, `min_scan=0.127 m`, 오차 `8.03 cm`)만이 저상·가스·벽체 무위반 엄격 복귀(`PASS`)** 에 성공했다.
-- **Phase 4 3D E2E 시맨틱 주행 영상**: 위 2D `/map` 비교에 대응하는 Phase 4 단독 3D Gazebo+YOLO26n+RViz2 E2E 영상(`docs/images/evidence_v4/phase4_real_trial10_e2e_3d.gif`)과 키프레임 3장은 [§3.4](#34-phase-4-3d-e2e-시맨틱-증빙-및-3d2d-쇼케이스-gif)에서 확인할 수 있다.
+- **Phase 4 3D E2E 시맨틱 주행 영상**: 위 2D `/map` 비교에 대응하는 Phase 4 단독 3D Gazebo+YOLO26n+RViz2 E2E 영상(`docs/images/evidence_v4/phase4_real_trial10_e2e_3d.gif`)과 키프레임 3장은 [§3.5](#35-phase-4-3d-e2e-시맨틱-증빙-및-3d2d-쇼케이스-gif)에서 확인할 수 있다.
 
-### 4.3 150-Trial 전수 비퇴행 · Phase 4 통합 비교 (4자 종합 집계표)
-
-15개 재난 시나리오 × 10회(150 Trials) 무결성 감사(`AUD-01`-`AUD-05`: 리셋 실패·음수 시간·25 cm 초과 성공·`return_path` 점프·Baseline 불일치 모두 **`0건`**, 동일 잔해 시드 `same_debris = 150/150`) 기준 3자 종합 비교다 ([`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/), [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/)).
-
-| 전략 (모델) | Strict Pass<br>(엄격 무충돌 복귀) | Arrival<br>(물리 도착 ≤ 25 cm) | 전체 충돌 (`coll`)<br>(`debris` / `lidar`) | Strict Pass 평균 복귀시간<br>(전체 150회 평균) | Strict Pass 종말오차<br>(전체 150회 평균) | Strict Pass 평균 이동경로 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Baseline** (`baseline`) | `3/150` (**`2.0%`**) | `89/150` (`59.3%`) | `136건` (`debris=69`, `lidar=136`) | `104.30 s` (`180.28 s`) | `4.73 cm` (`241.77 cm`) | `15.13 m` |
-| **Phase 2-B Strict Clean** (`sim_policy_student.onnx`, 1-Ch) | **`96/150` (`64.0%`)** | `140/150` (`93.3%`) | `54건` (`debris=10`, `lidar=53`) | **`79.72 s`** (`109.00 s`) | `9.05 cm` (`38.85 cm`) | **`12.18 m`** |
-| **Phase 3 Option 2 Clean** (`sim_policy_student_semantic_v3.onnx`, 3-Ch) | **`96/150` (`64.0%`)** | **`141/150` (`94.0%`)** | `54건` (`debris=8`, `lidar=53`) | `81.57 s` (`106.97 s`) | `9.08 cm` (`43.02 cm`) | `12.48 m` |
-| **Phase 4 Sim Clean** (`sim_policy_student_phase4.onnx`, 4-Ch + CBF-QP + IMM) | **`126/150` (`84.0%`)** | `133/150` (`88.7%`) | **`12건`** (`debris=1`, `lidar=11`) | `92.16 s` (**`103.86 s`**) | **`6.92 cm`** (**`37.72 cm`**) | `12.95 m` |
-
-- **Phase 4 개발 동기**: Option 2는 비시맨틱 환경 완전 비퇴행(`96/150 = 64.0%`, `max_abs_diff = 0.0`)을 입증했으나, 도착률(`94.0%`) 대비 엄격 무충돌 격차의 대부분이 근접 `lidar_collision`(`53건`)과 동적 교차 회피 부재(`dynamic_crossfire_alley 0/10`)에서 기인함이 확인되어 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
+> 📌 **15대 시나리오 150-Trial 4자 전수 비교표**(`Baseline` · `Phase 2-B` · `Phase 3` · `Phase 4 Sim Clean`)는 [§3.1](#31-phase-4-sim-150-trial-전수-벤치마크-4자-종합-집계표--15대-시나리오별-세부-비교표)에 펼쳐 배치했다.
 
 ---
 
 #### Phase 3 · Phase 2-B 상세 검증 아카이브 (접힘)
 
 <details>
-<summary><strong>15대 시나리오별 세부 비교표(각 10 Trials) · 15종 2D/3D 아틀라스 · 병목 분석 · Non-Regression 증빙 펼쳐보기</strong></summary>
+<summary><strong>Phase 3 병목 진단 · 15종 2D/3D 아틀라스 · Non-Regression 증빙 펼쳐보기</strong></summary>
 
-#### (1) 15대 시나리오별 세부 비교표 (각 10 Trials)
-
-| # | 시나리오 ID | Baseline<br>(도착 / 엄격 무충돌) | Phase 2-B Strict Clean<br>(도착 / 엄격 무충돌) | Phase 3 Option 2 Clean<br>(도착 / 엄격 무충돌) | **Phase 4 Sim Clean (최신)**<br>**(도착 / 엄격 무충돌)** | Option 2 무충돌 평균시간<br>(전체 평균시간) · 종말오차 |
-| :-: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **1** | `collapsed` | `5/10` / `1/10` | `10/10` / `5/10` | `9/10` / **`5/10`** | `7/10` / **`6/10`** | `91.5 s` (`135.3 s`) · `13.4 cm` |
-| **2** | `collapsed_hard` | `5/10` / `0/10` | `10/10` / `5/10` | `10/10` / **`5/10`** | `10/10` / **`9/10`** | `94.5 s` (`105.4 s`) · `10.3 cm` |
-| **3** | `collapsed_heavy` | `5/10` / `0/10` | `10/10` / `8/10` | `10/10` / **`9/10`** | `6/10` / **`6/10`** | `92.7 s` (`87.0 s`) · `12.5 cm` |
-| **4** | `collapsed_heavy_hard` | `2/10` / `1/10` | `10/10` / `3/10` | `10/10` / **`3/10`** | `10/10` / **`10/10`** | `131.0 s` (`147.0 s`) · `12.0 cm` |
-| **5** | `dynamic_crossfire_alley` | `4/10` / `0/10` | `5/10` / `0/10` | `7/10` / `0/10` | `7/10` / **`7/10`** | `-` (`167.4 s`) · `-` |
-| **6** | `dynamic_gauntlet` | `8/10` / `0/10` | `6/10` / `2/10` | `8/10` / **`4/10`** | `10/10` / **`7/10`** | `111.3 s` (`160.5 s`) · `8.4 cm` |
-| **7** | `house` | `7/10` / `0/10` | `9/10` / **`6/10`** | `10/10` / `5/10` | `9/10` / **`9/10`** | `100.9 s` (`113.5 s`) · `8.7 cm` |
-| **8** | `house_hard` | `8/10` / `0/10` | `10/10` / **`6/10`** | `9/10` / `5/10` | `7/10` / **`6/10`** | `111.3 s` (`141.6 s`) · `8.7 cm` |
-| **9** | `maze` | `10/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `10/10` / **`10/10`** | `22.7 s` (`22.7 s`) · `8.0 cm` |
-| **10** | `maze_hard` | `9/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `10/10` / **`10/10`** | `22.6 s` (`22.6 s`) · `8.1 cm` |
-| **11** | `slip_chicane` | `2/10` / `0/10` | `10/10` / `4/10` | `10/10` / **`5/10`** | `9/10` / **`9/10`** | `109.1 s` (`116.2 s`) · `7.8 cm` |
-| **12** | `smoke_lidar_corruption` | `0/10` / `0/10` | `10/10` / `8/10` | `10/10` / **`8/10`** | `10/10` / **`10/10`** | `74.9 s` (`76.2 s`) · `7.8 cm` |
-| **13** | `tunnel` | `9/10` / `1/10` | `10/10` / **`9/10`** | `8/10` / `8/10` | `10/10` / **`10/10`** | `81.7 s` (`109.4 s`) · `8.3 cm` |
-| **14** | `tunnel_hard` | `7/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `8/10` / **`8/10`** | `110.5 s` (`110.5 s`) · `8.3 cm` |
-| **15** | `u_pocket_trap` | `8/10` / `0/10` | `10/10` / **`10/10`** | `10/10` / `9/10` | `10/10` / **`9/10`** | `90.0 s` (`89.3 s`) · `8.1 cm` |
-| **합계** | **150 Trials (`same_debris=150/150`)** | **`89/150 (59.3%)` / `3/150 (2.0%)`** | **`140/150 (93.3%)` / `96/150 (64.0%)`** | **`141/150 (94.0%)` / `96/150 (64.0%)`** | **`133/150 (88.7%)` / `126/150 (84.0%)`** | **`81.57 s` (`106.97 s`) · `9.08 cm`** |
-
-> **Baseline 열 및 모델 명칭 기준 안내:**
-> - `Baseline` 열(`89/150 = 59.3%` / `3/150 = 2.0%`, `coll=136 [debris=69, lidar=136]`)은 [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/) 및 [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/) 원본 JSON 기준이다(두 디렉터리 간 Baseline `150/150` 완전 일치).
-> - 동일 잔해 시드(`same_debris=150/150`)·클린 감사(`AUD-01`-`AUD-05`) 조건의 엄밀한 비교는 **Baseline vs Phase 2-B Strict Clean vs Phase 3 Option 2 Clean** 3자 간에 성립한다.
-> - 최신 Option 2 모델의 ONNX 파일명이 `*_semantic_v3.onnx`인 이유는 기존 런치·파라미터 드롭인 호환을 유지하기 위함이며, 내부 아키텍처는 `frozen_residual` Option 2다.
-
-#### (2) 핵심 병목 진단 (Known Bottlenecks)
+#### (1) 핵심 병목 진단 (Known Bottlenecks)
 1. **비퇴행 실증**: Option 2는 Phase 2-B 백본을 동결하고 `Ch1=Ch2=0`에서 잔차·쉴드를 소거(`max_abs_diff = 0.0`)해 Phase 2-B Strict(`96/150 = 64.0%`)와 정확히 동일한 Strict Pass를 기록했다(시나리오별 미세 차이는 Gazebo 물리 비결정성).
 2. **도착률(`93.3%-94.0%`) 대비 Strict Pass(`64.0%`) 격차**: Option 2 전체 실패 54건 중 미도착은 9건이며, **45건은 기지 도착(`<= 25 cm`)에 성공했으나 복귀 중 스침 충돌** 판정을 받았다. 충돌 54건 중 **53건이 `lidar_collision`(`scan_all_min <= 0.121 m` 4스텝 이상)** 이며(`debris_collision` 8건), 협소 문틀·코너 통과 시 측면/대각선 스침이 주원인이다.
 3. **근접 구간 RL 게이팅 수렴**: `compute_rl_blend_weight`는 `used_tight_pass == True`, `front_min < 0.28 m`, `side_clearance < 0.62 m`, `min_side < 0.19 m`에서 목표 가중치를 `0.0`으로 게이팅하고 `front_min < 0.24 m` 또는 `min_side < 0.17 m`에서 즉시 `alpha_rl = 0.0`으로 차단해 제어를 `local_grid_planner.py`에 일임하므로, 근접 성능이 공통 로컬 플래너 한계(`tight_radius_m = min(inflation, 0.058 m)`)에 수렴한다.
 4. **교차 동적 장애물 회피 부재**: `DYNAMIC_HOLD`(1.2초 정지)는 정면 급접근에만 반응하므로 `dynamic_crossfire_alley`(양 모델 `0/10`)·`dynamic_gauntlet`(`2/10`, `4/10`)에서 측면 교차 회피가 부재했다.
 
-#### (3) 15종 재난 시나리오 2D 궤적 아틀라스 (5-Stage) 및 3D Gazebo 월드 (9개 고유 맵)
+#### (2) 15종 재난 시나리오 2D 궤적 아틀라스 (5-Stage) 및 3D Gazebo 월드 (9개 고유 맵)
 
 <p align="center">
   <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (5-Stage)">
@@ -556,7 +561,7 @@ $$
   <img src="docs/images/scenario_worlds_15_3d.png" width="100%" alt="15 Disaster Scenarios 3D Gazebo Worlds">
 </p>
 
-#### (4) Non-Regression `dynamic_gauntlet #01` 주행 증빙
+#### (3) Non-Regression `dynamic_gauntlet #01` 주행 증빙
 
 | `[GIF]` `dynamic_gauntlet #01` (`49.7s`, 오차 `8.0cm`) | `[PNG]` 장애물 조우 (`encounter`) | `[PNG]` 기지 복귀 완주 (`outcome`) |
 | :---: | :---: | :---: |
@@ -632,7 +637,7 @@ Teacher(`FrozenBackboneSemanticTeacher`)와 배포 ONNX Student(`FrozenBackboneS
 | **`real_tb3`** ([onnx](src/disaster_recovery/config/real_tb3_policy_student_semantic_v3.onnx)) | `415.0 KB` / `frozen_residual` | **0.0** | 94.2% | 95.6% | 93.3% | **90.0%** | **93.3%** | **73.3%** / 86.7% | `0.124 ms` / `0.135 ms` |
 
 > [!NOTE]
-> `VAL_SEEDS(10000..10119)` 검증 결과는 `sim` Unseen `95.0%` (`Base-6 97.8%`, `Low-Obs CF 93.3%`, `Gas-Free 66.7%`), `real_tb3` Unseen `95.0%` (`Base-6 98.9%`, `Low-Obs CF 93.3%`, `Gas-Free 66.7%`)이며, 최신 개선 `out_wps` 하네스 기준 독립 물리 시뮬레이터 일반화는 [§3.3](#33-시맨틱-10-trial-4-모드-통합-비교-동일-개선-out_wps-하네스) Gazebo `ab10`(`10/10` 엄격 무위험 · `38.26 s`) 및 [§4.2](#42-semantic-rescue-6단계-동일-맵-비교) `comp5`(`37.4 s` PASS)에서 확인된다.
+> `VAL_SEEDS(10000..10119)` 검증 결과는 `sim` Unseen `95.0%` (`Base-6 97.8%`, `Low-Obs CF 93.3%`, `Gas-Free 66.7%`), `real_tb3` Unseen `95.0%` (`Base-6 98.9%`, `Low-Obs CF 93.3%`, `Gas-Free 66.7%`)이며, 최신 개선 `out_wps` 하네스 기준 독립 물리 시뮬레이터 일반화는 [§3.4](#34-시맨틱-10-trial-4-모드-통합-비교-동일-개선-out_wps-하네스) Gazebo `ab10`(`10/10` 엄격 무위험 · `38.26 s`) 및 [§4.2](#42-semantic-rescue-6단계-동일-맵-비교) `comp5`(`37.4 s` PASS)에서 확인된다.
 
 | `[PNG]` Option 2 V100 `sim` 트랙 학습 곡선 | `[PNG]` Option 2 V100 `real_tb3` 트랙 학습 곡선 | `[PNG]` Option 2 Final Student 3D Rollout (`PASS`) |
 | :---: | :---: | :---: |
@@ -647,7 +652,7 @@ Teacher(`FrozenBackboneSemanticTeacher`)와 배포 ONNX Student(`FrozenBackboneS
 <details>
 <summary><strong>극한 3대 시나리오 5단계 비교 GIF · Phase 2-B 3D Dual-View 및 초기 학습 곡선 아카이브 펼쳐보기</strong></summary>
 
-동일 시드 조건에서 연막 LiDAR 오염(`smoke_lidar_corruption`), 교차 이동 기둥(`dynamic_crossfire_alley`), U자 함정(`u_pocket_trap`)에 대한 Phase 3 시점 5단계 비교 및 Phase 2-B 아카이브다 (Phase 4 3D 통일 HUD 쇼케이스 GIF는 [§3.4](#34-phase-4-3d-e2e-시맨틱-증빙-및-3d2d-쇼케이스-gif) 참조).
+동일 시드 조건에서 연막 LiDAR 오염(`smoke_lidar_corruption`), 교차 이동 기둥(`dynamic_crossfire_alley`), U자 함정(`u_pocket_trap`)에 대한 Phase 3 시점 5단계 비교 및 Phase 2-B 아카이브다 (Phase 4 3D 통일 HUD 쇼케이스 GIF는 [§3.5](#35-phase-4-3d-e2e-시맨틱-증빙-및-3d2d-쇼케이스-gif) 참조).
 
 | `[GIF]` `#12 smoke_lidar_corruption` (Seed 2127) | `[GIF]` `#5 dynamic_crossfire_alley` (Seed 2127) | `[GIF]` `#15 u_pocket_trap` (Seed 3036) |
 | :---: | :---: | :---: |
