@@ -1,0 +1,38 @@
+{
+  "maze_hard": {
+    "baseline": {
+      "scenario": "maze_hard",
+      "label_ko": "미로 격벽 HARD (동적 장애물 + 4~6개 낙석)",
+      "strategy": "baseline",
+      "trials": 0,
+      "passes": 0,
+      "success_rate_pct": 0.0,
+      "arrival_passes": 0,
+      "arrival_success_rate_pct": 0.0,
+      "collision_trials": 0,
+      "mean_error_cm_all": NaN,
+      "mean_error_cm_pass": null,
+      "mean_time_s_all": NaN,
+      "mean_time_s_pass": null,
+      "mean_ret_path_m_pass": null,
+      "mean_explored_m": NaN
+    },
+    "proposed": {
+      "scenario": "maze_hard",
+      "label_ko": "미로 격벽 HARD (동적 장애물 + 4~6개 낙석)",
+      "strategy": "phase4",
+      "trials": 10,
+      "passes": 10,
+      "success_rate_pct": 100.0,
+      "arrival_passes": 10,
+      "arrival_success_rate_pct": 100.0,
+      "collision_trials": 0,
+      "mean_error_cm_all": 7.67,
+      "mean_error_cm_pass": 7.67,
+      "mean_time_s_all": 21.81,
+      "mean_time_s_pass": 21.81,
+      "mean_ret_path_m_pass": 2.64,
+      "mean_explored_m": 13.6
+    }
+  }
+}

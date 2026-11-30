@@ -1,0 +1,38 @@
+{
+  "tunnel_hard": {
+    "baseline": {
+      "scenario": "tunnel_hard",
+      "label_ko": "지하 터널 HARD (7~10개 교대 봉쇄)",
+      "strategy": "baseline",
+      "trials": 0,
+      "passes": 0,
+      "success_rate_pct": 0.0,
+      "arrival_passes": 0,
+      "arrival_success_rate_pct": 0.0,
+      "collision_trials": 0,
+      "mean_error_cm_all": NaN,
+      "mean_error_cm_pass": null,
+      "mean_time_s_all": NaN,
+      "mean_time_s_pass": null,
+      "mean_ret_path_m_pass": null,
+      "mean_explored_m": NaN
+    },
+    "proposed": {
+      "scenario": "tunnel_hard",
+      "label_ko": "지하 터널 HARD (7~10개 교대 봉쇄)",
+      "strategy": "phase4",
+      "trials": 10,
+      "passes": 8,
+      "success_rate_pct": 80.0,
+      "arrival_passes": 8,
+      "arrival_success_rate_pct": 80.0,
+      "collision_trials": 1,
+      "mean_error_cm_all": 88.28,
+      "mean_error_cm_pass": 7.01,
+      "mean_time_s_all": 139.9,
+      "mean_time_s_pass": 124.56,
+      "mean_ret_path_m_pass": 16.98,
+      "mean_explored_m": 16.87
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "house_hard": {
+    "baseline": {
+      "scenario": "house_hard",
+      "label_ko": "실내 가옥 HARD (다실 문틀 + 4~7개 낙석)",
+      "strategy": "baseline",
+      "trials": 0,
+      "passes": 0,
+      "success_rate_pct": 0.0,
+      "arrival_passes": 0,
+      "arrival_success_rate_pct": 0.0,
+      "collision_trials": 0,
+      "mean_error_cm_all": NaN,
+      "mean_error_cm_pass": null,
+      "mean_time_s_all": NaN,
+      "mean_time_s_pass": null,
+      "mean_ret_path_m_pass": null,
+      "mean_explored_m": NaN
+    },
+    "proposed": {
+      "scenario": "house_hard",
+      "label_ko": "실내 가옥 HARD (다실 문틀 + 4~7개 낙석)",
+      "strategy": "phase4",
+      "trials": 10,
+      "passes": 6,
+      "success_rate_pct": 60.0,
+      "arrival_passes": 7,
+      "arrival_success_rate_pct": 70.0,
+      "collision_trials": 2,
+      "mean_error_cm_all": 65.25,
+      "mean_error_cm_pass": 4.83,
+      "mean_time_s_all": 165.48,
+      "mean_time_s_pass": 130.85,
+      "mean_ret_path_m_pass": 13.49,
+      "mean_explored_m": 19.31
+    }
+  }
+}
