@@ -15,6 +15,7 @@ setup(
         (os.path.join('share', package_name, 'worlds'), glob('worlds/*.world')),
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml') + glob('config/*.rviz') + glob('config/*.sdf') + glob('config/*.onnx') + glob('config/*.pth')),
         (os.path.join('share', package_name, 'models', 'turtlebot3_burger'), glob('models/turtlebot3_burger/*')),
+        (os.path.join('share', package_name, 'web'), glob('web/*.html')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -32,6 +33,7 @@ setup(
             'gas_sensor_node = disaster_recovery.gas_sensor_node:main',
             'audio_capture_node = disaster_recovery.audio_capture_node:main',
             'blackbox_recorder = disaster_recovery.blackbox_recorder:main',
+            'web_telemetry_node = disaster_recovery.web_telemetry_node:main',
         ],
     },
 )

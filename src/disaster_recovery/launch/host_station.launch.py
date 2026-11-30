@@ -98,6 +98,16 @@ def generate_launch_description():
             description='Also launch RViz2 with config/disaster_station.rviz'
         ),
         DeclareLaunchArgument(
+            'use_web_hud',
+            default_value='false',
+            description='Launch lightweight Web Telemetry + YOLO26n HUD at http://localhost:8080'
+        ),
+        DeclareLaunchArgument(
+            'web_hud_port',
+            default_value='8080',
+            description='HTTP port for Web Telemetry HUD'
+        ),
+        DeclareLaunchArgument(
             'enable_semantic_map',
             default_value='true',
             description='Launch real-time 2D disaster semantic mapping node (semantic_map_node)'
@@ -151,5 +161,17 @@ def generate_launch_description():
             parameters=[{'use_sim_time': LaunchConfiguration('use_sim_time')}],
             output='screen',
             condition=IfCondition(LaunchConfiguration('use_rviz'))
+        ),
+        Node(
+            package='disaster_recovery',
+            executable='web_telemetry_node',
+            name='web_telemetry_node',
+            output='screen',
+            parameters=[{
+                'port': LaunchConfiguration('web_hud_port'),
+                'use_sim_time': LaunchConfiguration('use_sim_time'),
+            }],
+            condition=IfCondition(LaunchConfiguration('use_web_hud')),
+            emulate_tty=True
         )
     ])

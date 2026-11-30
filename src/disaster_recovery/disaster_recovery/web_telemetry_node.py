@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""
+Lightweight Zero-Dependency Web Telemetry & YOLO26n MJPEG Bridge Node for ROS 2 Humble.
+
+Subscribes to existing disaster_recovery topics:
+  - /odom (nav_msgs/Odometry)
+  - /scan (sensor_msgs/LaserScan)
+  - /cmd_vel (geometry_msgs/Twist)
+  - /gas/level (std_msgs/Float32)
+  - /recovery/status (std_msgs/String)
+  - /detection/image (sensor_msgs/Image)
+  - /detection/objects (std_msgs/String)
+  - /disaster/victim_alert (std_msgs/String)
+  - /disaster/audio_alert (std_msgs/String)
+
+Serves on http://0.0.0.0:<port> (accessible from Windows Chrome via http://localhost:8080 under WSL2):
+  - GET /             -> phase4_telemetry_hud.html
+  - GET /api/events   -> 10 Hz Server-Sent Events (SSE) JSON stream
+  - GET /video/yolo   -> MJPEG stream of /detection/image (up to 15 FPS)
+
+Zero extra pip dependencies beyond standard library + rclpy + cv2 (already in disaster_recovery_ws).
+"""
+
+import json
+import math
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+import rclpy
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Image, LaserScan
+from std_msgs.msg import Float32, String
+
+
+def parse_recovery_status(raw: str) -> Dict[str, object]:
+    """Parse recovery_controller /recovery/status pipe-delimited diagnostic string."""
+    out: Dict[str, object] = {}
+    if not raw:
+        return out
+    for part in raw.split('|'):
+        if ':' not in part:
+            continue
+        key, val = part.split(':', 1)
+        key = key.strip().upper()
+        val = val.strip()
+        if key == 'STATE':
+            out['state'] = val
+        elif key == 'FAULTS':
+            out['fault'] = val
+        elif key == 'STACK':
+            try:
+                out['stack'] = int(val)
+            except ValueError:
+                pass
+        elif key == 'POSE':
+            try:
+                px, py, pth = [float(x) for x in val.split(',')[:3]]
+                out['pose'] = (px, py, pth)
+            except ValueError:
+                pass
+        elif key == 'CBF':
+            fields = val.split(',')
+            if len(fields) >= 8:
+                try:
+                    out['cbf_intv'] = int(fields[1])
+                    out['cbf_ms'] = float(fields[6])
+                except ValueError:
+                    pass
+        elif key == 'DYN':
+            try:
+                out['dyn_tracks'] = int(val)
+            except ValueError:
+                pass
+        elif key == 'CROSS':
+            out['cross_mode'] = val
+    return out
+
+
+class WebTelemetryNode(Node):
+    """ROS 2 Humble telemetry + YOLO26n MJPEG bridge using stdlib ThreadingHTTPServer."""
+
+    def __init__(self):
+        super().__init__('web_telemetry_node')
+
+        self.declare_parameter('host', '0.0.0.0')
+        self.declare_parameter('port', 8080)
+        self.declare_parameter('publish_hz', 10.0)
+        self.declare_parameter('jpeg_quality', 75)
+        self.declare_parameter('scan_downsample', 3)
+        self.declare_parameter('alert_hold_sec', 5.0)
+        self.declare_parameter('html_path', '')
+
+        self.bind_host = str(self.get_parameter('host').value)
+        self.bind_port = int(self.get_parameter('port').value)
+        self.publish_hz = max(1.0, float(self.get_parameter('publish_hz').value))
+        self.jpeg_quality = max(30, min(95, int(self.get_parameter('jpeg_quality').value)))
+        self.scan_downsample = max(1, int(self.get_parameter('scan_downsample').value))
+        self.alert_hold_sec = float(self.get_parameter('alert_hold_sec').value)
+
+        html_override = str(self.get_parameter('html_path').value).strip()
+        if html_override and os.path.isfile(html_override):
+            self.html_path = html_override
+        else:
+            pkg_share = get_package_share_directory('disaster_recovery')
+            self.html_path = os.path.join(pkg_share, 'web', 'phase4_telemetry_hud.html')
+
+        self._lock = threading.Lock()
+        self._start_time = time.monotonic()
+        self._state: Dict[str, object] = {
+            'state': 'TELEOP',
+            'fault': 'NONE',
+            'stack': 0,
+            'cbf_intv': 0,
+            'cbf_ms': 0.0,
+            'loop_hz': self.publish_hz,
+            'robot': {'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'v': 0.0, 'w': 0.0},
+            'trail': [],
+            'scan_pts': [],
+            'min_lidar': 3.5,
+            'gas': 0.0,
+            'dyn_tracks': 0,
+            'cross_mode': 'NONE',
+            'yolo_count': 0,
+            'yolo_fps': 0.0,
+            'victim_alert': '',
+            'audio_alert': '',
+        }
+        self._victim_alert_until = 0.0
+        self._audio_alert_until = 0.0
+        self._pending_event: Optional[Dict[str, str]] = None
+        self._latest_jpeg: Optional[bytes] = self._make_placeholder_jpeg()
+        self._frame_times: List[float] = []
+
+        qos_sensor = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+
+        self.create_subscription(Odometry, '/odom', self._cb_odom, qos_sensor)
+        self.create_subscription(LaserScan, '/scan', self._cb_scan, qos_sensor)
+        self.create_subscription(Twist, '/cmd_vel', self._cb_cmd_vel, 10)
+        self.create_subscription(Float32, '/gas/level', self._cb_gas, 10)
+        self.create_subscription(String, '/recovery/status', self._cb_status, 10)
+        self.create_subscription(Image, '/detection/image', self._cb_detection_image, qos_sensor)
+        self.create_subscription(String, '/detection/objects', self._cb_detection_objects, 10)
+        self.create_subscription(String, '/disaster/victim_alert', self._cb_victim_alert, 10)
+        self.create_subscription(String, '/disaster/audio_alert', self._cb_audio_alert, 10)
+
+        self._http_server = self._start_http_server()
+        self.get_logger().info(
+            f'Web Telemetry HUD running at http://localhost:{self.bind_port} '
+            f'(bound {self.bind_host}:{self.bind_port}, html={self.html_path})'
+        )
+
+    @staticmethod
+    def _make_placeholder_jpeg() -> bytes:
+        img = np.zeros((360, 640, 3), dtype=np.uint8)
+        img[:] = (18, 10, 6)
+        cv2.putText(
+            img,
+            'WAITING FOR /detection/image (YOLO26n)...',
+            (72, 185),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.72,
+            (248, 189, 56),
+            2,
+            cv2.LINE_AA,
+        )
+        ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        return buf.tobytes() if ok else b''
+
+    def _cb_odom(self, msg: Odometry):
+        px = float(msg.pose.pose.position.x)
+        py = float(msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        with self._lock:
+            robot = self._state['robot']
+            robot['x'] = px
+            robot['y'] = py
+            robot['yaw'] = yaw
+            trail: List[Dict[str, float]] = self._state['trail']
+            if not trail or math.hypot(px - trail[-1]['x'], py - trail[-1]['y']) > 0.06:
+                trail.append({'x': round(px, 3), 'y': round(py, 3)})
+                if len(trail) > 300:
+                    del trail[0]
+
+    def _cb_cmd_vel(self, msg: Twist):
+        with self._lock:
+            self._state['robot']['v'] = float(msg.linear.x)
+            self._state['robot']['w'] = float(msg.angular.z)
+
+    def _cb_gas(self, msg: Float32):
+        with self._lock:
+            self._state['gas'] = max(0.0, float(msg.data))
+
+    def _cb_scan(self, msg: LaserScan):
+        with self._lock:
+            rx = float(self._state['robot']['x'])
+            ry = float(self._state['robot']['y'])
+            ryaw = float(self._state['robot']['yaw'])
+
+        pts = []
+        min_d = 3.5
+        angle = msg.angle_min
+        step = msg.angle_increment
+        for idx, r in enumerate(msg.ranges):
+            if math.isfinite(r) and msg.range_min < r < min(3.5, msg.range_max):
+                if r < min_d:
+                    min_d = r
+                if idx % self.scan_downsample == 0:
+                    wx = rx + r * math.cos(ryaw + angle)
+                    wy = ry + r * math.sin(ryaw + angle)
+                    pts.append({'x': round(wx, 3), 'y': round(wy, 3)})
+            angle += step
+
+        with self._lock:
+            self._state['scan_pts'] = pts
+            self._state['min_lidar'] = round(min_d, 3)
+
+    def _cb_status(self, msg: String):
+        parsed = parse_recovery_status(msg.data)
+        if not parsed:
+            return
+        with self._lock:
+            prev_state = self._state.get('state')
+            for k in ('state', 'fault', 'stack', 'cbf_intv', 'cbf_ms', 'dyn_tracks', 'cross_mode'):
+                if k in parsed:
+                    self._state[k] = parsed[k]
+            if 'pose' in parsed:
+                px, py, pth = parsed['pose']
+                self._state['robot']['x'] = px
+                self._state['robot']['y'] = py
+                self._state['robot']['yaw'] = pth
+            if 'state' in parsed and parsed['state'] != prev_state:
+                self._pending_event = {
+                    'msg': f"State -> {parsed['state']} ({self._state.get('fault', 'NONE')})",
+                    'tone': 'amber' if 'GAS' in str(parsed['state']) else 'sky',
+                }
+
+    def _cb_detection_objects(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            dets = data.get('detections', [])
+            with self._lock:
+                self._state['yolo_count'] = len(dets)
+        except Exception:
+            pass
+
+    def _cb_victim_alert(self, msg: String):
+        now = time.monotonic()
+        with self._lock:
+            self._state['victim_alert'] = msg.data
+            self._victim_alert_until = now + self.alert_hold_sec
+            self._pending_event = {'msg': msg.data, 'tone': 'rose'}
+
+    def _cb_audio_alert(self, msg: String):
+        now = time.monotonic()
+        with self._lock:
+            self._state['audio_alert'] = msg.data
+            self._audio_alert_until = now + self.alert_hold_sec
+            self._pending_event = {'msg': msg.data, 'tone': 'rose'}
+
+    def _cb_detection_image(self, msg: Image):
+        try:
+            channels = 3 if msg.encoding in ('bgr8', 'rgb8') else 1
+            arr = np.frombuffer(msg.data, dtype=np.uint8)
+            expected = msg.height * msg.width * channels
+            if arr.size < expected:
+                return
+            frame = arr[:expected].reshape((msg.height, msg.width, channels)) if channels == 3 else arr[:expected].reshape((msg.height, msg.width))
+            if msg.encoding == 'rgb8':
+                frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            ok, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+            if not ok:
+                return
+            now = time.monotonic()
+            with self._lock:
+                self._latest_jpeg = buf.tobytes()
+                self._frame_times.append(now)
+                cutoff = now - 2.0
+                self._frame_times = [t for t in self._frame_times if t >= cutoff]
+                if len(self._frame_times) >= 2:
+                    dt = self._frame_times[-1] - self._frame_times[0]
+                    self._state['yolo_fps'] = round((len(self._frame_times) - 1) / max(0.05, dt), 1)
+        except Exception as exc:
+            self.get_logger().debug(f'Image encode error: {exc}')
+
+    def snapshot_json(self) -> str:
+        now = time.monotonic()
+        with self._lock:
+            if now > self._victim_alert_until:
+                self._state['victim_alert'] = ''
+            if now > self._audio_alert_until:
+                self._state['audio_alert'] = ''
+            payload = dict(self._state)
+            payload['uptime_s'] = round(now - self._start_time, 1)
+            if self._pending_event is not None:
+                payload['new_event'] = self._pending_event
+                self._pending_event = None
+            return json.dumps(payload, separators=(',', ':'))
+
+    def get_latest_jpeg(self) -> bytes:
+        with self._lock:
+            return self._latest_jpeg or b''
+
+    def _start_http_server(self) -> ThreadingHTTPServer:
+        node = self
+
+        class TelemetryHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                if self.path in ('/', '/index.html'):
+                    try:
+                        with open(node.html_path, 'rb') as f:
+                            body = f.read()
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except OSError as err:
+                        self.send_error(500, f'HUD HTML not found: {err}')
+                    return
+
+                if self.path == '/api/events':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.send_header('Connection', 'keep-alive')
+                    self.end_headers()
+                    period = 1.0 / node.publish_hz
+                    try:
+                        while rclpy.ok():
+                            data = node.snapshot_json()
+                            self.wfile.write(f'data: {data}\n\n'.encode('utf-8'))
+                            self.wfile.flush()
+                            time.sleep(period)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    return
+
+                if self.path == '/video/yolo':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.end_headers()
+                    try:
+                        while rclpy.ok():
+                            jpg = node.get_latest_jpeg()
+                            if jpg:
+                                header = (
+                                    b'--frame\r\n'
+                                    b'Content-Type: image/jpeg\r\n'
+                                    + f'Content-Length: {len(jpg)}\r\n\r\n'.encode('ascii')
+                                )
+                                self.wfile.write(header + jpg + b'\r\n')
+                                self.wfile.flush()
+                            time.sleep(0.067)  # ~15 FPS cap
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    return
+
+                self.send_error(404, 'Not Found')
+
+        server = ThreadingHTTPServer((self.bind_host, self.bind_port), TelemetryHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server
+
+    def destroy_node(self):
+        try:
+            self._http_server.shutdown()
+            self._http_server.server_close()
+        except Exception:
+            pass
+        super().destroy_node()
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = WebTelemetryNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
