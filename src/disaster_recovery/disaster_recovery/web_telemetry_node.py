@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Lightweight Zero-Dependency Web Telemetry & YOLO26n MJPEG Bridge Node for ROS 2 Humble.
+Lightweight Zero-Dependency Web Telemetry, YOLO26n MJPEG & Teleop Bridge Node for ROS 2 Humble.
 
-Subscribes to existing disaster_recovery topics:
+Subscribes to:
   - /odom (nav_msgs/Odometry)
   - /scan (sensor_msgs/LaserScan)
   - /cmd_vel (geometry_msgs/Twist)
@@ -13,12 +13,14 @@ Subscribes to existing disaster_recovery topics:
   - /disaster/victim_alert (std_msgs/String)
   - /disaster/audio_alert (std_msgs/String)
 
-Serves on http://0.0.0.0:<port> (accessible from Windows Chrome via http://localhost:8080 under WSL2):
-  - GET /             -> phase4_telemetry_hud.html
-  - GET /api/events   -> 10 Hz Server-Sent Events (SSE) JSON stream
-  - GET /video/yolo   -> MJPEG stream of /detection/image (up to 15 FPS)
+Publishes:
+  - /cmd_vel_remote (geometry_msgs/Twist) via POST /api/teleop with 0.5s dead-man safety stop.
 
-Zero extra pip dependencies beyond standard library + rclpy + cv2 (already in disaster_recovery_ws).
+Serves on http://0.0.0.0:<port> (Windows Chrome via http://localhost:8080 under WSL2):
+  - GET  /            -> phase4_telemetry_hud.html
+  - GET  /api/events  -> 10 Hz Server-Sent Events (SSE) JSON stream
+  - GET  /video/yolo  -> MJPEG stream of /detection/image (up to 15 FPS)
+  - POST /api/teleop  -> {"v": float, "w": float} clamped to TB3 Burger safe limits
 """
 
 import json
@@ -27,7 +29,7 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import cv2
 import numpy as np
@@ -86,7 +88,7 @@ def parse_recovery_status(raw: str) -> Dict[str, object]:
 
 
 class WebTelemetryNode(Node):
-    """ROS 2 Humble telemetry + YOLO26n MJPEG bridge using stdlib ThreadingHTTPServer."""
+    """ROS 2 Humble telemetry + YOLO26n MJPEG + Web D-Pad teleop bridge."""
 
     def __init__(self):
         super().__init__('web_telemetry_node')
@@ -97,6 +99,7 @@ class WebTelemetryNode(Node):
         self.declare_parameter('jpeg_quality', 75)
         self.declare_parameter('scan_downsample', 3)
         self.declare_parameter('alert_hold_sec', 5.0)
+        self.declare_parameter('teleop_timeout_sec', 0.5)
         self.declare_parameter('html_path', '')
 
         self.bind_host = str(self.get_parameter('host').value)
@@ -105,6 +108,7 @@ class WebTelemetryNode(Node):
         self.jpeg_quality = max(30, min(95, int(self.get_parameter('jpeg_quality').value)))
         self.scan_downsample = max(1, int(self.get_parameter('scan_downsample').value))
         self.alert_hold_sec = float(self.get_parameter('alert_hold_sec').value)
+        self.teleop_timeout_sec = float(self.get_parameter('teleop_timeout_sec').value)
 
         html_override = str(self.get_parameter('html_path').value).strip()
         if html_override and os.path.isfile(html_override):
@@ -140,11 +144,17 @@ class WebTelemetryNode(Node):
         self._latest_jpeg: Optional[bytes] = self._make_placeholder_jpeg()
         self._frame_times: List[float] = []
 
+        self._teleop_active = False
+        self._teleop_last_ts = 0.0
+
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
+
+        self.pub_teleop = self.create_publisher(Twist, '/cmd_vel_remote', 10)
+        self.create_timer(0.1, self._teleop_watchdog)
 
         self.create_subscription(Odometry, '/odom', self._cb_odom, qos_sensor)
         self.create_subscription(LaserScan, '/scan', self._cb_scan, qos_sensor)
@@ -159,7 +169,7 @@ class WebTelemetryNode(Node):
         self._http_server = self._start_http_server()
         self.get_logger().info(
             f'Web Telemetry HUD running at http://localhost:{self.bind_port} '
-            f'(bound {self.bind_host}:{self.bind_port}, html={self.html_path})'
+            f'(bound {self.bind_host}:{self.bind_port}, teleop -> /cmd_vel_remote)'
         )
 
     @staticmethod
@@ -178,6 +188,28 @@ class WebTelemetryNode(Node):
         )
         ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         return buf.tobytes() if ok else b''
+
+    def publish_teleop(self, v: float, w: float):
+        """Clamp and publish web D-Pad command to /cmd_vel_remote."""
+        v_safe = max(-0.22, min(0.22, float(v)))
+        w_safe = max(-1.82, min(1.82, float(w)))
+        msg = Twist()
+        msg.linear.x = v_safe
+        msg.angular.z = w_safe
+        self.pub_teleop.publish(msg)
+        with self._lock:
+            self._teleop_last_ts = time.monotonic()
+            self._teleop_active = (abs(v_safe) > 1e-4 or abs(w_safe) > 1e-4)
+
+    def _teleop_watchdog(self):
+        """Dead-man safety switch: stop robot if browser disconnects while holding a key."""
+        should_stop = False
+        with self._lock:
+            if self._teleop_active and (time.monotonic() - self._teleop_last_ts) > self.teleop_timeout_sec:
+                self._teleop_active = False
+                should_stop = True
+        if should_stop:
+            self.pub_teleop.publish(Twist())
 
     def _cb_odom(self, msg: Odometry):
         px = float(msg.pose.pose.position.x)
@@ -244,7 +276,7 @@ class WebTelemetryNode(Node):
                 self._state['robot']['yaw'] = pth
             if 'state' in parsed and parsed['state'] != prev_state:
                 self._pending_event = {
-                    'msg': f"State -> {parsed['state']} ({self._state.get('fault', 'NONE')})",
+                    'msg': f"상태 전환 → {parsed['state']} ({self._state.get('fault', 'NONE')})",
                     'tone': 'amber' if 'GAS' in str(parsed['state']) else 'sky',
                 }
 
@@ -321,6 +353,20 @@ class WebTelemetryNode(Node):
             def log_message(self, format, *args):
                 return
 
+            def do_POST(self):
+                if self.path == '/api/teleop':
+                    try:
+                        length = int(self.headers.get('Content-Length', '0'))
+                        raw = self.rfile.read(min(length, 1024))
+                        data = json.loads(raw.decode('utf-8'))
+                        node.publish_teleop(float(data.get('v', 0.0)), float(data.get('w', 0.0)))
+                        self.send_response(204)
+                        self.end_headers()
+                    except Exception:
+                        self.send_error(400, 'Invalid teleop payload')
+                    return
+                self.send_error(404, 'Not Found')
+
             def do_GET(self):
                 if self.path in ('/', '/index.html'):
                     try:
@@ -368,7 +414,7 @@ class WebTelemetryNode(Node):
                                 )
                                 self.wfile.write(header + jpg + b'\r\n')
                                 self.wfile.flush()
-                            time.sleep(0.067)  # ~15 FPS cap
+                            time.sleep(0.067)
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                     return
@@ -383,6 +429,7 @@ class WebTelemetryNode(Node):
 
     def destroy_node(self):
         try:
+            self.pub_teleop.publish(Twist())
             self._http_server.shutdown()
             self._http_server.server_close()
         except Exception:
