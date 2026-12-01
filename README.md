@@ -48,7 +48,7 @@
 
 | 핵심 아키텍처 · Phase 4 연구 성과 | 진화 검증 · 실행 · 하드웨어 · 참고 |
 | :--- | :--- |
-| 1. [시스템 개요 및 Phase 4 통합 아키텍처](#1-시스템-개요-및-phase-4-통합-아키텍처)<br>2. [Phase 4 핵심 알고리즘 (5대 기술 축)](#2-phase-4-핵심-알고리즘-5대-기술-축)<br>3. [Phase 4 통합 실험 결과 및 3D 쇼케이스](#3-phase-4-통합-실험-결과-및-3d-영상)<br>4. [알고리즘 진화(Baseline → Phase 4) 및 Phase 3 비퇴행 검증](#4-알고리즘-진화baseline--phase-4-및-phase-3-비퇴행-검증) | 5. [빠른 시작 (설치 · 시뮬레이션 · Phase 4 벤치마크 재현 · 테스트)](#5-빠른-시작-설치--시뮬레이션--phase-4-벤치마크-재현--테스트)<br>6. [하드웨어 구성 및 ROS 2 인터페이스](#6-하드웨어-구성-및-ros-2-인터페이스)<br>7. [알려진 한계 및 해결 이슈](#7-알려진-한계-및-해결-이슈)<br>8. [관련 문서 · 선행 특허 · 참고 문헌 · 라이선스](#8-관련-문서--선행-특허--참고-문헌--라이선스) |
+| 1. [시스템 개요 및 Phase 4 통합 아키텍처](#1-시스템-개요-및-phase-4-통합-아키텍처)<br>2. [Phase 4 핵심 알고리즘 (5대 기술 축)](#2-phase-4-핵심-알고리즘-5대-기술-축)<br>3. [Phase 4 통합 실험 결과 및 3D 영상](#3-phase-4-통합-실험-결과-및-3d-영상)<br>4. [알고리즘 진화(Baseline → Phase 4) 및 Phase 3 비퇴행 검증](#4-알고리즘-진화baseline--phase-4-및-phase-3-비퇴행-검증) | 5. [빠른 시작 (설치 · 시뮬레이션 · Phase 4 벤치마크 재현 · 테스트)](#5-빠른-시작-설치--시뮬레이션--phase-4-벤치마크-재현--테스트)<br>6. [하드웨어 구성 및 ROS 2 인터페이스](#6-하드웨어-구성-및-ros-2-인터페이스)<br>7. [알려진 한계 및 해결 이슈](#7-알려진-한계-및-해결-이슈)<br>8. [관련 문서 · 선행 특허 · 참고 문헌 · 라이선스](#8-관련-문서--선행-특허--참고-문헌--라이선스) |
 
 ---
 
@@ -322,7 +322,7 @@ $$
   * 감쇠율 계층: $`\gamma_{\text{dyn}} = 3.0 \lt \gamma_{\text{static}} = 6.0 \le \gamma_{\text{gas}} = 8.0\,\text{s}^{-1}`$ (10 Hz 실행 시 $`\gamma_j \Delta t \in \{0.3, 0.6, 0.8\} \lt 1`$).
     * 코드 구현에서는 주기 불변 계수 $`\tilde{\gamma}_j(\Delta t) = (1 - e^{-\gamma_j \Delta t})/\Delta t`$ 및 스텝 간 곡률·슬립 여유항 $`\varepsilon_{\Delta t,\text{slip},ij}`$을 반영한다.
 
-  * 비대칭 가중치 $`w_v = 1.0`$, $`w_\omega = 0.05`$, 0.10 m 복셀 최근접 16점 다운샘플링, 완화 변수 해석적 소거 후 Pure-NumPy $`2\times 2`$ PDAS(Semismooth Newton) + Armijo 선탐색으로 **Phase 4 100-Trial 실측 `cbf_mean = 0.407 ms` / `cbf_max = 1.941 ms` (`< 2.0 ms`)** 를 달성했다.
+  * 비대칭 가중치 $`w_v = 1.0`$, $`w_\omega = 0.05`$ (실차 `0.12`), 0.10 m 복셀 최근접 16점 다운샘플링, 완화 변수 해석적 소거 후 Pure-NumPy $`2\times 2`$ PDAS(Semismooth Newton) + Armijo 선탐색으로 **Phase 4 100-Trial 실측 `cbf_mean = 0.407 ms` / `cbf_max = 1.941 ms` (`< 2.0 ms`)** 를 달성했다.
 
 * **`prefer_no_reverse` · Ch2 `mq2_escape` 분기 · 초근접 광선 클램프**:
 
@@ -431,6 +431,16 @@ $$
   - 격차의 대부분이 근접 `lidar_collision`(`53건`)과 동적 교차 회피 부재(`dynamic_crossfire_alley 0/10`)에서 기인함이 확인되었다.
   - 이 진단이 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
 
+
+**15종 재난 시나리오 2D 궤적 아틀라스 (5-Stage) 및 3D Gazebo 월드 (9개 고유 맵)**
+
+<p align="center">
+  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (5-Stage)">
+</p>
+
+<p align="center">
+  <img src="docs/images/scenario_worlds_15_3d.png" width="100%" alt="15 Disaster Scenarios 3D Gazebo Worlds">
+</p>
 
 **15대 시나리오별 세부 비교표 (각 10 Trials)**
 
@@ -548,15 +558,20 @@ $$
 
 #### (2) Phase 4 3D 통일 HUD 및 2D 보완 쇼케이스 GIF
 
-| `[GIF 3D]` `dynamic_crossfire_alley + Sim`<br>(Seed 2228 · `55.2 s` · 오차 `4.54 cm` · `min_scan 0.252 m`) | `[GIF 3D]` `smoke_lidar_corruption + Real`<br>(Seed 2834 · `71.7 s` · 오차 `4.42 cm` · `min_scan 0.198 m`) | `[GIF 3D]` `u_pocket_trap + Sim`<br>(Seed 2834 · `93.1 s` · 오차 `1.93 cm` · `min_scan 0.143 m`) |
-| :---: | :---: | :---: |
-| <img src="docs/images/evidence_phase4/dynamic_crossfire_sim_seed2228_3d.gif" width="100%" alt="[GIF] Phase 4 dynamic_crossfire_alley Sim 3D"> | <img src="docs/images/evidence_phase4/smoke_lidar_real_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 smoke_lidar_corruption Real 3D"> | <img src="docs/images/evidence_phase4/u_pocket_trap_sim_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 u_pocket_trap Sim 3D"> |
+> 동적 교차 협곡(`dynamic_crossfire_alley + Sim`, Seed 2228 · `55.2 s` · 오차 `4.54 cm` · `min_scan 0.252 m`) 3D 쇼케이스 GIF는 바로 아래 **(3) Before vs After 비교 표**에 배치했다.
 
-▶ 위 `dynamic_crossfire_alley` 횡단 회피 원리를 브라우저에서 직접 조작해 보기: [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html)
+<details>
+<summary><strong>[GIF 3D/2D] Phase 4 추가 시나리오 쇼케이스 GIF 5종 펼쳐보기 (연막 · U자 함정 · 정면 왕복 · 붕괴)</strong></summary>
 
-| `[GIF 3D]` `dynamic_gauntlet + Real`<br>(Seed 2733 · `117.2 s` · 오차 `2.25 cm` · `min_scan 0.134 m`) | `[GIF 2D]` `dynamic_gauntlet + Real` (2D 경량 보완)<br>(Seed 2733 · 축방향 스윕 회피) | `[GIF 2D]` `collapsed + Sim` (2D 경량 보완)<br>(Seed 2329 · `104.0 s` · 오차 `2.54 cm` · `min_scan 0.198 m`) |
+| `[GIF 3D]` `smoke_lidar_corruption + Real`<br>(Seed 2834 · `71.7 s` · 오차 `4.42 cm` · `min_scan 0.198 m`) | `[GIF 3D]` `u_pocket_trap + Sim`<br>(Seed 2834 · `93.1 s` · 오차 `1.93 cm` · `min_scan 0.143 m`) | `[GIF 3D]` `dynamic_gauntlet + Real`<br>(Seed 2733 · `117.2 s` · 오차 `2.25 cm` · `min_scan 0.134 m`) |
 | :---: | :---: | :---: |
-| <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733_3d.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 3D"> | <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 2D"> | <img src="docs/images/evidence_phase4/collapsed_sim_seed2329.gif" width="100%" alt="[GIF] Phase 4 collapsed Sim 2D"> |
+| <img src="docs/images/evidence_phase4/smoke_lidar_real_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 smoke_lidar_corruption Real 3D"> | <img src="docs/images/evidence_phase4/u_pocket_trap_sim_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 u_pocket_trap Sim 3D"> | <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733_3d.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 3D"> |
+
+| `[GIF 2D]` `dynamic_gauntlet + Real` (2D 경량 보완)<br>(Seed 2733 · 축방향 스윕 회피) | `[GIF 2D]` `collapsed + Sim` (2D 경량 보완)<br>(Seed 2329 · `104.0 s` · 오차 `2.54 cm` · `min_scan 0.198 m`) |
+| :---: | :---: |
+| <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 2D"> | <img src="docs/images/evidence_phase4/collapsed_sim_seed2329.gif" width="100%" alt="[GIF] Phase 4 collapsed Sim 2D"> |
+
+</details>
 
 > [!NOTE]
 > 고해상도 1080p 3D 원본 MP4(`50 MiB` 초과)는 GitHub 용량 정책에 따라 원격 저장소 푸시에서 제외되며, 로컬 워크스페이스 경로 `benchmark_results/stepB4_showcase_videos/` (`dynamic_crossfire_sim_seed2228_3d.mp4`, `dynamic_gauntlet_real_seed2733_3d.mp4`, `smoke_lidar_real_seed2834_3d.mp4`, `u_pocket_trap_sim_seed2834_3d.mp4`)에 보관된다.
@@ -567,6 +582,8 @@ $$
 | :---: | :---: |
 | <img src="docs/images/evidence/p2b_dynamic_crossfire_alley.gif" width="100%" alt="[GIF] Before Phase 2-B dynamic_crossfire_alley Collision"> | <img src="docs/images/evidence_phase4/dynamic_crossfire_sim_seed2228_3d.gif" width="100%" alt="[GIF] After Phase 4 dynamic_crossfire_alley Collision-Free Pass"> |
 | 동적 궤적 예측·측면 레인·CBF 부재로 협소 게이트 횡단 중 왕복 기둥과 충돌·스침 발생<br>(도착 시에도 근접 `lidar_collision` 누적) | `5 Hz/10 Hz CV+Harmonic IMM` 장기 예측 + `CrossingLaneScheduler` 2D 측면 레인(±0.38 m) 위상 출발 + `2-Circle Soft CBF-QP` 안전 차폐로 무충돌 통과<br>(`55.2 s`, 오차 `4.54 cm`, `min_scan 0.252 m`) |
+
+▶ 위 `dynamic_crossfire_alley` 횡단 회피 원리를 브라우저에서 직접 조작해 보기: [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html)
 
 **과거 대비 핵심 차이점**
 1. **동적 예측**: 예측 부재·단순 정지 → `CV+Harmonic IMM` `4.5 s` 조화 예측
@@ -618,7 +635,7 @@ $$
 ### 4.3 Phase 3 · Phase 2-B 상세 검증 아카이브
 
 <details>
-<summary><strong>Phase 3 병목 진단 · 15종 2D/3D 아틀라스 · Non-Regression 증빙 펼쳐보기</strong></summary>
+<summary><strong>Phase 3 병목 진단 · Non-Regression 증빙 펼쳐보기</strong></summary>
 
 #### (1) 핵심 병목 진단 (Known Bottlenecks)
 1. **비퇴행 실증**: Option 2는 Phase 2-B 백본을 동결하고 `Ch1=Ch2=0`에서 잔차·쉴드를 소거(`max_abs_diff = 0.0`)해 Phase 2-B Strict(`96/150 = 64.0%`)와 정확히 동일한 Strict Pass를 기록했다(시나리오별 미세 차이는 Gazebo 물리 비결정성).
@@ -628,17 +645,7 @@ $$
    - `front_min < 0.24 m` 또는 `min_side < 0.17 m`에서 즉시 `alpha_rl = 0.0`으로 차단해 제어를 `local_grid_planner.py`에 일임하므로, 근접 성능이 공통 로컬 플래너 한계(`tight_radius_m = min(inflation, 0.058 m)`)에 수렴한다.
 4. **교차 동적 장애물 회피 부재**: `DYNAMIC_HOLD`(1.2초 정지)는 정면 급접근에만 반응하므로 `dynamic_crossfire_alley`(양 모델 `0/10`)·`dynamic_gauntlet`(`2/10`, `4/10`)에서 측면 교차 회피가 부재했다.
 
-#### (2) 15종 재난 시나리오 2D 궤적 아틀라스 (5-Stage) 및 3D Gazebo 월드 (9개 고유 맵)
-
-<p align="center">
-  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (5-Stage)">
-</p>
-
-<p align="center">
-  <img src="docs/images/scenario_worlds_15_3d.png" width="100%" alt="15 Disaster Scenarios 3D Gazebo Worlds">
-</p>
-
-#### (3) Non-Regression `dynamic_gauntlet #01` 주행 증빙
+#### (2) Non-Regression `dynamic_gauntlet #01` 주행 증빙
 
 | `[GIF]` `dynamic_gauntlet #01` (`49.7s`, 오차 `8.0cm`) | `[PNG]` 장애물 조우 (`encounter`) | `[PNG]` 기지 복귀 완주 (`outcome`) |
 | :---: | :---: | :---: |
