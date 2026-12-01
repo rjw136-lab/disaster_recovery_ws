@@ -31,7 +31,7 @@ recovery_controller:
     cbf_gamma_static_s: 6.0
     cbf_gamma_gas_s: 8.0
     cbf_w_v: 1.0
-    cbf_w_w: 0.05
+    cbf_w_w: 0.12
     cbf_slip_margin_mps: 0.020
     cbf_lidar_voxel_m: 0.10
     cbf_lidar_max_points: 16
@@ -69,8 +69,8 @@ recovery_controller:
     local_grid_size_m: 6.0
     local_grid_res_m: 0.04
     local_grid_inflation_m: 0.095     # Extra C-space margin vs sim (0.085 m) for real slip
-    shortcut_rejoin_dist_m: 2.5       # Conservative topological shortcut window vs sim (3.2 m)
-    unstuck_window_sec: 2.8
+    shortcut_rejoin_dist_m: 1.6       # Conservative indoor shortcut window vs sim (3.2 m) to avoid cross-corner A* timeout
+    unstuck_window_sec: 4.5
     unstuck_min_disp_m: 0.06
     lookahead_dist_m: 0.45
 
@@ -108,7 +108,7 @@ gas_sensor_node:
 aruco_docking:
   ros__parameters:
     marker_id: 0                      # DICT_4X4_50 ID 0 (scripts/rpi/generate_marker.py)
-    marker_size_m: 0.05               # Matches scripts/rpi/start.py & TURTLEBOT3_ARUCO_GUIDE.md (5.0 cm)
+    marker_size_m: 0.10               # Matches docs/TROUBLESHOOTING_REPORT.md & printed 10.0 cm marker (6x1.7 cm)
     target_dock_dist_m: 0.20
     dist_tolerance_m: 0.02
     lateral_tolerance_m: 0.02

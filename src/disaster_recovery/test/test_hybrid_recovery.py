@@ -267,7 +267,7 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
 
     aruco = data["aruco_docking"]["ros__parameters"]
     assert aruco["marker_id"] == 0
-    assert abs(aruco["marker_size_m"] - 0.05) < 1e-6
+    assert abs(aruco["marker_size_m"] - 0.10) < 1e-6
     assert aruco["camera_rotation_deg"] == 270
 
     # Ensure Track B ONNX handles LDS-01 zero-range dropouts cleanly under real speed caps

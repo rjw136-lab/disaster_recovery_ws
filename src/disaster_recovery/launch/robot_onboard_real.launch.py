@@ -2,7 +2,7 @@
 """
 Launch file for physical TurtleBot3 Burger onboard nodes (Raspberry Pi 4).
 Defaults to Phase 4 Track B (real_tb3_policy_student_phase4.onnx + 2-Circle Soft CBF-QP
-+ CV+Harmonic IMM, cbf_v_min=-0.08, 5 cm ArUco docking). Pass enable_phase4:=false to
++ CV+Harmonic IMM, cbf_v_min=-0.08, 10 cm ArUco docking). Pass enable_phase4:=false to
 fall back to the conservative Phase 2-B 1-Ch Track B profile.
 """
 

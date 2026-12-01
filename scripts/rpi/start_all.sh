@@ -22,12 +22,14 @@ ros2 launch turtlebot3_bringup robot.launch.py > /tmp/bringup.log 2>&1 &
 BRINGUP_PID=$!
 sleep 4
 
-echo "  📷 [2/3] 라즈베리파이 카메라 노드 구동 중 (camera_ros)..."
+echo "  📷 [2/3] 라즈베리파이 카메라 노드 구동 중 (camera_ros, 640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70)..."
 ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
     -p format:=BGR888 \
-    -p FrameDurationLimits:="[33333, 33333]" > /tmp/camera_node.log 2>&1 &
+    -p sensor_mode:=1640:1232 \
+    -p FrameDurationLimits:="[66666, 66666]" \
+    -p jpeg_quality:=70 > /tmp/camera_node.log 2>&1 &
 CAM_PID=$!
 sleep 2
 

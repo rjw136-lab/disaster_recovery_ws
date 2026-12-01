@@ -102,10 +102,15 @@ class ArUcoDockingNode(Node):
         self.camera_matrix = None
         self.dist_coeffs = None
         self.camera_calibrated = False
+        self.camera_info_width = 0
+        self.camera_info_height = 0
+        self.fallback_width = 640
+        self.fallback_height = 480
+        self._invalid_cam_info_warned = False
         self.bridge = CvBridge()
 
-        # Fallback default intrinsics for Raspberry Pi Camera Module V2 (640x480)
-        # Will be overwritten as soon as /camera/camera_info arrives
+        # Fallback default intrinsics for Raspberry Pi Camera Module V2 (640x480, Full-FOV 1640:1232)
+        # Will be overwritten as soon as valid /camera/camera_info arrives (auto-scaled if image size differs)
         self.fallback_camera_matrix = np.array([
             [530.0, 0.0, 320.0],
             [0.0, 530.0, 240.0],
@@ -186,17 +191,77 @@ class ArUcoDockingNode(Node):
     # Callbacks
     # -----------------------------------------------------------------------------
     def cb_trigger(self, msg: Bool):
-        if msg.data and not self.docking_complete:
-            self.docking_active = True
-            self.dock_trigger_time = self.get_clock().now()
-            self.get_logger().info(">>> Received Docking Trigger! Beginning Visual Servoing. <<<")
+        if msg.data:
+            if not self.docking_active:
+                self.docking_complete = False
+                self.docking_active = True
+                self.consecutive_aligned_frames = 0
+                self.dock_trigger_time = self.get_clock().now()
+                self.get_logger().info(">>> Received Docking Trigger! Beginning Visual Servoing. <<<")
+        else:
+            was_active = self.docking_active
+            self.docking_active = False
+            self.docking_complete = False
+            self.dock_trigger_time = None
+            self.consecutive_aligned_frames = 0
+            if was_active:
+                self.stop_robot()
+                self.get_logger().info(
+                    ">>> Docking Cancelled (/aruco/dock_trigger=False). Robot stopped immediately. <<<"
+                )
 
     def cb_camera_info(self, msg: CameraInfo):
-        if not self.camera_calibrated:
-            self.camera_matrix = np.array(msg.k, dtype=np.float64).reshape((3, 3))
-            self.dist_coeffs = np.array(msg.d, dtype=np.float64)
+        if len(msg.k) < 9:
+            return
+        k = np.array(msg.k[:9], dtype=np.float64).reshape((3, 3))
+        if not (np.all(np.isfinite(k)) and k[0, 0] > 0.0 and k[1, 1] > 0.0):
+            if not getattr(self, '_invalid_cam_info_warned', False):
+                self._invalid_cam_info_warned = True
+                self.get_logger().warn(
+                    "Ignoring invalid/uncalibrated /camera/camera_info (zero or non-finite K); "
+                    "using resolution-scaled fallback intrinsics."
+                )
+            return
+
+        w = int(getattr(msg, 'width', 0) or 0)
+        h = int(getattr(msg, 'height', 0) or 0)
+        prev_w = int(getattr(self, 'camera_info_width', 0) or 0)
+        prev_h = int(getattr(self, 'camera_info_height', 0) or 0)
+        if (not self.camera_calibrated) or (w > 0 and h > 0 and (w != prev_w or h != prev_h)):
+            self.camera_matrix = k
+            raw_d = np.array(msg.d, dtype=np.float64) if len(msg.d) > 0 else np.zeros((5, 1), dtype=np.float64)
+            self.dist_coeffs = raw_d if np.all(np.isfinite(raw_d)) else np.zeros((5, 1), dtype=np.float64)
+            self.camera_info_width = w
+            self.camera_info_height = h
             self.camera_calibrated = True
-            self.get_logger().info("Camera Intrinsics Successfully Loaded from /camera/camera_info.")
+            self.get_logger().info(
+                f"Camera Intrinsics Loaded from /camera/camera_info "
+                f"({w}x{h}, fx={k[0, 0]:.1f}, fy={k[1, 1]:.1f}, cx={k[0, 2]:.1f}, cy={k[1, 2]:.1f})."
+            )
+
+    def _get_effective_intrinsics(self, img_w: int, img_h: int):
+        """Return (camera_matrix, dist_coeffs) scaled to the actual incoming image dimensions."""
+        if self.camera_calibrated and self.camera_matrix is not None:
+            cam_mat = self.camera_matrix.copy()
+            dist_coeff = self.dist_coeffs
+            ref_w = int(getattr(self, 'camera_info_width', 0) or 0)
+            ref_h = int(getattr(self, 'camera_info_height', 0) or 0)
+        else:
+            cam_mat = self.fallback_camera_matrix.copy()
+            dist_coeff = self.fallback_dist_coeffs
+            ref_w = int(getattr(self, 'fallback_width', 640) or 640)
+            ref_h = int(getattr(self, 'fallback_height', 480) or 480)
+            if cam_mat[0, 0] <= 1.0 and cam_mat[1, 1] <= 1.0:
+                return cam_mat, dist_coeff
+
+        if img_w > 0 and img_h > 0 and ref_w > 0 and ref_h > 0 and (img_w != ref_w or img_h != ref_h):
+            sx = float(img_w) / float(ref_w)
+            sy = float(img_h) / float(ref_h)
+            cam_mat[0, 0] *= sx
+            cam_mat[0, 2] *= sx
+            cam_mat[1, 1] *= sy
+            cam_mat[1, 2] *= sy
+        return cam_mat, dist_coeff
 
     def cb_image(self, msg: Image):
         if not self.docking_active or self.docking_complete:
@@ -208,8 +273,8 @@ class ArUcoDockingNode(Node):
             self.get_logger().error(f"CvBridge Error: {e}")
             return
 
-        cam_mat = self.camera_matrix if self.camera_calibrated else self.fallback_camera_matrix
-        dist_coeff = self.dist_coeffs if self.camera_calibrated else self.fallback_dist_coeffs
+        img_h, img_w = cv_image.shape[:2]
+        cam_mat, dist_coeff = self._get_effective_intrinsics(img_w, img_h)
 
         # Marker Detection
         gray = cv2.cvtColor(cv_image, cv2.COLOR_BGR2GRAY)
@@ -243,7 +308,7 @@ class ArUcoDockingNode(Node):
                 flags=cv2.SOLVEPNP_IPPE_SQUARE
             )
 
-            if success:
+            if success and np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec)) and float(tvec[2]) > 0.0:
                 # Re-express pose in the upright camera frame (compensates sideways mounting)
                 t_up = self.R_sensor_to_upright @ np.asarray(tvec, dtype=np.float64).reshape(3)
                 tx = float(t_up[0])
@@ -255,12 +320,15 @@ class ArUcoDockingNode(Node):
                 # Yaw around camera Y-axis: atan2(-R[0,2], R[2,2]) or asin(R[0,2])
                 yaw = math.atan2(rot_matrix[0, 2], rot_matrix[2, 2])
 
-                self.execute_docking_control(tx, tz, yaw)
+                if math.isfinite(tx) and math.isfinite(tz) and math.isfinite(yaw):
+                    self.execute_docking_control(tx, tz, yaw)
 
-                # Draw Visual Debug Overlays
-                cv2.aruco.drawDetectedMarkers(cv_image, corners, ids)
-                cv2.drawFrameAxes(cv_image, cam_mat, dist_coeff, rvec, tvec, 0.05)
-                info_text = f"X:{tx:.3f}m Z:{tz:.3f}m Yaw:{math.degrees(yaw):.1f}deg"
+                    # Draw Visual Debug Overlays
+                    cv2.aruco.drawDetectedMarkers(cv_image, corners, ids)
+                    cv2.drawFrameAxes(cv_image, cam_mat, dist_coeff, rvec, tvec, 0.05)
+                    info_text = f"X:{tx:.3f}m Z:{tz:.3f}m Yaw:{math.degrees(yaw):.1f}deg"
+            else:
+                self.get_logger().warn("solvePnP returned invalid/non-finite pose; skipping control step.")
         else:
             # Marker not found in frame: Check active search timeout
             if self.dock_trigger_time is not None:

@@ -51,7 +51,7 @@ ARUCO_DICTS = {
 
 # 웹 페이지 실시간 상태 표시용 전역 설정
 CURRENT_CONFIG = {
-    "marker_size_m": 0.05,
+    "marker_size_m": 0.10,
     "calib_type": "Sony IMX219 Theoretical (fx=fy=530px)",
 }
 
@@ -218,7 +218,7 @@ class ArucoDetectorNode(Node):
         dict_name="DICT_4X4_50",
         image_topic="/camera/image_raw",
         rotation=270,
-        marker_size=0.05,
+        marker_size=0.10,
         calib_file=None,
     ):
         super().__init__("aruco_detector_node")
@@ -522,14 +522,14 @@ def main():
     parser.add_argument(
         "--marker-size",
         type=float,
-        default=0.05,
-        help="ArUco marker physical side length in meters (default: 0.05 = 5.0 cm)",
+        default=0.10,
+        help="ArUco marker physical side length in meters (default: 0.10 = 10.0 cm)",
     )
     parser.add_argument(
         "--size-cm",
         type=float,
         default=None,
-        help="ArUco marker physical side length in centimeters (e.g. 5.0)",
+        help="ArUco marker physical side length in centimeters (e.g. 10.0)",
     )
     parser.add_argument(
         "--calib",

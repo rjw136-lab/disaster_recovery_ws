@@ -348,6 +348,25 @@ class CameraIntrinsics:
             dtype=np.float64,
         )
 
+    def scaled(self, width: int, height: int) -> "CameraIntrinsics":
+        """Return intrinsics rescaled proportionally to a new (width, height) image size."""
+        w = int(width)
+        h = int(height)
+        if w <= 0 or h <= 0:
+            raise ValueError("width and height must be positive integers.")
+        if w == self.width and h == self.height:
+            return self
+        sx = float(w) / float(self.width)
+        sy = float(h) / float(self.height)
+        return CameraIntrinsics(
+            fx=float(self.fx * sx),
+            fy=float(self.fy * sy),
+            cx=float(self.cx * sx),
+            cy=float(self.cy * sy),
+            width=w,
+            height=h,
+        )
+
     def project_points(
         self,
         pts_cam: np.ndarray,
@@ -570,7 +589,9 @@ class LidarProjectionDepth:
 
         in_box = (u >= u_min) & (u <= u_max)
         if self.check_vertical:
-            in_box = in_box & (v >= (y1 - self.vertical_margin_px)) & (v <= (y2 + self.vertical_margin_px))
+            v_scale = float(intrinsics.height) / 480.0 if intrinsics.height > 0 else 1.0
+            v_margin = self.vertical_margin_px * v_scale
+            in_box = in_box & (v >= (y1 - v_margin)) & (v <= (y2 + v_margin))
 
         if not np.any(in_box):
             return None

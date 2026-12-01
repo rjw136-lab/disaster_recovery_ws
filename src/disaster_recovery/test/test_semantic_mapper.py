@@ -603,3 +603,44 @@ def test_semantic_map_node_integration_call_patterns():
     assert pm is not None
     assert len(mgr.get_permanent_markers()) == 1
 
+
+def test_camera_intrinsics_scaled_and_vertical_margin_scaling():
+    """CameraIntrinsics.scaled preserves ray angles and LidarProjectionDepth scales vertical_margin_px."""
+    intr_640 = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
+    intr_320 = intr_640.scaled(320, 240)
+    assert intr_320.width == 320 and intr_320.height == 240
+    assert intr_320.fx == pytest.approx(265.0)
+    assert intr_320.fy == pytest.approx(265.0)
+    assert intr_320.cx == pytest.approx(160.0)
+    assert intr_320.cy == pytest.approx(120.0)
+
+    pt = np.array([0.35, -0.15, 1.80], dtype=np.float64)
+    u640, v640 = intr_640.project_point(pt)
+    u320, v320 = intr_320.project_point(pt)
+    assert u320 == pytest.approx(u640 * 0.5)
+    assert v320 == pytest.approx(v640 * 0.5)
+
+    # Point projects at v=150 on 320x240 (30 px below bbox y2=120):
+    # scaled vertical_margin_px = 40 * (240 / 480) = 20 px -> must be rejected (vs old unscaled 40 px).
+    lidar = LidarProjectionDepth(min_range_m=0.12, max_range_m=3.5, vertical_margin_px=40.0, check_vertical=True)
+    pt_out = intr_320.backproject_pixel(160.0, 150.0, depth_m=1.5)
+    est_reject = lidar.estimate(
+        bbox_xyxy=(120.0, 80.0, 200.0, 120.0),
+        intrinsics=intr_320,
+        T_cam_scan=np.eye(4),
+        scan_points=pt_out.reshape(1, 3),
+    )
+    assert est_reject is None
+
+    # Point at v=135 (15 px below y2=120 <= 20 px scaled margin) -> accepted.
+    pt_in = intr_320.backproject_pixel(160.0, 135.0, depth_m=1.5)
+    est_accept = lidar.estimate(
+        bbox_xyxy=(120.0, 80.0, 200.0, 120.0),
+        intrinsics=intr_320,
+        T_cam_scan=np.eye(4),
+        scan_points=pt_in.reshape(1, 3),
+    )
+    assert est_accept is not None
+    assert est_accept.depth_m == pytest.approx(1.5, abs=1e-4)
+
+

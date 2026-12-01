@@ -289,8 +289,8 @@ def main():
     parser.add_argument("--no-audio", action="store_true", help="오디오 마이크 수집 노드를 제외하고 구동합니다.")
     parser.add_argument("--no-camera", action="store_true", help="카메라 노드를 제외하고 구동합니다.")
     parser.add_argument("--no-aruco", action="store_true", help="ArUco 마커 감지 및 웹 스트리밍 노드를 제외합니다.")
-    parser.add_argument("--marker-size", type=float, default=0.05, help="ArUco 마커 실제 한 변 길이 (미터 단위, 기본값: 0.05 = 5.0cm)")
-    parser.add_argument("--size-cm", type=float, default=None, help="ArUco 마커 실제 한 변 길이 (cm 단위, 예: 5.0)")
+    parser.add_argument("--marker-size", type=float, default=0.10, help="ArUco 마커 실제 한 변 길이 (미터 단위, 기본값: 0.10 = 10.0cm)")
+    parser.add_argument("--size-cm", type=float, default=None, help="ArUco 마커 실제 한 변 길이 (cm 단위, 예: 10.0)")
     args = parser.parse_args()
 
     if args.stop:
@@ -331,7 +331,10 @@ def main():
             '--ros-args',
             '-p', 'format:=BGR888',
             '-p', 'width:=640',
-            '-p', 'height:=480'
+            '-p', 'height:=480',
+            '-p', 'sensor_mode:=1640:1232',
+            '-p', 'FrameDurationLimits:=[66666, 66666]',
+            '-p', 'jpeg_quality:=70',
         ]
         launch_process("📷 [2/4] 라즈베리파이 카메라 노드 (camera_ros)", cam_cmd, "camera.log", env, wait_sec=2.0)
     else:
@@ -356,7 +359,7 @@ def main():
         ]
         launch_process("🎯 [4/4] ArUco 마커 감지 & 3D 포즈 추정 웹 노드", aruco_cmd, "aruco.log", env, wait_sec=1.5)
     else:
-        marker_size = 0.05
+        marker_size = 0.10
         print(f"  {COLOR_YELLOW}⏩ [4/4] ArUco 감지 노드 건너뜀{COLOR_RESET}\n")
 
     # 5. 네트워크 및 대시보드 출력
@@ -374,7 +377,7 @@ def main():
     👉 {COLOR_CYAN}로컬 Wi-Fi 내부망:        http://{wlan_ip}:8080{COLOR_RESET}
 
 {COLOR_BOLD}🎯 ArUco 3D 포즈 추정 모델 (Option B):{COLOR_RESET}
-    • 기준 마커 크기 : {COLOR_CYAN}{marker_size * 100.0:.1f} cm{COLOR_RESET} (변경: --size-cm 5.0 또는 --marker-size 0.05)
+    • 기준 마커 크기 : {COLOR_CYAN}{marker_size * 100.0:.1f} cm{COLOR_RESET} (변경: --size-cm 10.0 또는 --marker-size 0.10)
     • 카메라 모델   : {COLOR_CYAN}Sony IMX219 (640x480, FOV 62.2°, f≈530px){COLOR_RESET}
     • 3D 측정 데이터 : {COLOR_WHITE}실제 직선거리(Dist), 전방깊이(Z), 좌우편차(X), 상하편차(Y), 3D 축 표시{COLOR_RESET}
 
