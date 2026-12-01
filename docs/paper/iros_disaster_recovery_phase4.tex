@@ -65,8 +65,9 @@
 via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Temporal Scheduling
 }
 
-\author{노종우 (Jongwoo Ro)$^{1}$%
-\thanks{$^{1}$저자는 경북대학교(Kyungpook National University) 소속이다. 소스 코드 및 벤치마크 로그: \texttt{disaster\_recovery\_ws} (\texttt{main} 브랜치).}%
+\author{노종우 (Jongwoo Ro)$^{1}$\\[0.25em]
+{\normalsize $^{1}$경북대학교 (Kyungpook National University)}%
+\thanks{$^{1}$경북대학교 (Kyungpook National University). 소스 코드 및 벤치마크 로그: \texttt{disaster\_recovery\_ws} (\texttt{main} 브랜치).}%
 }
 
 \begin{document}
@@ -535,7 +536,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 \begin{figure}[t]
   \centering
   \includegraphics[width=0.88\columnwidth]{../images/evidence_v4/phase4_real_trial10_trajectory_overlay.png}
-  \caption{Phase 4 Real TB3 트랙 시맨틱 검증(Trial \#10, Seed 3336) 2D 궤적 및 저상·가스 위험 반경 오버레이($38.0\,\text{s}$, 오차 $3.42\,\text{cm}$, 위반 $0$).}
+  \caption{Phase 4 Real TB3 트랙 시맨틱 검증(Trial \#10, Seed 3336) 2D 궤적 및 저상·가스 보수적 원형 안전 격리 구역($r=0.55\,\text{m}$, 등방성 근사) 오버레이($38.0\,\text{s}$, 오차 $3.42\,\text{cm}$, 위반 $0$).}
   \label{fig:semantic_overlay}
 \end{figure}
 
@@ -567,14 +568,14 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 % =============================================================================
 \section{논의 및 한계점 (Discussion \& Limitations)}
 
-Sim-to-Real 과장을 배제하기 위해 다음 4대 한계를 명시한다: (1) \textbf{실차 정량 다회 벤치마크 미수행}—본문의 $84.0\%$, $89.0\%$, $10/10$ 수치는 Gazebo 11 실측치(\texttt{Real TB3} 트랙 포함 시뮬레이터 평가)이며, 실물 로봇에서는 RPi 4 ONNX 지연 실측과 1차 실내 주행 패치까지 완료되었고 다회차 필드 성공률 집계, RPi 4 장시간 CBF-QP 지연 로깅 및 MQ-2 실물 납땜 결선은 향후 과제다; (2) \textbf{비주기 보행자 예측 및 위상 분산}—2-모델 IMM은 급선회·사회적 상호작용을 갖는 비주기 보행자 예측에 한계가 있으며 Gazebo 동적 플러그인의 전역 \texttt{t\_sim} 비초기화 분산이 존재한다; (3) \textbf{초고속 장애물 물리 한계}—로봇 최대 속도($0.15$--$0.20\,\text{m/s}$) 대비 $2.8$--$3.0$배 이상 고속 접근하는 장애물은 제동 한계로 회피가 제한된다; (4) \textbf{단절 후 신규 비전 탐지 불가}—단절 전 캐시 객체와 온보드 MQ-2 가스는 회피 가능하나 단절 이후 신규 등장 조난자·저상 물체는 Host \texttt{YOLO26n} 중단으로 탐지할 수 없다.
+Sim-to-Real 과장을 배제하기 위해 다음 5대 한계를 명시한다: (1) \textbf{실차 정량 다회 벤치마크 미수행}—본문의 $84.0\%$, $89.0\%$, $10/10$ 수치는 Gazebo 11 실측치(\texttt{Real TB3} 트랙 포함 시뮬레이터 평가)이며, 실물 로봇에서는 RPi 4 ONNX 지연 실측과 1차 실내 주행 패치까지 완료되었고 다회차 필드 성공률 집계, RPi 4 장시간 CBF-QP 지연 로깅은 향후 과제다; (2) \textbf{비주기 보행자 예측 및 위상 분산}—2-모델 IMM은 급선회·사회적 상호작용을 갖는 비주기 보행자 예측에 한계가 있으며 Gazebo 동적 플러그인의 전역 \texttt{t\_sim} 비초기화 분산이 존재한다; (3) \textbf{초고속 장애물 물리 한계}—로봇 최대 속도($0.15$--$0.20\,\text{m/s}$) 대비 $2.8$--$3.0$배 이상 고속 접근하는 장애물은 제동 한계로 회피가 제한된다; (4) \textbf{단절 후 신규 비전 탐지 불가}—단절 전 캐시 객체와 온보드 MQ-2 가스는 회피 가능하나 단절 이후 신규 등장 조난자·저상 물체는 Host \texttt{YOLO26n} 중단으로 탐지할 수 없다. (5) \textbf{등방성 원형 가스 모델 및 실물 가스 살포 제약}---시뮬레이션과 Fig.~\ref{fig:semantic_overlay}의 원형 가스 구역($r=0.55\,\text{m}$)은 재현 가능한 정량 평가와 보수적 안전 격리 반경을 위한 등방성 근사이며, 실제 실내 기류·부력에 따른 비대칭 확산 플룸(advection-diffusion plume)을 반영하지 못한다. 또한 실물 MQ-2·ADS1115 하드웨어 결선은 완료되었으나 실내 안전 제약상 실제 가연성·유해 가스를 살포하는 필드 실험은 수행하지 못하였으며, 향후 안전 대체 기체(에탄올 증기 등)와 실시간 가스 분포 매핑(GDM)으로 확장해야 한다.
 
 % =============================================================================
 % VII. 결론 (Conclusion)
 % =============================================================================
 \section{결론 및 향후 연구 (Conclusion)}
 
-본 논문은 통신 단절·가스 누출 시 Raspberry Pi 4 온보드 연산만으로 귀환하는 TurtleBot3 Burger 자율 복귀 시스템(Phase 4)을 제안하였다. 비퇴행 4채널 CVaR-PPO ONNX($\text{max\_abs\_diff}=0.0$, RPi 4 $2.405\,\text{ms}$), 2-Circle Soft CBF-QP($0.407\,\text{ms}$), $5\,\text{Hz}/10\,\text{Hz}$ CV+Harmonic IMM 및 벽체 필터, 기하 조건부 시공간 회피, 순수 관측 2분기 SVD ICP 및 $10.0\,\text{cm}$ ArUco 도킹을 통합하여 Gazebo 11 150-Trial $84.0\%$($+20.0\%\text{p}$), 100-Trial $89.0\%$, 시맨틱 $10/10$을 달성하고 1차 실차 트러블슈팅을 검증하였다. 향후 MQ-2 실물 결선 후 다회차 정량 실차 필드 벤치마크와 온보드 저전력 NPU 비전 통합을 수행할 예정이다.
+본 논문은 통신 단절·가스 누출 시 Raspberry Pi 4 온보드 연산만으로 귀환하는 TurtleBot3 Burger 자율 복귀 시스템(Phase 4)을 제안하였다. 비퇴행 4채널 CVaR-PPO ONNX($\text{max\_abs\_diff}=0.0$, RPi 4 $2.405\,\text{ms}$), 2-Circle Soft CBF-QP($0.407\,\text{ms}$), $5\,\text{Hz}/10\,\text{Hz}$ CV+Harmonic IMM 및 벽체 필터, 기하 조건부 시공간 회피, 순수 관측 2분기 SVD ICP 및 $10.0\,\text{cm}$ ArUco 도킹을 통합하여 Gazebo 11 150-Trial $84.0\%$($+20.0\%\text{p}$), 100-Trial $89.0\%$, 시맨틱 $10/10$을 달성하고 1차 실차 트러블슈팅을 검증하였다. MQ-2·ADS1115 하드웨어 결선은 완료하였으나 실내 연구실 안전 제약상 실제 유해가스 살포 실험은 수행하지 못하였으며, 향후 안전 대체 기체 기반 가스 실증, 다회 정량 실차 필드 벤치마크 및 온보드 저전력 NPU 비전 통합을 수행할 예정이다.
 
 % =============================================================================
 % 참고 문헌 (References — Strictly Verified 31 Entries from README.md §8.3)
