@@ -1,0 +1,22 @@
+{
+  "num_permanent_markers": 0,
+  "num_temp_markers": 0,
+  "parameters": {
+    "cluster_radius_m": 0.45,
+    "merge_radius_m": 0.6,
+    "min_hits": 5,
+    "min_span_sec": 1.0,
+    "temp_ttl_sec": 10.0,
+    "max_angular_vel_rad_s": 0.5
+  },
+  "markers": [],
+  "objects": [],
+  "map_metadata": {
+    "width": 206,
+    "height": 201,
+    "resolution": 0.05000000074505806,
+    "origin_x": -6.564509582519531,
+    "origin_y": -4.095206069946289,
+    "origin_yaw": 0.0
+  }
+}
