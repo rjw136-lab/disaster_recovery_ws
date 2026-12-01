@@ -550,6 +550,7 @@ class CBFResult:
     mq2_escape_active: bool
     mq2_escape_target: Optional[Tuple[float, float]]
     solve_time_ms: float
+    lateral_singularity: float = 0.0
 
 
 class DiscreteSoftCBFShield:
@@ -599,6 +600,9 @@ class DiscreteSoftCBFShield:
         chatter_deadband_mps: float = 0.01,
         rate_penalty_v: float = 0.25,
         rate_penalty_w: float = 0.01,
+        rate_penalty_w_static: float = 0.30,
+        singularity_rate_v: float = 1.50,
+        singularity_rate_w: float = 1.50,
         tangential_steer_gain: float = 0.55,
         reverse_hysteresis_ticks: int = 1,
         rear_reverse_block_m: float = 0.165,
@@ -654,6 +658,9 @@ class DiscreteSoftCBFShield:
         self.chatter_deadband_mps = float(chatter_deadband_mps)
         self.rate_penalty_v = max(0.0, float(rate_penalty_v))
         self.rate_penalty_w = max(0.0, float(rate_penalty_w))
+        self.rate_penalty_w_static = max(0.0, float(rate_penalty_w_static))
+        self.singularity_rate_v = max(0.0, float(singularity_rate_v))
+        self.singularity_rate_w = max(0.0, float(singularity_rate_w))
         self.tangential_steer_gain = max(0.0, float(tangential_steer_gain))
         self.reverse_hysteresis_ticks = max(0, int(reverse_hysteresis_ticks))
         self.rear_reverse_block_m = max(0.0, float(rear_reverse_block_m))
@@ -663,6 +670,7 @@ class DiscreteSoftCBFShield:
         self._cos_lut: Optional[np.ndarray] = None
         self._sin_lut: Optional[np.ndarray] = None
         self._near_ray_ttl: Optional[np.ndarray] = None
+        self._near_ray_last_r: Optional[np.ndarray] = None
         self._near_ray_arm_x: Optional[np.ndarray] = None
         self._near_ray_arm_y: Optional[np.ndarray] = None
         self._near_ray_arm_th: Optional[np.ndarray] = None
@@ -689,7 +697,13 @@ class DiscreteSoftCBFShield:
         self._last_dyn_threat_ycpa: Optional[float] = None
         self._last_has_dyn: bool = False
         self._last_dyn_block_reverse: bool = False
+        self._last_lateral_singularity: float = 0.0
+        self._last_A: Optional[np.ndarray] = None
+        self._last_b: Optional[np.ndarray] = None
+        self._last_u_lo: Optional[np.ndarray] = None
+        self._last_u_hi: Optional[np.ndarray] = None
         self._near_ray_ttl = None
+        self._near_ray_last_r = None
         self._near_ray_arm_x = None
         self._near_ray_arm_y = None
         self._near_ray_arm_th = None
@@ -950,24 +964,34 @@ class DiscreteSoftCBFShield:
         rx: float = 0.0,
         ry: float = 0.0,
         rth: float = 0.0,
+        cos_lut: Optional[np.ndarray] = None,
+        sin_lut: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
         Guard against LDS-01 minimum-range blind spot (< 0.12 m returning 0/inf/nan or
-        positive ultra-close values 0 < r < min_range):
-          - Positive ultra-close returns (0 < r < min_range) are distinguished from 0/inf/nan
-            dropouts, clamped to lidar_min_range_m, and arm/refresh the latch TTL.
-          - Close valid hits (min_range <= r < 0.185 m) arm/refresh TTL and store armed pose.
-          - Dropouts (<= 0 / inf / nan) on latched rays stay clamped at lidar_min_range_m;
-            TTL only decrements once the robot moves/rotates away from the armed pose
-            (>= 0.03 m or >= 0.08 rad) so prolonged wall-pressed stalls never lose the barrier.
+        positive ultra-close values 0 < r < min_range) without artificially forcing
+        recovered 0.133~0.185 m rays back down to 0.12 m (h < 0):
+          - Positive ultra-close returns (0 < r < min_range) are clamped to lidar_min_range_m,
+            arm TTL=6, and store last_r = lidar_min_range_m.
+          - Close valid hits (min_range <= r < 0.185 m) are checked in base_footprint against
+            the 2-Circle safety radius (r_safe_static + 0.004 m hysteresis):
+              * If still inside/grazing the 2-Circle safety zone, arm TTL=6 and store the
+                actual measured range last_r = r (never clamping to 0.12 m).
+              * If recovered outside the 2-Circle safety zone (e.g., side ray >= 0.138 m),
+                release the latch immediately (TTL=0) and record the recovered range.
+          - Dropouts (<= 0 / inf / nan) on latched rays hold last_r (actual armed distance,
+            not blind 0.12 m); TTL decrements once the robot moves/rotates away from the
+            armed pose (>= 0.03 m or >= 0.08 rad).
         """
         n = ranges.shape[0]
         if self._near_ray_ttl is None or self._near_ray_ttl.shape[0] != n:
             self._near_ray_ttl = np.zeros(n, dtype=np.int16)
+            self._near_ray_last_r = np.full(n, self.lidar_min_range_m, dtype=np.float64)
             self._near_ray_arm_x = np.zeros(n, dtype=np.float64)
             self._near_ray_arm_y = np.zeros(n, dtype=np.float64)
             self._near_ray_arm_th = np.zeros(n, dtype=np.float64)
         ttl = self._near_ray_ttl
+        last_r = self._near_ray_last_r
         arm_x = self._near_ray_arm_x
         arm_y = self._near_ray_arm_y
         arm_th = self._near_ray_arm_th
@@ -981,14 +1005,38 @@ class DiscreteSoftCBFShield:
         ultra_close = finite_pos & (ranges < r_min)
         close_hit = finite_pos & (ranges >= r_min) & (ranges < 0.185)
         clear_hit = finite_pos & (ranges >= 0.185)
-        arm_mask = ultra_close | close_hit
         dropped = (~finite_pos) & (ttl > 0)
 
-        if np.any(arm_mask):
-            ttl[arm_mask] = 6
-            arm_x[arm_mask] = rx_f
-            arm_y[arm_mask] = ry_f
-            arm_th[arm_mask] = rth_f
+        if np.any(ultra_close):
+            ttl[ultra_close] = 6
+            last_r[ultra_close] = r_min
+            arm_x[ultra_close] = rx_f
+            arm_y[ultra_close] = ry_f
+            arm_th[ultra_close] = rth_f
+
+        if np.any(close_hit):
+            close_idx = np.flatnonzero(close_hit)
+            if cos_lut is None or sin_lut is None or cos_lut.shape[0] != n:
+                cos_lut, sin_lut = self._get_trig_lut(n, 0.0, None)
+            rc = ranges[close_idx]
+            xb_c = rc * cos_lut[close_idx] + self.lidar_offset_x
+            yb_c = rc * sin_lut[close_idx] + self.lidar_offset_y
+            yy_c = yb_c * yb_c
+            d2_min_c = np.minimum((xb_c - self.l_f) ** 2 + yy_c, (xb_c + self.l_r) ** 2 + yy_c)
+            d_release_sq = (self.r_safe_static + 0.004) ** 2
+            need_arm = d2_min_c < d_release_sq
+            if np.any(need_arm):
+                arm_idx = close_idx[need_arm]
+                ttl[arm_idx] = 6
+                last_r[arm_idx] = ranges[arm_idx]
+                arm_x[arm_idx] = rx_f
+                arm_y[arm_idx] = ry_f
+                arm_th[arm_idx] = rth_f
+            if np.any(~need_arm):
+                rel_idx = close_idx[~need_arm]
+                ttl[rel_idx] = 0
+                last_r[rel_idx] = ranges[rel_idx]
+
         ttl[clear_hit] = 0
 
         has_ultra = bool(np.any(ultra_close))
@@ -998,7 +1046,7 @@ class DiscreteSoftCBFShield:
             if has_ultra:
                 out[ultra_close] = r_min
             if has_drop:
-                out[dropped] = r_min
+                out[dropped] = last_r[dropped]
                 drop_idx = np.flatnonzero(dropped)
                 dx = rx_f - arm_x[drop_idx]
                 dy = ry_f - arm_y[drop_idx]
@@ -1056,7 +1104,9 @@ class DiscreteSoftCBFShield:
             cos_lut, sin_lut = self._get_trig_lut(len(scan_ranges), angle_min, angle_increment)
             if use_near_latch:
                 r_arr = scan_ranges if (isinstance(scan_ranges, np.ndarray) and scan_ranges.dtype == np.float64) else np.asarray(scan_ranges, dtype=np.float64)
-                ranges_use = self._apply_near_ray_latch(r_arr, rx=rx_f, ry=ry_f, rth=float(rth))
+                ranges_use = self._apply_near_ray_latch(
+                    r_arr, rx=rx_f, ry=ry_f, rth=float(rth), cos_lut=cos_lut, sin_lut=sin_lut
+                )
 
         pts_body = transform_scan_to_base_footprint(
             scan_ranges=ranges_use,
@@ -1098,6 +1148,7 @@ class DiscreteSoftCBFShield:
             max_dist_m=self.lidar_max_range_m,
         )
         self._last_rear_min_m = math.inf
+        self._last_lateral_singularity = 0.0
 
         # Collect non-LiDAR extra obstacles (typically 0..6 items) into compact tuples first
         aodt_static = compute_alpha(self.gamma_static, dt_use) / dt_use
@@ -1297,6 +1348,8 @@ class DiscreteSoftCBFShield:
         min_h_dynamic = math.inf
 
         p_front = pdel_arr * self.front_circle_priority if self.front_circle_priority != 1.0 else pdel_arr
+        d_front_stat: Optional[np.ndarray] = None
+        d_rear_stat: Optional[np.ndarray] = None
 
         for k_idx, s_k in enumerate((self.l_f, -self.l_r)):
             sl = slice(k_idx * n_obs, (k_idx + 1) * n_obs)
@@ -1338,6 +1391,10 @@ class DiscreteSoftCBFShield:
             p_vec[sl] = p_front if k_idx == 0 else pdel_arr
 
             if stat_end > 0:
+                if k_idx == 0:
+                    d_front_stat = d[:stat_end]
+                else:
+                    d_rear_stat = d[:stat_end]
                 hs_min = float(h[:stat_end].min())
                 if hs_min < min_h_static:
                     min_h_static = hs_min
@@ -1351,6 +1408,40 @@ class DiscreteSoftCBFShield:
                 hd_min = float(h[dyn_start:].min())
                 if hd_min < min_h_dynamic:
                     min_h_dynamic = hd_min
+
+        # 2-Circle lateral singularity conditioning (static/Ch1 obstacles):
+        # At x_b = 0, det([A_f; A_r]) = -4 * y_b * x_b * (l_f + l_r) = 0 and A_r = -(l_r/l_f) * A_f,
+        # where the rear circle has (l_r / l_f)^2 = 9x quadratic angular-leverage over the front circle.
+        # Preserve 100% unmodified kinematic Lie-derivative rows in A; suppress +/-w limit cycles
+        # strictly via continuous asymmetric rear slack-weight relaxation (p_vec[rear]) and objective
+        # rate damping ONLY when d_min < r_safe (preserving strict zero-slack 0.28 m doorways).
+        if min_h_static < 0.0 and stat_end > 0 and d_front_stat is not None and d_rear_stat is not None:
+            xb_s = xb_arr[:stat_end]
+            yb_s = yb_arr[:stat_end]
+            rs_s = rsafe_arr[:stat_end]
+            d_min_s = np.minimum(d_front_stat, d_rear_stat)
+            cand = (np.abs(yb_s) > 0.03) & (d_min_s < rs_s)
+            if np.any(cand):
+                d_max_s = np.maximum(d_front_stat, d_rear_stat)
+                s_viol = np.clip((rs_s - d_min_s) / 0.002, 0.0, 1.0)
+                s_front_near = np.clip((rs_s + 0.035 - d_front_stat) / 0.020, 0.0, 1.0)
+                s_both = np.clip((rs_s + 0.030 - d_max_s) / 0.025, 0.0, 1.0)
+                s_along = (
+                    np.clip((xb_s + self.l_r + 0.015) / 0.020, 0.0, 1.0)
+                    * np.clip((self.l_f + 0.040 - xb_s) / 0.025, 0.0, 1.0)
+                )
+                det = 4.0 * np.abs(yb_s * xb_s) * (self.l_f + self.l_r)
+                det_ref = 4.0 * np.maximum(np.abs(yb_s), 0.10) * 0.050 * (self.l_f + self.l_r)
+                s_det = np.clip(1.0 - det / np.maximum(det_ref, 1e-9), 0.0, 1.0)
+                s_sing = np.where(
+                    cand,
+                    np.maximum(s_viol * s_both * s_det, s_viol * s_front_near * s_along),
+                    0.0,
+                )
+                sing_max = float(np.max(s_sing))
+                if sing_max > 0.0:
+                    p_vec[n_obs : n_obs + stat_end] *= 1.0 - 0.95 * s_sing
+                    self._last_lateral_singularity = sing_max
 
         return (
             A,
@@ -1444,19 +1535,38 @@ class DiscreteSoftCBFShield:
         u_lo_step = self._u_lo_zero if (block_rev_step and self.v_min < 0.0) else self._u_lo
         v_min_step = 0.0 if (block_rev_step and self.v_min < 0.0) else self.v_min
 
+        sing_max = float(self._last_lateral_singularity)
+
         if not update_stats:
+            ww_stateless = self.w_w
+            if sing_max > 0.0 and A.shape[0] > 0:
+                v_clip = self.v_max if v_eff > self.v_max else (v_min_step if v_eff < v_min_step else v_eff)
+                w_clip = self.w_max if w_eff > self.w_max else (-self.w_max if w_eff < -self.w_max else w_eff)
+                u_nom_buf[0] = v_clip
+                u_nom_buf[1] = w_clip
+                if bool((A @ u_nom_buf > b_vec).any()):
+                    ww_stateless = self.w_w + 0.60 * sing_max
+                    u_nom_buf[0] = v_eff
+                    u_nom_buf[1] = (self.w_w * w_eff) / ww_stateless
+                else:
+                    u_nom_buf[0] = v_eff
+                    u_nom_buf[1] = w_eff
             u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act = solve_soft_cbf_qp_pdas(
                 u_nom=u_nom_buf,
                 A=A,
                 b=b_vec,
                 p_delta=p_vec,
                 w_v=self.w_v,
-                w_w=self.w_w,
+                w_w=ww_stateless,
                 u_lo=u_lo_step,
                 u_hi=self._u_hi,
                 max_iters=self.max_pdas_iters,
                 kkt_tol=self.kkt_tol,
             )
+            self._last_A = A
+            self._last_b = b_vec
+            self._last_u_lo = u_lo_step.copy()
+            self._last_u_hi = self._u_hi.copy()
             solve_ms = (time.perf_counter() - t0) * 1000.0
             v_out = float(u_opt[0])
             w_out = float(u_opt[1])
@@ -1481,6 +1591,7 @@ class DiscreteSoftCBFShield:
                 mq2_escape_active=mq2_escape_active,
                 mq2_escape_target=mq2_escape_target,
                 solve_time_ms=solve_ms,
+                lateral_singularity=sing_max,
             )
 
         u_lo_use = u_lo_step
@@ -1509,6 +1620,8 @@ class DiscreteSoftCBFShield:
         if has_nom_viol or hyst_active:
             v_lo_eff = v_min_step
             v_hi_eff = self.v_max
+            w_lo_eff = -self.w_max
+            w_hi_eff = self.w_max
 
             # 1) Block backing into a close rear static wall/corner (cached in build_constraints)
             if v_lo_eff < 0.0 and self.rear_reverse_block_m > 0.0 and self._last_rear_min_m < self.rear_reverse_block_m:
@@ -1534,29 +1647,62 @@ class DiscreteSoftCBFShield:
             if hyst_active and v_hi_eff > 0.0:
                 v_hi_eff = 0.0
 
-            # 4) Lightweight analytic velocity-rate penalty (only when dynamic obstacles are active;
-            #    keep static wall braking/reversing crisp in static scenarios)
-            if self._last_has_dyn and self._prev_v is not None and self._prev_w is not None:
-                lv = self.rate_penalty_v
-                lw = self.rate_penalty_w
-                if lv > 0.0 or lw > 0.0:
+            # 4) Analytic velocity-rate damping & lateral-singularity angular-reversal hysteresis:
+            #    - Dynamic obstacles keep (rate_penalty_v, rate_penalty_w).
+            #    - Static obstacles apply rate_penalty_w_static on w (leaving crisp linear wall braking).
+            #    - Inside a 2-Circle lateral singularity (sing_max > 0), add stronger angular/linear rate
+            #      damping and smooth per-tick slew bounds to prevent +/-w_max limit-cycle reversals.
+            lv = 0.0
+            lw = 0.0
+            if self._prev_v is not None and self._prev_w is not None:
+                if self._last_has_dyn:
+                    lv = max(lv, self.rate_penalty_v)
+                    lw = max(lw, self.rate_penalty_w)
+                if has_nom_viol:
+                    lw = max(lw, self.rate_penalty_w_static)
+                if sing_max > 0.0:
+                    lw = max(lw, self.rate_penalty_w_static + self.singularity_rate_w * sing_max)
+                if (sing_max > 0.15) or (has_nom_viol and min_h_static < 0.0 and not self._last_has_dyn):
+                    if sing_max > 0.15:
+                        lv = max(lv, self.singularity_rate_v * sing_max)
+                    dw_cap = max(0.18, 0.28 - 0.10 * sing_max)
+                    w_lo_eff = max(w_lo_eff, self._prev_w - dw_cap)
+                    w_hi_eff = min(w_hi_eff, self._prev_w + dw_cap)
+                    if w_lo_eff > w_hi_eff:
+                        w_mid = min(self.w_max, max(-self.w_max, self._prev_w))
+                        w_lo_eff = w_mid
+                        w_hi_eff = w_mid
+                    if sing_max > 0.15:
+                        dv_cap = 0.06
+                        v_lo_cand = max(v_lo_eff, self._prev_v - dv_cap)
+                        v_hi_cand = min(v_hi_eff, self._prev_v + dv_cap)
+                        if v_lo_cand <= v_hi_cand:
+                            v_lo_eff = v_lo_cand
+                            v_hi_eff = v_hi_cand
+                if lv > 0.0:
                     wv_use = self.w_v + lv
-                    ww_use = self.w_w + lw
                     u_nom_buf[0] = (self.w_v * v_eff + lv * self._prev_v) / wv_use
-                    u_nom_buf[1] = (self.w_w * w_eff + lw * self._prev_w) / ww_use
                 else:
                     u_nom_buf[0] = v_eff
+                if lw > 0.0:
+                    ww_use = self.w_w + lw
+                    u_nom_buf[1] = (self.w_w * w_eff + lw * self._prev_w) / ww_use
+                else:
                     u_nom_buf[1] = w_eff
+            elif sing_max > 0.0 and has_nom_viol:
+                ww_use = self.w_w + 0.60 * sing_max
+                u_nom_buf[0] = v_eff
+                u_nom_buf[1] = (self.w_w * w_eff) / ww_use
             else:
                 u_nom_buf[0] = v_eff
                 u_nom_buf[1] = w_eff
 
             u_lo_use = self._u_lo_buf
             u_lo_use[0] = v_lo_eff
-            u_lo_use[1] = -self.w_max
+            u_lo_use[1] = w_lo_eff
             u_hi_use = self._u_hi_buf
             u_hi_use[0] = v_hi_eff
-            u_hi_use[1] = self.w_max
+            u_hi_use[1] = w_hi_eff
 
             u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act = solve_soft_cbf_qp_pdas(
                 u_nom=u_nom_buf,
@@ -1571,6 +1717,8 @@ class DiscreteSoftCBFShield:
                 kkt_tol=self.kkt_tol,
             )
         else:
+            u_lo_use = u_lo_step
+            u_hi_use = self._u_hi
             u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act = solve_soft_cbf_qp_pdas(
                 u_nom=u_nom_buf,
                 A=A,
@@ -1578,11 +1726,16 @@ class DiscreteSoftCBFShield:
                 p_delta=p_vec,
                 w_v=self.w_v,
                 w_w=self.w_w,
-                u_lo=u_lo_step,
-                u_hi=self._u_hi,
+                u_lo=u_lo_use,
+                u_hi=u_hi_use,
                 max_iters=self.max_pdas_iters,
                 kkt_tol=self.kkt_tol,
             )
+
+        self._last_A = A
+        self._last_b = b_vec
+        self._last_u_lo = u_lo_use.copy()
+        self._last_u_hi = u_hi_use.copy()
 
         solve_ms = (time.perf_counter() - t0) * 1000.0
         v_out = float(u_opt[0])
@@ -1616,8 +1769,71 @@ class DiscreteSoftCBFShield:
             mq2_escape_active=mq2_escape_active,
             mq2_escape_target=mq2_escape_target,
             solve_time_ms=solve_ms,
+            lateral_singularity=sing_max,
         )
 
         if update_stats:
             self._update_chatter_stats(res)
         return res
+
+    def enforce_post_deadzone_safety(
+        self,
+        v_dz: float,
+        w_dz: float,
+        v_cbf: float,
+        w_cbf: float,
+    ) -> Tuple[float, float]:
+        """
+        Re-verify a motor-deadzone-compensated command (v_dz, w_dz) against the most recent
+        CBF linear inequalities (A u <= b) and step box limits [u_lo, u_hi].
+        Guarantees apply_motor_deadzone() never violates active CBF barriers or dynamic v_min/v_max bounds.
+        """
+        v_c = float(v_cbf)
+        w_c = float(w_cbf)
+        v_out = float(v_dz)
+        w_out = float(w_dz)
+
+        u_lo = self._last_u_lo if self._last_u_lo is not None else self._u_lo
+        u_hi = self._last_u_hi if self._last_u_hi is not None else self._u_hi
+        lo0, lo1 = float(u_lo[0]), float(u_lo[1])
+        hi0, hi1 = float(u_hi[0]), float(u_hi[1])
+
+        v_out = min(hi0, max(lo0, v_out))
+        w_out = min(hi1, max(lo1, w_out))
+
+        A = self._last_A
+        b = self._last_b
+        if A is None or b is None or A.shape[0] == 0:
+            return v_out, w_out
+
+        def _max_viol(vv: float, ww: float) -> float:
+            vals = A[:, 0] * vv + A[:, 1] * ww - b
+            mv = float(np.max(vals))
+            return mv if mv > 0.0 else 0.0
+
+        viol_cbf = _max_viol(v_c, w_c)
+        tol = viol_cbf + 1e-6
+        if _max_viol(v_out, w_out) <= tol:
+            return v_out, w_out
+
+        # Deadzone boost/zeroing increased CBF constraint violation: evaluate safe bounded fallbacks
+        candidates = (
+            (min(hi0, max(lo0, 0.0)), w_out),
+            (v_out, min(hi1, max(lo1, 0.0))),
+            (min(hi0, max(lo0, 0.0)), min(hi1, max(lo1, 0.0))),
+            (min(hi0, max(lo0, v_c)), min(hi1, max(lo1, w_c))),
+        )
+        best_cand: Optional[Tuple[float, float]] = None
+        best_dist = math.inf
+        for cand_v, cand_w in candidates[:2]:
+            if _max_viol(cand_v, cand_w) <= tol:
+                d = math.hypot(cand_v - v_c, cand_w - w_c)
+                if d < best_dist:
+                    best_dist = d
+                    best_cand = (cand_v, cand_w)
+        if best_cand is not None:
+            return best_cand
+        for cand_v, cand_w in candidates[2:]:
+            if _max_viol(cand_v, cand_w) <= tol:
+                return cand_v, cand_w
+        return min(hi0, max(lo0, v_c)), min(hi1, max(lo1, w_c))

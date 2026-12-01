@@ -2042,6 +2042,8 @@ class RecoveryController(Node):
         self._icp_section_last_log = 0.0
         self._icp_run_count = 0
         self._icp_skip_count = 0
+        self._last_planner_mode = "NORMAL"
+        self._last_planner_diag_log_sec = 0.0
         self.icp_degenerate = False
         self.scan_vel_v = 0.0
         self.scan_vel_w = 0.0
@@ -2675,6 +2677,7 @@ class RecoveryController(Node):
         await_fresh_odom: bool = False,
     ) -> None:
         """Unified inter-trial / link-restore runtime state reset helper."""
+        self.cancel_aruco_docking()
         self.stop_robot()
         get_clock_fn = getattr(self, "get_clock", None)
         if callable(get_clock_fn):
@@ -2749,6 +2752,8 @@ class RecoveryController(Node):
         self._icp_section_last_log = 0.0
         self._icp_run_count = 0
         self._icp_skip_count = 0
+        self._last_planner_mode = "NORMAL"
+        self._last_planner_diag_log_sec = 0.0
         self._start_icp_diag_count = 0
         self.last_icp_stats = None
         self.icp_degenerate = False
@@ -2994,11 +2999,17 @@ class RecoveryController(Node):
             self.pub_cmd_vel.publish(msg)
 
     def cb_dock_complete(self, msg: Bool):
-        if msg.data:
-            self.aruco_docking_complete = True
-            self.state = SystemState.MISSION_COMPLETE
-            self.stop_robot()
-            self.get_logger().info(">>> ArUco Precision Docking Verified Complete! Mission Success. <<<")
+        if not msg.data:
+            return
+        if self.state not in (SystemState.ARUCO_DOCKING, SystemState.HANDOVER_TO_ARUCO):
+            self.get_logger().info(
+                f"Ignoring stale /aruco/dock_complete while in state {self.state}."
+            )
+            return
+        self.aruco_docking_complete = True
+        self.state = SystemState.MISSION_COMPLETE
+        self.stop_robot()
+        self.get_logger().info(">>> ArUco Precision Docking Verified Complete! Mission Success. <<<")
 
     # -----------------------------------------------------------------------------
     # State Machine and Control Logic
@@ -3065,14 +3076,17 @@ class RecoveryController(Node):
                         or self.clear_stack_on_link_restore
                         or dist_home_now <= self.docking_dist_th
                     )
+                    was_aruco = self.state in (SystemState.ARUCO_DOCKING, SystemState.HANDOVER_TO_ARUCO)
                     self.state = SystemState.NORMAL_TELEOP
                     self._reset_trial_runtime_state(
                         clear_stack=should_clear_stack,
                         clear_sensors=False,
                         reset_corr=bool(self.reset_corr_on_episode) and should_clear_stack,
                     )
+                    aruco_note = " | cancelled active ArUco docking" if was_aruco else ""
                     self.get_logger().info(
-                        f">>> Heartbeat link restored! Controller reset to NORMAL_TELEOP mode (clear_stack={should_clear_stack}). <<<"
+                        f">>> Heartbeat link restored! Controller reset to NORMAL_TELEOP mode "
+                        f"(clear_stack={should_clear_stack}{aruco_note}). <<<"
                     )
             else:
                 self._link_restored_timer = None
@@ -3218,6 +3232,7 @@ class RecoveryController(Node):
                     if (spatiotemporal_enabled and confirmed_dyn_tracks)
                     else None
                 )
+            prev_cbf = getattr(self, "latest_cbf_result", None)
             status_tag, v_cmd, w_cmd, subgoal_xy = self.local_planner.step(
                 rx=self.current_x,
                 ry=self.current_y,
@@ -3234,6 +3249,15 @@ class RecoveryController(Node):
                 semantic_obstacles=astar_sem_obs,
                 semantic_hazards=astar_sem_haz,
                 dynamic_obstacles=astar_dyn_tracks,
+                cbf_intervened=bool(prev_cbf.intervened) if prev_cbf is not None else False,
+                cbf_max_slack=float(prev_cbf.max_slack) if prev_cbf is not None else 0.0,
+                cbf_singularity=(
+                    float(getattr(prev_cbf, "lateral_singularity", 0.0))
+                    if prev_cbf is not None
+                    else 0.0
+                ),
+                applied_v=float(self.last_cmd_v),
+                applied_w=float(self.last_cmd_w),
             )
             _sec_ms = (time.perf_counter() - _sec_t0) * 1e3
             self._icp_section_ms_total += _sec_ms
@@ -3282,6 +3306,7 @@ class RecoveryController(Node):
                 v_pre_cbf, w_pre_cbf = float(v_cmd), float(w_cmd)
                 if self.cbf_shield is not None:
                     v_cmd, w_cmd = self._apply_cbf_safety_shield(v_cmd, w_cmd, now_sec)
+                v_cbf, w_cbf = float(v_cmd), float(w_cmd)
                 cbf_int = bool(
                     self.cbf_shield is not None
                     and self.latest_cbf_result is not None
@@ -3298,6 +3323,10 @@ class RecoveryController(Node):
                     suppress_v_boost=(cbf_int and abs(v_cmd) < abs(v_pre_cbf) - 1e-4),
                     suppress_w_boost=(cbf_int and abs(w_cmd) < abs(w_pre_cbf) - 1e-4),
                 )
+                if self.cbf_shield is not None and hasattr(self.cbf_shield, "enforce_post_deadzone_safety"):
+                    v_cmd, w_cmd = self.cbf_shield.enforce_post_deadzone_safety(
+                        v_cmd, w_cmd, v_cbf, w_cbf
+                    )
                 cmd = Twist()
                 cmd.linear.x = float(v_cmd)
                 cmd.angular.z = float(w_cmd)
@@ -3554,11 +3583,21 @@ class RecoveryController(Node):
                                     )
                                 ):
                                     v_cmd = min(v_cmd, min(0.85 * v_astar_ref, 0.09))
-                            elif front_min > 0.42:
+                            elif front_min >= 0.40:
                                 if v_cmd < 0.0 and v_astar_ref > 0.05:
                                     v_cmd = 0.55 * v_astar_ref
                                 if (w_cmd * w_astar_ref < -0.06) and (abs(w_cmd - w_astar_ref) > 0.55):
                                     w_cmd = 0.5 * (w_cmd + w_astar_ref)
+                                # Prevent open-corner RL/A* steering cancellation when no semantic/dynamic hazard is present
+                                if abs(w_astar_ref) >= 0.35:
+                                    w_dir = 1.0 if w_astar_ref > 0.0 else -1.0
+                                    if (w_cmd * w_dir) < 0.55 * abs(w_astar_ref):
+                                        w_cmd = w_dir * max(
+                                            abs(0.5 * (w_cmd + w_astar_ref)),
+                                            0.60 * abs(w_astar_ref),
+                                        )
+                                        if v_astar_ref > 0.0:
+                                            v_cmd = min(v_cmd, max(v_astar_ref * 1.15, 0.04))
                     else:
                         self._prev_alpha_rl = 0.0
                         self.context_rl_policy.observe(
@@ -3599,6 +3638,7 @@ class RecoveryController(Node):
                         prefer_no_reverse=cross_protect_cbf,
                         suppress_tangential_steer=cross_protect_cbf,
                     )
+                v_cbf, w_cbf = float(v_cmd), float(w_cmd)
                 cbf_int = bool(
                     self.cbf_shield is not None
                     and self.latest_cbf_result is not None
@@ -3615,12 +3655,49 @@ class RecoveryController(Node):
                     suppress_v_boost=(cbf_int and abs(v_cmd) < abs(v_pre_cbf) - 1e-4),
                     suppress_w_boost=(cbf_int and abs(w_cmd) < abs(w_pre_cbf) - 1e-4),
                 )
+                if self.cbf_shield is not None and hasattr(self.cbf_shield, "enforce_post_deadzone_safety"):
+                    v_cmd, w_cmd = self.cbf_shield.enforce_post_deadzone_safety(
+                        v_cmd, w_cmd, v_cbf, w_cbf
+                    )
                 cmd = Twist()
                 cmd.linear.x = float(v_cmd)
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
                 self.pub_cmd_vel.publish(cmd)
+
+                # Structured planner/CBF blackbox diagnostic log (immediate on NORMAL/STUCK/ESCAPE transition,
+                # throttled 1 Hz during STUCK/ESCAPE/CBF-slack and 5 Hz-equivalent -> 5 s in normal cruising)
+                cur_mode = str(getattr(self.local_planner, "planner_mode", "NORMAL"))
+                prev_mode = str(getattr(self, "_last_planner_mode", "NORMAL"))
+                last_diag_sec = float(getattr(self, "_last_planner_diag_log_sec", 0.0))
+                cbf_res = self.latest_cbf_result
+                cbf_slack = float(cbf_res.max_slack) if cbf_res is not None else 0.0
+                cbf_sing = float(getattr(cbf_res, "lateral_singularity", 0.0)) if cbf_res is not None else 0.0
+                mode_changed = cur_mode != prev_mode
+                diag_period = (
+                    1.0
+                    if (cur_mode in ("STUCK", "ESCAPE") or (cbf_int and (cbf_slack > 1e-4 or cbf_sing > 0.1)))
+                    else 5.0
+                )
+                if mode_changed or (now_sec - last_diag_sec) >= diag_period:
+                    min_lidar = float(getattr(self.local_planner, "last_min_lidar_dist", 3.5))
+                    stuck_reason = str(getattr(self.local_planner, "last_stuck_reason", "NONE"))
+                    esc_cnt = int(getattr(self.local_planner, "escape_count", 0))
+                    rep_cnt = int(getattr(self.local_planner, "_repeat_escape_count", 0))
+                    esc_lvl = int(getattr(self.local_planner, "_escape_escalation_level", 0))
+                    diag_msg = (
+                        f"[PLANNER_DIAG] mode={prev_mode}->{cur_mode} tag={status_tag} reason={stuck_reason} "
+                        f"esc={esc_cnt}(rep={rep_cnt},lvl={esc_lvl}) cbf_int={int(cbf_int)} "
+                        f"slack={cbf_slack:.4f} sing={cbf_sing:.2f} min_lidar={min_lidar:.3f}m "
+                        f"cmd=({cmd.linear.x:+.3f},{cmd.angular.z:+.3f})"
+                    )
+                    if cur_mode in ("STUCK", "ESCAPE") or cbf_slack > 1e-3:
+                        self.get_logger().warn(diag_msg)
+                    else:
+                        self.get_logger().info(diag_msg)
+                    self._last_planner_diag_log_sec = now_sec
+                self._last_planner_mode = cur_mode
                 return
 
         # 4. Obstacle Hold / TD3 Bypass Check during Backtracking
@@ -3955,6 +4032,7 @@ class RecoveryController(Node):
                         f"[RECOVERY TIMEOUT] ArUco docking exceeded backup timeout ({elapsed:.1f}s > {self.aruco_timeout}s). "
                         "Marking MISSION_COMPLETE at current location."
                     )
+                    self.cancel_aruco_docking()
                     self.stop_robot()
                     self.state = SystemState.MISSION_COMPLETE
 
@@ -4311,6 +4389,18 @@ class RecoveryController(Node):
         bb_msg = Bool()
         bb_msg.data = True
         self.pub_blackbox_trigger.publish(bb_msg)
+
+    def cancel_aruco_docking(self):
+        """Immediately cancel any active ArUco visual docking via /aruco/dock_trigger=False."""
+        pub = getattr(self, "pub_dock_trigger", None)
+        if pub is None:
+            return
+        try:
+            cancel_msg = Bool()
+            cancel_msg.data = False
+            pub.publish(cancel_msg)
+        except Exception:
+            pass
 
     def stop_robot(self):
         self.last_cmd_v = 0.0

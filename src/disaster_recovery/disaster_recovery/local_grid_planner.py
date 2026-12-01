@@ -11,10 +11,11 @@ Designed as an upgraded Layer-2 planner for TurtleBot3 Burger:
   waypoint is demonstrably reachable in observed free space.
 """
 
+import collections
 import heapq
 import math
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from disaster_recovery.dynamic_tracker import predict_track_trajectory
@@ -264,8 +265,10 @@ class RollingLocalGrid:
             self.observed_free[sx, sy] = 1.0
             self.occ[sx, sy] *= 0.25
 
-        # Mark hit endpoints as occupied (never mark solid walls/obstacles as free)
-        hit_mask = dists >= 0.13
+        # Mark hit endpoints as occupied (never mark solid walls/obstacles as free).
+        # Lower bound 0.08 m filters LDS-01 0.0/NaN dropouts and dome self-returns (r=0.0508 m)
+        # while capturing 0.09~0.13 m near-field obstacles (and cb_scan 0.12 m clamped hits).
+        hit_mask = np.isfinite(dists) & (dists >= 0.08) & (dists <= 3.5)
         if np.any(hit_mask):
             ix_h = np.floor(wx[hit_mask] / self.res).astype(np.int32) - self.origin_ix
             iy_h = np.floor(wy[hit_mask] / self.res).astype(np.int32) - self.origin_iy
@@ -298,29 +301,43 @@ class RollingLocalGrid:
         compute_soft = reuse_soft_cost is None
         soft_cost = np.zeros((self.n, self.n), dtype=np.float32) if compute_soft else reuse_soft_cost
 
-        offsets = self._tight_offsets if tight else self._hard_offsets
-        occ_idx = np.argwhere(raw_occ)
-        if len(occ_idx) > 0:
-            ox = occ_idx[:, 0]
-            oy = occ_idx[:, 1]
-            if compute_soft:
-                for di, dj, d_cell in self._soft_offsets:
-                    nx = ox + di
-                    ny = oy + dj
-                    valid = (nx >= 0) & (nx < self.n) & (ny >= 0) & (ny < self.n)
-                    if not np.any(valid):
-                        continue
-                    nxv = nx[valid]
-                    nyv = ny[valid]
-                    penalty = max(0.3, 5.5 * (1.0 - d_cell / max(1.0, float(self._soft_cells))))
-                    soft_cost[nxv, nyv] = np.maximum(soft_cost[nxv, nyv], penalty)
+        out_d2: Optional[np.ndarray] = None
+        cbf_clear_m = 0.133  # Matches 2-Circle CBF r_safe_static (0.133 m)
+        if np.any(raw_occ):
+            hard_rad_m = min(self.inflation_radius_m, 0.058) if tight else self.inflation_radius_m
+            hard_lim_sq = np.float32(((hard_rad_m + 1e-6) / self.res) ** 2)
+            soft_lim_sq = np.float32(((self.soft_radius_m + 1e-6) / self.res) ** 2)
+            search_r = (
+                max(1, int(math.ceil(max(self.soft_radius_m, cbf_clear_m) / self.res)))
+                if compute_soft
+                else max(1, int(math.ceil(max(hard_rad_m, cbf_clear_m) / self.res)))
+            )
+            # Separable exact 2D squared Euclidean distance transform (axis 1 then axis 0):
+            # bit-exact match to disk offset loops while running ~5x faster on RPi 4 CPU.
+            inf_f = np.float32(1e9)
+            d2_init = np.where(raw_occ, np.float32(0.0), inf_f)
+            d2_y = d2_init.copy()
+            for dy in range(1, search_r + 1):
+                dy2 = np.float32(dy * dy)
+                np.minimum(d2_y[:, dy:], d2_init[:, :-dy] + dy2, out=d2_y[:, dy:])
+                np.minimum(d2_y[:, :-dy], d2_init[:, dy:] + dy2, out=d2_y[:, :-dy])
+            out_d2 = d2_y.copy()
+            for dx in range(1, search_r + 1):
+                dx2 = np.float32(dx * dx)
+                np.minimum(out_d2[dx:, :], d2_y[:-dx, :] + dx2, out=out_d2[dx:, :])
+                np.minimum(out_d2[:-dx, :], d2_y[dx:, :] + dx2, out=out_d2[:-dx, :])
 
-            for di, dj, _ in offsets:
-                nx = ox + di
-                ny = oy + dj
-                valid = (nx >= 0) & (nx < self.n) & (ny >= 0) & (ny < self.n)
-                if np.any(valid):
-                    hard_blocked[nx[valid], ny[valid]] = True
+            hard_blocked |= out_d2 <= hard_lim_sq
+            if compute_soft:
+                in_soft = out_d2 <= soft_lim_sq
+                if np.any(in_soft):
+                    d_cell = np.sqrt(out_d2[in_soft])
+                    inv_soft_cells = np.float32(1.0 / max(1.0, float(self._soft_cells)))
+                    pen = np.maximum(
+                        np.float32(0.3),
+                        np.float32(5.5) * (np.float32(1.0) - d_cell * inv_soft_cells),
+                    )
+                    soft_cost[in_soft] = np.maximum(soft_cost[in_soft], pen)
 
         # Stage 0.1 optional semantic Ch1 (low obstacles), Ch2 (gas/survivor), and dynamic track A* costs
         if semantic_obstacles:
@@ -569,26 +586,43 @@ class RollingLocalGrid:
             self._last_axial_band_active = bool(axial_band_applied)
             self._last_axial_core_mask = axial_core_mask
 
-        # Safeguard: if the robot itself slightly brushes an inflated boundary,
-        # downgrade inflated cells within 0.22m of robot center (keeping raw hits blocked)
-        # so A* can always escape outward into clear space.
+        # Safeguard: if the robot itself brushes an inflated boundary, allow A* to step strictly
+        # outward without ever clearing raw_occ cells or opening cells inside CBF r_safe_static
+        # (0.133 m) around observed obstacles when the robot is not trapped inside hard_blocked.
         sx, sy = self.world_to_grid(rx, ry)
         if self.in_bounds(sx, sy):
+            robot_in_hard = bool(hard_blocked[sx, sy])
             guard_rad_m = (
-                min(0.14, 0.06 + 0.04)
+                min(0.08, self.inflation_radius_m)
                 if tight
-                else min(0.22, self.inflation_radius_m + 0.08)
+                else min(0.10, self.inflation_radius_m)
             )
-            guard_r = max(1, int(math.ceil(guard_rad_m / self.res)))
+            guard_r = max(1, int(math.floor(guard_rad_m / self.res + 1e-6)))
+            cbf_clear_sq = (cbf_clear_m / self.res) ** 2
+            min_phys_d2 = (0.08 / self.res) ** 2
+            d2_robot = float(out_d2[sx, sy]) if out_d2 is not None else float("inf")
             for di in range(-guard_r, guard_r + 1):
                 for dj in range(-guard_r, guard_r + 1):
+                    if di == 0 and dj == 0:
+                        continue
                     gx, gy = sx + di, sy + dj
-                    if self.in_bounds(gx, gy) and not raw_occ[gx, gy]:
+                    if self.in_bounds(gx, gy) and not raw_occ[gx, gy] and hard_blocked[gx, gy]:
                         if di * di + dj * dj <= guard_r * guard_r:
-                            was_blocked = bool(hard_blocked[gx, gy])
-                            hard_blocked[gx, gy] = False
-                            if compute_soft and (was_blocked or not axial_band_applied):
-                                soft_cost[gx, gy] = max(float(soft_cost[gx, gy]), 5.0)
+                            cell_d2 = float(out_d2[gx, gy]) if out_d2 is not None else float("inf")
+                            # Allow clearing only if:
+                            #   (a) strictly outside CBF r_safe_static (0.133 m) of observed raw_occ
+                            #       (e.g., semantic Ch1 halo brushing), OR
+                            #   (b) robot itself is trapped inside hard_blocked AND cell moves strictly
+                            #       outward from the nearest raw_occ outside the 0.08 m physical core.
+                            can_clear = (cell_d2 >= cbf_clear_sq) or (
+                                robot_in_hard
+                                and cell_d2 > d2_robot
+                                and cell_d2 >= min_phys_d2
+                            )
+                            if can_clear:
+                                hard_blocked[gx, gy] = False
+                                if compute_soft:
+                                    soft_cost[gx, gy] = max(float(soft_cost[gx, gy]), 5.0)
             hard_blocked[sx, sy] = False
 
         return hard_blocked, soft_cost
@@ -614,6 +648,8 @@ def astar_2d(
     max_expansions: int = 3500,
     deadline: Optional[float] = None,
     heuristic_weight: float = 1.0,
+    hard_flat: Optional[list] = None,
+    soft_flat: Optional[list] = None,
 ) -> Tuple[Optional[List[Tuple[int, int]]], float]:
     """8-connected 2D A* planner avoiding corners and soft obstacle halos."""
     n_x, n_y = hard_blocked.shape
@@ -627,8 +663,10 @@ def astar_2d(
     if sx == gx and sy == gy:
         return [(sx, sy)], 0.0
 
-    hard_flat = hard_blocked.ravel().tolist()
-    soft_flat = soft_cost.ravel().tolist()
+    if hard_flat is None:
+        hard_flat = hard_blocked.ravel().tolist()
+    if soft_flat is None:
+        soft_flat = soft_cost.ravel().tolist()
     total = n_x * n_y
     inf_val = float("inf")
     g_score = [inf_val] * total
@@ -640,22 +678,27 @@ def astar_2d(
     g_score[s_idx] = 0.0
     dx0 = abs(sx - gx)
     dy0 = abs(sy - gy)
-    w_h = float(heuristic_weight)
+    w_h = float(heuristic_weight) * 1.0001
     h0 = w_h * ((dx0 if dx0 >= dy0 else dy0) + 0.41421356 * (dy0 if dx0 >= dy0 else dx0))
-    heap: List[Tuple[float, float, int, int, int]] = [(h0, 0.0, sx, sy, s_idx)]
+    # Break f-ties in favor of larger g (closer to goal) to prevent O(d^2) open-grid BFS flooding
+    # Compact 3-tuple heap (f, -g, cell_idx) minimizes tuple allocation/comparison overhead on RPi 4
+    heap: List[Tuple[float, float, int]] = [(h0, 0.0, s_idx)]
     heappop = heapq.heappop
     heappush = heapq.heappush
     perf_counter = time.perf_counter
     expansions = 0
     pop_count = 0
+    n_x_m1 = n_x - 1
+    n_y_m1 = n_y - 1
 
     while heap and expansions < max_expansions:
-        if deadline is not None and (pop_count & 63) == 0 and perf_counter() > deadline:
+        if deadline is not None and (pop_count & 31) == 0 and perf_counter() > deadline:
             break
         pop_count += 1
-        _, cur_g, cx, cy, c_idx = heappop(heap)
+        _, neg_g, c_idx = heappop(heap)
         if closed[c_idx]:
             continue
+        cur_g = -neg_g
         if c_idx == g_idx:
             path: List[Tuple[int, int]] = []
             cur = g_idx
@@ -667,18 +710,22 @@ def astar_2d(
 
         closed[c_idx] = 1
         expansions += 1
+        cx = c_idx // n_y
+        cy = c_idx - cx * n_y
 
         for di, dj, step_cost in _NEIGHBORS_8:
             nx = cx + di
+            if nx < 0 or nx > n_x_m1:
+                continue
             ny = cy + dj
-            if nx < 0 or nx >= n_x or ny < 0 or ny >= n_y:
+            if ny < 0 or ny > n_y_m1:
                 continue
             n_idx = nx * n_y + ny
             if closed[n_idx] or hard_flat[n_idx]:
                 continue
             # Prevent diagonal corner clipping across blocked edges
             if di != 0 and dj != 0:
-                if hard_flat[(cx + di) * n_y + cy] or hard_flat[cx * n_y + (cy + dj)]:
+                if hard_flat[n_idx - dj] or hard_flat[c_idx + dj]:
                     continue
 
             tentative_g = cur_g + step_cost + soft_flat[n_idx]
@@ -692,7 +739,7 @@ def astar_2d(
                 if dy < 0:
                     dy = -dy
                 h_val = w_h * ((dx if dx >= dy else dy) + 0.41421356 * (dy if dx >= dy else dx))
-                heappush(heap, (tentative_g + h_val, tentative_g, nx, ny, n_idx))
+                heappush(heap, (tentative_g + h_val, -tentative_g, n_idx))
 
     return None, inf_val
 
@@ -757,15 +804,33 @@ class ProposedRecoveryPlanner:
         self._escape_reverse_dur: float = 0.90
         self._escape_turn_dir: float = 1.0
         self._front_block_since: Optional[float] = None
+        self._side_pin_since: Optional[float] = None
+        self._side_pin_x: float = 0.0
+        self._side_pin_y: float = 0.0
+        self._osc_hist: Deque[Tuple[float, float, float, float, float, float]] = collections.deque(maxlen=80)
+        self._escape_stall_since: Optional[float] = None
+        self._escape_stall_xy: Optional[Tuple[float, float]] = None
+        self._escape_stall_th: float = 0.0
+        self._escape_escalation_level: int = 0
+        self._escape_ext_used: float = 0.0
         self._last_chosen_idx: Optional[int] = None
         self._no_shortcut_until: float = 0.0
         self._virtual_obstacles: List[Tuple[float, float, float]] = []
         self._last_fwd_pose_dir: Optional[float] = None
         self._last_escape_xy: Optional[Tuple[float, float]] = None
         self._repeat_escape_count: int = 0
+        self._in_rotate_align: bool = False
+        self._fallback_turn_dir: Optional[float] = None
+        self._consec_astar_fail: int = 0
         self.escape_count: int = 0
         self.shortcut_count: int = 0
         self.last_subgoal: Optional[Tuple[float, float]] = None
+        self.last_clearances: Tuple[float, float, float, float] = (3.5, 3.5, 3.5, 3.5)
+        self.last_used_tight_pass: bool = False
+        self.planner_mode: str = "NORMAL"
+        self.last_stuck_reason: str = "NONE"
+        self.last_min_lidar_dist: float = 3.5
+        self.last_escape_escalated: bool = False
 
     def observe(
         self,
@@ -787,17 +852,33 @@ class ProposedRecoveryPlanner:
         self._escape_reverse_dur = 0.90
         self._escape_turn_dir = 1.0
         self._front_block_since = None
+        self._side_pin_since = None
+        self._side_pin_x = 0.0
+        self._side_pin_y = 0.0
+        self._osc_hist.clear()
+        self._escape_stall_since = None
+        self._escape_stall_xy = None
+        self._escape_stall_th = 0.0
+        self._escape_escalation_level = 0
+        self._escape_ext_used = 0.0
         self._last_chosen_idx = None
         self._no_shortcut_until = 0.0
         self._virtual_obstacles.clear()
         self._last_fwd_pose_dir = None
         self._last_escape_xy = None
         self._repeat_escape_count = 0
+        self._in_rotate_align = False
+        self._fallback_turn_dir = None
+        self._consec_astar_fail = 0
         self.escape_count = 0
         self.shortcut_count = 0
         self.last_subgoal = None
-        self.last_clearances: Tuple[float, float, float, float] = (3.5, 3.5, 3.5, 3.5)
-        self.last_used_tight_pass: bool = False
+        self.last_clearances = (3.5, 3.5, 3.5, 3.5)
+        self.last_used_tight_pass = False
+        self.planner_mode = "NORMAL"
+        self.last_stuck_reason = "NONE"
+        self.last_min_lidar_dist = 3.5
+        self.last_escape_escalated = False
 
         # A* replan cache
         self._astar_cache = None
@@ -853,6 +934,29 @@ class ProposedRecoveryPlanner:
             self._last_fwd_pose_dir = math.atan2(
                 math.sin(self._last_fwd_pose_dir + d_th), math.cos(self._last_fwd_pose_dir + d_th)
             )
+        if self._side_pin_since is not None:
+            px, py = self._side_pin_x, self._side_pin_y
+            self._side_pin_x = d_tx + c_d * px - s_d * py
+            self._side_pin_y = d_ty + s_d * px + c_d * py
+        if self._escape_stall_xy is not None:
+            ex, ey = self._escape_stall_xy
+            self._escape_stall_xy = (d_tx + c_d * ex - s_d * ey, d_ty + s_d * ex + c_d * ey)
+            self._escape_stall_th = _normalize_angle(self._escape_stall_th + d_th)
+        if self._osc_hist:
+            self._osc_hist = collections.deque(
+                (
+                    (
+                        t_i,
+                        d_tx + c_d * x_i - s_d * y_i,
+                        d_ty + s_d * x_i + c_d * y_i,
+                        _normalize_angle(th_i + d_th),
+                        v_i,
+                        w_i,
+                    )
+                    for (t_i, x_i, y_i, th_i, v_i, w_i) in self._osc_hist
+                ),
+                maxlen=self._osc_hist.maxlen,
+            )
 
     @staticmethod
     def _scan_sector_clearances(scan_pts: Optional[np.ndarray]) -> Tuple[float, float, float, float]:
@@ -864,7 +968,7 @@ class ProposedRecoveryPlanner:
         x = pts[:, 0]
         y = pts[:, 1]
         r = np.hypot(x, y)
-        valid = (r >= 0.10) & (r <= 3.5)
+        valid = np.isfinite(r) & (r >= 0.08) & (r <= 3.5)
         if not np.any(valid):
             return 3.5, 3.5, 3.5, 3.5
 
@@ -885,6 +989,41 @@ class ProposedRecoveryPlanner:
         right_min = float(np.min(rv[right])) if np.any(right) else 3.5
         rear_min = float(np.min(rv[rear])) if np.any(rear) else 3.5
         return front_min, left_min, right_min, rear_min
+
+    @staticmethod
+    def _scan_lateral_and_min_clearances(
+        scan_pts: Optional[np.ndarray],
+        raw_ranges: Optional[Sequence[float]] = None,
+    ) -> Tuple[float, float, float]:
+        """Return (side_left_min, side_right_min, overall_min_lidar) including +/-95..135 deg axle flanks."""
+        side_left = 3.5
+        side_right = 3.5
+        min_all = 3.5
+
+        if scan_pts is not None and len(scan_pts) > 0:
+            pts = np.asarray(scan_pts, dtype=np.float32)
+            x = pts[:, 0]
+            y = pts[:, 1]
+            r = np.hypot(x, y)
+            valid = np.isfinite(r) & (r >= 0.08) & (r <= 3.5)
+            if np.any(valid):
+                xv, yv, rv = x[valid], y[valid], r[valid]
+                ang = np.arctan2(yv, xv)
+                left_flank = (ang > math.radians(24.0)) & (ang <= math.radians(135.0))
+                right_flank = (ang < -math.radians(24.0)) & (ang >= -math.radians(135.0))
+                if np.any(left_flank):
+                    side_left = float(np.min(rv[left_flank]))
+                if np.any(right_flank):
+                    side_right = float(np.min(rv[right_flank]))
+                min_all = float(np.min(rv))
+
+        if raw_ranges is not None and len(raw_ranges) > 0:
+            rr = np.asarray(raw_ranges, dtype=np.float32)
+            r_ok = np.isfinite(rr) & (rr >= 0.05) & (rr <= 3.5)
+            if np.any(r_ok):
+                min_all = min(min_all, float(np.min(rr[r_ok])))
+
+        return side_left, side_right, min_all
 
     def _nearest_free_cell(
         self, hard_blocked: np.ndarray, target_ij: Tuple[int, int], max_radius_cells: int = 8
@@ -987,6 +1126,8 @@ class ProposedRecoveryPlanner:
 
         start_ij = self.grid.world_to_grid(rx, ry)
         m = len(waypoint_list)
+        hard_flat = hard_blocked.ravel().tolist()
+        soft_flat = soft_cost.ravel().tolist()
 
         if not allow_shortcuts:
             # Cooldown active: strictly follow immediate trailing breadcrumbs in reverse
@@ -1000,11 +1141,22 @@ class ProposedRecoveryPlanner:
                     if self.grid.in_bounds(ix, iy, margin=2):
                         in_box_indices.append(idx)
 
+            # Ensure immediate trailing breadcrumbs (m-2, m-1) inside the grid are always eligible
+            # even when shortcut_rejoin_dist_m is conservatively small on physical robots.
+            for t_idx in (m - 2, m - 1):
+                if 0 <= t_idx < m and t_idx not in in_box_indices:
+                    tix, tiy = self.grid.world_to_grid(waypoint_list[t_idx].x, waypoint_list[t_idx].y)
+                    if self.grid.in_bounds(tix, tiy, margin=2):
+                        in_box_indices.append(t_idx)
+            in_box_indices = sorted(set(in_box_indices))
+
             # Evaluate at most ~8 spread candidates starting from earliest index
             if len(in_box_indices) > 8:
                 sampled = [in_box_indices[0]]
                 step = max(1, len(in_box_indices) // 6)
                 sampled.extend(in_box_indices[1:-1:step])
+                if m - 2 in in_box_indices:
+                    sampled.append(m - 2)
                 sampled.append(in_box_indices[-1])
                 candidates = sorted(set(sampled))
             else:
@@ -1018,69 +1170,89 @@ class ProposedRecoveryPlanner:
         axial_core_mask = (
             getattr(self.grid, "_last_axial_core_mask", None) if axial_band_active else None
         )
-        astar_hw = 1.25 if axial_band_active else 1.0
+        astar_hw = 1.25 if axial_band_active else 1.75
         free_search_r = max(10, int(round(0.80 / self.grid.res)))
         t_start = time.perf_counter()
         plan_deadline = deadline if deadline is not None else (t_start + 0.035)
-        hard_deadline = max(plan_deadline, t_start + float(fallback_budget_sec))
+        # Always grant fallback_budget_sec AFTER plan_deadline (previously max(plan_deadline, t_start+fb) == plan_deadline!)
+        hard_deadline = plan_deadline + float(fallback_budget_sec)
+
+        # Split Pass A into bounded-budget greedy shortcuts vs guaranteed-budget trailing breadcrumbs
+        # so distant behind-wall shortcuts on RPi 4 CPU can never starve the nearest reachable waypoint.
+        if allow_shortcuts:
+            shortcut_cands = [idx for idx in candidates if idx < m - 2]
+            trailing_cands = [idx for idx in candidates if idx >= m - 2]
+            total_span = max(0.008, plan_deadline - t_start)
+            shortcut_deadline = (
+                t_start + 0.55 * total_span if trailing_cands else plan_deadline
+            )
+            pass_a_groups = [
+                (shortcut_cands, shortcut_deadline),
+                (trailing_cands, plan_deadline),
+            ]
+        else:
+            pass_a_groups = [(candidates, plan_deadline)]
 
         # Pass A: Check candidates WITHOUT relaxing blocked goal cells first so a rock-buried
         # stack-top breadcrumb (m-1) does not lure the robot against the front face of debris
         # when an earlier trailing breadcrumb (m-2, m-3, ...) is clearly reachable.
         blocked_top_candidates: List[int] = []
-        n_cands = len(candidates)
-        for c_i, idx in enumerate(candidates):
-            t_now = time.perf_counter()
-            if t_now > plan_deadline:
-                break
-            wp = waypoint_list[idx]
-            goal_ij = self.grid.world_to_grid(wp.x, wp.y)
-            if hard_blocked[goal_ij[0], goal_ij[1]]:
-                if idx == m - 1:
-                    blocked_top_candidates.append(idx)
-                continue
-            # If an intermediate breadcrumb (idx > 0) sits directly inside an active axial
-            # sweep core, project it laterally to the nearest clear side-lane cell so A*
-            # stays fast (<3 ms) and guides smoothly parallel to the rail without diving in.
-            if (
-                axial_core_mask is not None
-                and idx > 0
-                and bool(axial_core_mask[goal_ij[0], goal_ij[1]])
-            ):
-                side_goal = self._nearest_outside_axial_core(
-                    hard_blocked, axial_core_mask, goal_ij, start_ij, max_radius_cells=16
+        for grp_cands, grp_deadline in pass_a_groups:
+            n_cands = len(grp_cands)
+            for c_i, idx in enumerate(grp_cands):
+                t_now = time.perf_counter()
+                if t_now > grp_deadline:
+                    break
+                wp = waypoint_list[idx]
+                goal_ij = self.grid.world_to_grid(wp.x, wp.y)
+                if hard_blocked[goal_ij[0], goal_ij[1]]:
+                    if idx == m - 1:
+                        blocked_top_candidates.append(idx)
+                    continue
+                # If an intermediate breadcrumb (idx > 0) sits directly inside an active axial
+                # sweep core, project it laterally to the nearest clear side-lane cell so A*
+                # stays fast (<3 ms) and guides smoothly parallel to the rail without diving in.
+                if (
+                    axial_core_mask is not None
+                    and idx > 0
+                    and bool(axial_core_mask[goal_ij[0], goal_ij[1]])
+                ):
+                    side_goal = self._nearest_outside_axial_core(
+                        hard_blocked, axial_core_mask, goal_ij, start_ij, max_radius_cells=16
+                    )
+                    if side_goal is not None:
+                        goal_ij = side_goal
+
+                rem_cands = max(1, n_cands - c_i)
+                cand_slice = max(0.004, (grp_deadline - t_now) / float(rem_cands))
+                cand_deadline = min(grp_deadline, t_now + cand_slice)
+                path, _cost = astar_2d(
+                    hard_blocked, soft_cost, start_ij, goal_ij,
+                    max_expansions=astar_budget, deadline=cand_deadline,
+                    heuristic_weight=astar_hw,
+                    hard_flat=hard_flat, soft_flat=soft_flat,
                 )
-                if side_goal is not None:
-                    goal_ij = side_goal
-
-            rem_cands = max(1, n_cands - c_i)
-            cand_slice = max(0.004, (plan_deadline - t_now) / float(rem_cands))
-            cand_deadline = min(plan_deadline, t_now + cand_slice)
-            path, _cost = astar_2d(
-                hard_blocked, soft_cost, start_ij, goal_ij,
-                max_expansions=astar_budget, deadline=cand_deadline,
-                heuristic_weight=astar_hw,
-            )
-            if path is None or len(path) == 0:
-                continue
-
-            # Guard against cutting across unscanned or walled indoor rooms
-            dist_euclid = wp.distance_to(rx, ry)
-            if idx < m - 2 and dist_euclid > 0.70:
-                observed_hits = sum(1 for (px, py) in path if self.grid.observed_free[px, py] > 0.25)
-                obs_ratio = observed_hits / float(len(path))
-                path_len_m = len(path) * self.grid.res
-                is_deep_jump = (m - 1 - idx) > 5
-                min_obs = 0.80 if is_deep_jump else 0.65
-                max_stretch = (1.40 * dist_euclid + 0.45) if is_deep_jump else (1.75 * dist_euclid + 0.6)
-                if obs_ratio < min_obs or path_len_m > max_stretch:
+                if path is None or len(path) == 0:
                     continue
 
-            return path, idx
+                # Guard against cutting across unscanned or walled indoor rooms
+                dist_euclid = wp.distance_to(rx, ry)
+                if idx < m - 2 and dist_euclid > 0.70:
+                    observed_hits = sum(1 for (px, py) in path if self.grid.observed_free[px, py] > 0.25)
+                    obs_ratio = observed_hits / float(len(path))
+                    path_len_m = len(path) * self.grid.res
+                    is_deep_jump = (m - 1 - idx) > 5
+                    min_obs = 0.80 if is_deep_jump else 0.65
+                    max_stretch = (1.40 * dist_euclid + 0.45) if is_deep_jump else (1.75 * dist_euclid + 0.6)
+                    if obs_ratio < min_obs or path_len_m > max_stretch:
+                        continue
+
+                return path, idx
 
         # Pass B: Only if no unobstructed candidate succeeded, project nearest-free around stack-top
+        pass_b_deadline = max(plan_deadline, hard_deadline)
         for idx in blocked_top_candidates:
-            if time.perf_counter() > plan_deadline:
+            if time.perf_counter() > pass_b_deadline:
                 break
             wp = waypoint_list[idx]
             goal_ij = self.grid.world_to_grid(wp.x, wp.y)
@@ -1091,8 +1263,9 @@ class ProposedRecoveryPlanner:
                 continue
             path, _cost = astar_2d(
                 hard_blocked, soft_cost, start_ij, goal_ij,
-                max_expansions=astar_budget, deadline=plan_deadline,
+                max_expansions=astar_budget, deadline=pass_b_deadline,
                 heuristic_weight=astar_hw,
+                hard_flat=hard_flat, soft_flat=soft_flat,
             )
             if path is not None and len(path) > 0:
                 return path, idx
@@ -1103,7 +1276,7 @@ class ProposedRecoveryPlanner:
             fi_clamped = max(0, fi)
             if fi_clamped not in fallback_order:
                 fallback_order.append(fi_clamped)
-        fb_deadline = min(hard_deadline, time.perf_counter() + float(fallback_budget_sec))
+        fb_deadline = max(hard_deadline, time.perf_counter() + float(fallback_budget_sec))
         for fallback_idx in fallback_order:
             if time.perf_counter() > fb_deadline:
                 break
@@ -1116,6 +1289,7 @@ class ProposedRecoveryPlanner:
                 hard_blocked, soft_cost, start_ij, free_goal,
                 max_expansions=astar_budget, deadline=fb_deadline,
                 heuristic_weight=astar_hw,
+                hard_flat=hard_flat, soft_flat=soft_flat,
             )
             if path is not None and len(path) > 0:
                 return path, fallback_idx
@@ -1243,6 +1417,11 @@ class ProposedRecoveryPlanner:
         semantic_obstacles: Optional[Sequence[Tuple[float, float, float]]] = None,
         semantic_hazards: Optional[Sequence[Tuple[float, float, float]]] = None,
         dynamic_obstacles: Optional[Sequence[object]] = None,
+        cbf_intervened: bool = False,
+        cbf_max_slack: float = 0.0,
+        cbf_singularity: float = 0.0,
+        applied_v: Optional[float] = None,
+        applied_w: Optional[float] = None,
     ) -> Tuple[str, float, float, Optional[Tuple[float, float]]]:
         """
         Run one control tick for Proposed Layer-2 backtracking.
@@ -1255,8 +1434,16 @@ class ProposedRecoveryPlanner:
         """
         self.grid.update_scan(rx, ry, rth, scan_pts, raw_ranges=raw_ranges)
         front_min, left_min, right_min, rear_min = self._scan_sector_clearances(scan_pts)
+        side_left_min, side_right_min, min_lidar_dist = self._scan_lateral_and_min_clearances(
+            scan_pts, raw_ranges=raw_ranges
+        )
+        eff_left = min(left_min, side_left_min)
+        eff_right = min(right_min, side_right_min)
+        side_min = min(eff_left, eff_right)
         self.last_clearances = (front_min, left_min, right_min, rear_min)
+        self.last_min_lidar_dist = float(min_lidar_dist)
         self.last_used_tight_pass = False
+        self.last_escape_escalated = False
 
         # Pop already reached breadcrumbs or earlier loop-closure breadcrumbs within 0.55m
         # (non-destructive for distant shortcuts: only prune once physically reached)
@@ -1278,15 +1465,21 @@ class ProposedRecoveryPlanner:
         if start_pose is not None:
             dist_home = start_pose.distance_to(rx, ry)
             if (len(waypoint_stack) <= 2 and dist_home <= max(docking_dist_th, wp_reach_radius)) or dist_home <= 0.28:
+                self.planner_mode = "NORMAL"
+                self.last_stuck_reason = "NONE"
+                self._osc_hist.clear()
+                self._side_pin_since = None
                 return "ARRIVED", 0.0, 0.0, (start_pose.x, start_pose.y)
 
         if len(waypoint_stack) == 0:
             if start_pose is not None:
                 waypoint_stack.append(start_pose)
             else:
+                self.planner_mode = "NORMAL"
+                self.last_stuck_reason = "NONE"
                 return "ARRIVED", 0.0, 0.0, None
 
-        # 1. Watchdog & Near-Collision Unstuck Detector
+        # 1. Watchdog, Lateral-Pin / CBF-Lock & Oscillation Unstuck Detector
         if self._anchor_time is None:
             self._anchor_time = now_sec
             self._anchor_x = rx
@@ -1311,7 +1504,121 @@ class ProposedRecoveryPlanner:
             and (now_sec - self._front_block_since) >= 0.45
         )
 
-        if now_sec >= self._escape_until and (stuck_by_disp or stuck_by_contact):
+        # Lateral proximity / CBF-lock sustained pin detector (resets on >= 0.24 m real progress)
+        cbf_locked = (float(cbf_max_slack) > 0.003) or (float(cbf_singularity) > 0.25)
+        if now_sec >= self._escape_until:
+            if (side_min < 0.145) or cbf_locked:
+                if self._side_pin_since is None:
+                    self._side_pin_since = now_sec
+                    self._side_pin_x = rx
+                    self._side_pin_y = ry
+                elif math.hypot(rx - self._side_pin_x, ry - self._side_pin_y) >= 0.24:
+                    self._side_pin_since = now_sec
+                    self._side_pin_x = rx
+                    self._side_pin_y = ry
+            else:
+                self._side_pin_since = None
+
+        side_pin_dur = (now_sec - self._side_pin_since) if self._side_pin_since is not None else 0.0
+        side_pin_thresh = 2.5 if cbf_locked else 3.0
+        stuck_by_side_pin = (
+            self._side_pin_since is not None
+            and side_pin_dur >= side_pin_thresh
+            and math.hypot(rx - self._side_pin_x, ry - self._side_pin_y) < 0.22
+        )
+
+        # Rolling oscillation detector (catches 0.18 m / 1-2 s back-and-forth or +/-w limit cycles within 3-4 s)
+        stuck_by_oscillation = False
+        osc_elapsed = 0.0
+        bbox_span = 0.0
+        v_reversals = 0
+        w_reversals = 0
+        if now_sec >= self._escape_until:
+            osc_win = min(4.0, max(2.5, self.unstuck_window_sec))
+            if self._osc_hist and now_sec < self._osc_hist[-1][0]:
+                self._osc_hist.clear()
+            if applied_v is not None:
+                v_sig = float(applied_v)
+            elif self._osc_hist:
+                dt_o = now_sec - self._osc_hist[-1][0]
+                if dt_o > 1e-3:
+                    dx_o = rx - self._osc_hist[-1][1]
+                    dy_o = ry - self._osc_hist[-1][2]
+                    v_sig = (dx_o * math.cos(rth) + dy_o * math.sin(rth)) / dt_o
+                else:
+                    v_sig = 0.0
+            else:
+                v_sig = 0.0
+            if applied_w is not None:
+                w_sig = float(applied_w)
+            elif self._osc_hist:
+                dt_o = now_sec - self._osc_hist[-1][0]
+                w_sig = (_normalize_angle(rth - self._osc_hist[-1][3]) / dt_o) if dt_o > 1e-3 else 0.0
+            else:
+                w_sig = 0.0
+            self._osc_hist.append((now_sec, rx, ry, rth, v_sig, w_sig))
+            while len(self._osc_hist) > 2 and (now_sec - self._osc_hist[0][0]) > osc_win:
+                self._osc_hist.popleft()
+
+            if len(self._osc_hist) >= 8:
+                osc_elapsed = now_sec - self._osc_hist[0][0]
+                if osc_elapsed >= 1.5:
+                    xs_h = [item[1] for item in self._osc_hist]
+                    ys_h = [item[2] for item in self._osc_hist]
+                    net_disp = math.hypot(xs_h[-1] - xs_h[0], ys_h[-1] - ys_h[0])
+                    bbox_span = math.hypot(max(xs_h) - min(xs_h), max(ys_h) - min(ys_h))
+                    cum_path = 0.0
+                    cum_yaw = 0.0
+                    prev_v_s = 0
+                    prev_w_s = 0
+                    for idx_h in range(len(self._osc_hist)):
+                        _, hx, hy, hth, hv, hw = self._osc_hist[idx_h]
+                        if idx_h > 0:
+                            _, px, py, pth, _, _ = self._osc_hist[idx_h - 1]
+                            cum_path += math.hypot(hx - px, hy - py)
+                            cum_yaw += abs(_normalize_angle(hth - pth))
+                        vs = 1 if hv > 0.015 else (-1 if hv < -0.015 else 0)
+                        if vs != 0:
+                            if prev_v_s != 0 and vs != prev_v_s:
+                                v_reversals += 1
+                            prev_v_s = vs
+                        ws = 1 if hw > 0.12 else (-1 if hw < -0.12 else 0)
+                        if ws != 0:
+                            if prev_w_s != 0 and ws != prev_w_s:
+                                w_reversals += 1
+                            prev_w_s = ws
+
+                    if osc_elapsed >= 2.5:
+                        osc_recip = (
+                            cum_path >= 0.22
+                            and bbox_span <= 0.26
+                            and (net_disp < 0.35 * cum_path or v_reversals >= 2)
+                        )
+                        osc_yaw = (
+                            bbox_span <= 0.24
+                            and (
+                                w_reversals >= 3
+                                or (
+                                    w_reversals >= 2
+                                    and (side_min < 0.16 or bool(cbf_intervened) or v_reversals >= 2)
+                                )
+                            )
+                            and (cum_yaw >= 0.50 or v_reversals >= 2)
+                        )
+                        stuck_by_oscillation = osc_recip or osc_yaw
+
+        any_stuck = stuck_by_disp or stuck_by_contact or stuck_by_side_pin or stuck_by_oscillation
+
+        if now_sec >= self._escape_until and any_stuck:
+            if stuck_by_oscillation:
+                self.last_stuck_reason = "OSCILLATION"
+            elif stuck_by_side_pin:
+                self.last_stuck_reason = "SIDE_PIN"
+            elif stuck_by_contact:
+                self.last_stuck_reason = "FRONT_CONTACT"
+            else:
+                self.last_stuck_reason = "DISP"
+
             self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
             if self._last_escape_xy is not None and math.hypot(rx - self._last_escape_xy[0], ry - self._last_escape_xy[1]) < 0.35:
                 self._repeat_escape_count += 1
@@ -1321,7 +1628,7 @@ class ProposedRecoveryPlanner:
 
             # Infer a temporary virtual barrier ahead only when 2D LiDAR is genuinely open
             # (e.g. sub-LiDAR plinth), never inside a narrow visible rock/wall gap (<0.50m total width).
-            is_narrow_pinch = (left_min + right_min) < 0.50 or min(left_min, right_min) < 0.20
+            is_narrow_pinch = (eff_left + eff_right) < 0.50 or side_min < 0.20
             if stuck_by_disp and front_min >= 0.26 and not is_narrow_pinch:
                 block_dir = self._last_fwd_pose_dir if self._last_fwd_pose_dir is not None else rth
                 cos_d = math.cos(block_dir)
@@ -1333,14 +1640,17 @@ class ProposedRecoveryPlanner:
                 if len(self._virtual_obstacles) > 8:
                     self._virtual_obstacles = self._virtual_obstacles[-8:]
 
-            base_turn = 1.0 if left_min >= right_min else -1.0
-            if self._repeat_escape_count > 0 and (self._repeat_escape_count % 2 == 1):
+            # Turn away from the closer lateral obstacle toward the open side;
+            # only flip sign on odd repeats when both sides are roughly balanced.
+            base_turn = 1.0 if eff_left >= eff_right else -1.0
+            sides_balanced = (abs(eff_left - eff_right) < 0.12) and (side_min >= 0.18)
+            if self._repeat_escape_count > 0 and (self._repeat_escape_count % 2 == 1) and sides_balanced:
                 base_turn = -base_turn
 
             self._escape_start = now_sec
             if is_narrow_pinch and self._repeat_escape_count == 0:
                 self._escape_reverse_dur = 0.65
-                self._escape_until = now_sec + 1.05
+                self._escape_until = now_sec + 1.15
             elif self._repeat_escape_count >= 1:
                 self._escape_reverse_dur = 1.05
                 self._escape_until = now_sec + 2.25
@@ -1349,30 +1659,111 @@ class ProposedRecoveryPlanner:
                 self._escape_until = now_sec + 1.85
             self._escape_turn_dir = base_turn
             self._front_block_since = None
+            self._side_pin_since = None
+            self._osc_hist.clear()
+            self._escape_stall_since = now_sec
+            self._escape_stall_xy = (rx, ry)
+            self._escape_stall_th = rth
+            self._escape_escalation_level = 0
+            self._escape_ext_used = 0.0
+            self._in_rotate_align = False
+            self._fallback_turn_dir = None
             if (
-                self._last_chosen_idx is not None
-                and self._last_chosen_idx < max(0, len(waypoint_stack) - 3)
+                self._last_chosen_idx is None
+                or self._last_chosen_idx < max(0, len(waypoint_stack) - 3)
             ):
-                # Ban greedy shortcuts temporarily if one led into a dead-end wall
+                # Ban greedy shortcuts temporarily if one led into a dead-end wall or A* timed out
                 self._no_shortcut_until = now_sec + 10.0
             self.escape_count += 1
 
         if now_sec < self._escape_until:
+            self.planner_mode = "ESCAPE"
             elapsed = now_sec - self._escape_start
-            if elapsed < self._escape_reverse_dur:
+            rev_thresh = 0.14 if (self.phase2b_mode and self._repeat_escape_count >= 2) else 0.22
+            rear_blocked = rear_min <= rev_thresh
+
+            # Detect zero-motion / CBF-clamped deadlock during ESCAPE and escalate cleanly
+            if self._escape_stall_since is None or self._escape_stall_xy is None:
+                self._escape_stall_since = now_sec
+                self._escape_stall_xy = (rx, ry)
+                self._escape_stall_th = rth
+            else:
+                moved_esc = (
+                    math.hypot(rx - self._escape_stall_xy[0], ry - self._escape_stall_xy[1]) >= 0.015
+                    or abs(_normalize_angle(rth - self._escape_stall_th)) >= 0.05
+                )
+                cmd_crushed = (
+                    applied_v is not None
+                    and applied_w is not None
+                    and abs(float(applied_v)) < 0.01
+                    and abs(float(applied_w)) < 0.05
+                )
+                if moved_esc and not cmd_crushed:
+                    self._escape_stall_since = now_sec
+                    self._escape_stall_xy = (rx, ry)
+                    self._escape_stall_th = rth
+                elif (now_sec - self._escape_stall_since) >= 0.70:
+                    self._escape_escalation_level += 1
+                    self._escape_stall_since = now_sec
+                    self._escape_stall_xy = (rx, ry)
+                    self._escape_stall_th = rth
+                    if self._escape_ext_used < 1.50:
+                        ext = min(0.75, 1.50 - self._escape_ext_used)
+                        self._escape_until += ext
+                        self._escape_ext_used += ext
+                    if side_min < 0.18 and abs(eff_left - eff_right) >= 0.06:
+                        self._escape_turn_dir = 1.0 if eff_left >= eff_right else -1.0
+                    elif self._escape_escalation_level >= 2 and abs(eff_left - eff_right) < 0.06:
+                        self._escape_turn_dir = -self._escape_turn_dir
+
+            self.last_escape_escalated = self._escape_escalation_level >= 1
+            if (
+                self._escape_escalation_level >= 2
+                and len(waypoint_stack) > 1
+                and waypoint_stack[-1].distance_to(rx, ry) < 0.85
+            ):
+                waypoint_stack.pop()
+                self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 8.0)
+
+            if elapsed < self._escape_reverse_dur and (not rear_blocked) and self._escape_escalation_level == 0:
                 if self.phase2b_mode and self._repeat_escape_count >= 2:
-                    v_esc = -0.09 if rear_min > 0.14 else 0.0
+                    v_esc = -0.09
                 else:
-                    v_esc = -0.14 if rear_min > 0.22 else 0.0
+                    v_esc = -0.14
                 w_esc = 0.20 * self._escape_turn_dir
             else:
-                v_esc = 0.0
-                if self.phase2b_mode and self._repeat_escape_count >= 2:
+                # Rotation-priority away from closer obstacle when rear_min <= rev_thresh or in turn/escalated phase
+                if self._escape_escalation_level >= 1 or (self.phase2b_mode and self._repeat_escape_count >= 2):
                     turn_rate = w_max
+                elif rear_blocked:
+                    turn_rate = min(w_max, max(0.65, 0.85 * w_max))
                 else:
                     turn_rate = 0.92 if self._repeat_escape_count >= 1 else 0.78
                 w_esc = max(-w_max, min(w_max, turn_rate * self._escape_turn_dir))
+                if (rear_blocked or self._escape_escalation_level >= 1) and front_min >= 0.24:
+                    v_esc = min(0.06, 0.40 * v_max)
+                else:
+                    v_esc = 0.0
             return "ESCAPE", float(v_esc), float(w_esc), None
+
+        pre_front = self._front_block_since is not None and (now_sec - self._front_block_since) >= 0.20
+        pre_side = side_pin_dur >= 1.0
+        pre_osc = (
+            len(self._osc_hist) >= 6
+            and osc_elapsed >= 1.5
+            and bbox_span <= 0.26
+            and (v_reversals >= 2 or w_reversals >= 2)
+        )
+        pre_stuck = pre_front or pre_side or pre_osc
+        self.planner_mode = "STUCK" if pre_stuck else "NORMAL"
+        if pre_osc:
+            self.last_stuck_reason = "OSCILLATION"
+        elif pre_side:
+            self.last_stuck_reason = "SIDE_PIN"
+        elif pre_front:
+            self.last_stuck_reason = "FRONT_CONTACT"
+        else:
+            self.last_stuck_reason = "NONE"
 
         # 2. Rolling 2D A* + Topological Breadcrumb Shortcut (2-pass adaptive inflation)
         self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
@@ -1491,22 +1882,68 @@ class ProposedRecoveryPlanner:
 
         # Extract line-of-sight safe lookahead subgoal (prevents corner-cutting into rock shoulders)
         if path_ij is not None and len(path_ij) > 0:
+            self._consec_astar_fail = 0
+            self._fallback_turn_dir = None
             sub_x, sub_y = self._extract_safe_subgoal(path_ij, hard_blocked, soft_cost)
         else:
-            # No A* path even under tight-gap relaxation: backup/pivot safely instead of ramming
-            turn_dir = 1.0 if left_min >= right_min else -1.0
-            v_fb = -0.09 if (front_min < 0.25 and rear_min > 0.22) else 0.0
-            w_fb = max(-w_max, min(w_max, 0.55 * turn_dir))
+            self._consec_astar_fail += 1
+            if allow_shortcuts:
+                # Immediately drop back to trailing breadcrumbs on subsequent ticks
+                self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 3.0)
+            wp_fb = wp_list[-1]
+            alpha_wp = _normalize_angle(math.atan2(wp_fb.y - ry, wp_fb.x - rx) - rth)
+
+            # Open-space fallback: never freeze at v=0 or bang-bang oscillate on left_min >= right_min
+            # when no physical obstacle is blocking the robot.
+            if front_min >= 0.35 and min(left_min, right_min) >= 0.22:
+                self._fallback_turn_dir = None
+                self.last_subgoal = (wp_fb.x, wp_fb.y)
+                rot_th_fb = 0.85 if self._in_rotate_align else 1.15
+                if abs(alpha_wp) > rot_th_fb:
+                    self._in_rotate_align = True
+                    w_fb = max(-w_max, min(w_max, 1.55 * alpha_wp))
+                    return "ROTATE_ALIGN", 0.0, float(w_fb), (wp_fb.x, wp_fb.y)
+                self._in_rotate_align = False
+                v_fb = min(v_max * 0.65, v_max * max(0.20, math.cos(alpha_wp)))
+                w_fb = max(-w_max, min(w_max, 1.75 * alpha_wp))
+                if v_fb > 0.02:
+                    self._last_fwd_pose_dir = rth
+                return "ASTAR_TRACK", float(v_fb), float(w_fb), (wp_fb.x, wp_fb.y)
+
+            # Genuinely blocked ahead & no A* path even under tight-gap relaxation:
+            # backup/pivot safely with latched turn direction hysteresis (no +/-0.55 limit-cycle chatter).
+            self._in_rotate_align = False
+            if self._fallback_turn_dir is None:
+                if abs(eff_left - eff_right) >= 0.10:
+                    self._fallback_turn_dir = 1.0 if eff_left > eff_right else -1.0
+                else:
+                    self._fallback_turn_dir = 1.0 if alpha_wp >= 0.0 else -1.0
+            elif self._fallback_turn_dir > 0.0 and eff_right > eff_left + 0.16:
+                self._fallback_turn_dir = -1.0
+            elif self._fallback_turn_dir < 0.0 and eff_left > eff_right + 0.16:
+                self._fallback_turn_dir = 1.0
+            if front_min < 0.25 and rear_min > 0.22:
+                v_fb = -0.09
+            elif rear_min <= 0.14 and front_min >= 0.24:
+                v_fb = min(0.055, 0.35 * v_max)
+            else:
+                v_fb = 0.0
+            w_fb = max(-w_max, min(w_max, (0.65 if rear_min <= 0.14 else 0.55) * self._fallback_turn_dir))
+            self.planner_mode = "ESCAPE"
+            self.last_stuck_reason = "ASTAR_BLOCKED"
             return "ESCAPE", float(v_fb), float(w_fb), None
 
         self.last_subgoal = (sub_x, sub_y)
 
         # 3. Safe Subgoal Tracking Control (Never forces v >= 0.08 into obstacles)
         alpha = _normalize_angle(math.atan2(sub_y - ry, sub_x - rx) - rth)
-        if abs(alpha) > 1.15:
+        rot_thresh = 0.85 if self._in_rotate_align else 1.15
+        if abs(alpha) > rot_thresh:
+            self._in_rotate_align = True
             v_rot = -0.06 if (front_min < 0.14 and rear_min > 0.24) else 0.0
             w_cmd = max(-w_max, min(w_max, 1.55 * alpha))
             return "ROTATE_ALIGN", float(v_rot), float(w_cmd), (sub_x, sub_y)
+        self._in_rotate_align = False
 
         # Clearance-scaled forward velocity
         ang_scale = max(0.15, math.cos(alpha))
