@@ -99,7 +99,7 @@ via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Tempor
 \begin{enumerate}
   \item \textbf{비퇴행 4채널 Context-RL 및 V100 안전 증류:} 동결 Phase 2-B 백본과 영-게이트 Pre-Tanh 잔차 어댑터를 결합한 $1120$차원 4채널 정책으로 비위험 구간 수치 비퇴행($\text{max\_abs\_diff}=0.0$)을 보장하고, CVaR-PPO·PID Lagrangian·PLR·비용 가중 DAgger로 RPi 4 평균 $2.405\,\text{ms}$ 추론 ONNX 정책을 구축하였다.
   \item \textbf{전·후방 2-Circle Soft CBF-QP 안전 필터:} 비대칭 2-원 커버링과 쌍별 독립 완화 변수를 해석적으로 소거한 Pure-NumPy $2\times 2$ PDAS 해법, 횡방향 특이점 완화, 초근접 광선 래치, 데드존 후 재검증으로 평균 $0.407\,\text{ms}$ 내 안전 투영을 달성하였다.
-  \item \textbf{5\,Hz/10\,Hz 비파괴 외삽 CV+Harmonic IMM 및 벽체 필터:} $5\,\text{Hz}$ 스캔 갱신과 $10\,\text{Hz}$ 비파괴 외삽을 분리하고 PCA 주축 조화 예측과 정적 벽체 조각 공선성 필터를 결합해 정적 오탐 $0$건 및 $4.5\,\text{s}$ 예측 오차 $4.4\,\text{mm}$를 달성하였다.
+  \item \textbf{5\,Hz/10\,Hz 비파괴 외삽 CV+Harmonic IMM 및 벽체 필터:} $5\,\text{Hz}$ 스캔 갱신과 $10\,\text{Hz}$ 비파괴 외삽을 분리하고 PCA 주축 조화 예측과 정적 벽체 조각 공선성 필터를 결합해 시맨틱 10-Trial 정적 오탐 $0$건 및 $4.5\,\text{s}$ 예측 오차 $4.4\,\text{mm}$를 달성하였다.
   \item \textbf{기하 조건부 시공간 회피 분리:} 월드 좌표 하드코딩 없이 개구부 폭($<1.85\,\text{m}$)과 주축 내적만으로 2D 측면 레인 스케줄러와 광폭 회랑 축방향 스윕 연성 비용맵($w_{\text{band}}=3.8$)을 자동 분기하였다.
   \item \textbf{순수 관측 2분기 2D ICP 및 시뮬·실기 분리 검증:} 시뮬 파라미터 참조 없는 2분기 SVD ICP, 단안-LiDAR 시맨틱 A*, $10.0\,\text{cm}$ ArUco 도킹을 결합하고 Gazebo 11 대규모 벤치마크와 실물 RPi 4 지연·실내 디버깅 결과를 엄격히 구분 검증하였다.
 \end{enumerate}
@@ -168,79 +168,88 @@ via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Tempor
 
 \begin{figure*}[t]
 \centering
-\resizebox{0.98\textwidth}{!}{%
+\resizebox{0.99\textwidth}{!}{%
 \begin{tikzpicture}[
-  node distance=5.5mm and 7mm,
-  box/.style={draw=black!80, rounded corners=2pt, fill=white, align=center, font=\scriptsize, inner sep=4pt, minimum height=9.5mm},
-  hostbox/.style={box, fill=gray!8, draw=gray!70!black},
-  sensebox/.style={box, fill=blue!5, draw=blue!55!black},
-  corebox/.style={box, fill=teal!6, draw=teal!65!black},
-  safebox/.style={box, fill=red!6, draw=red!65!black, thick},
-  actbox/.style={box, fill=orange!8, draw=orange!70!black},
+  box/.style={draw=black!80, rounded corners=2pt, fill=white, align=center, font=\scriptsize, inner sep=3.5pt, minimum height=10.5mm},
+  hostbox/.style={box, fill=gray!8, draw=gray!70!black, minimum width=28mm},
+  sensebox/.style={box, fill=blue!5, draw=blue!55!black, minimum width=28mm},
+  corebox/.style={box, fill=teal!6, draw=teal!65!black, minimum width=31mm},
+  planbox/.style={box, fill=teal!8, draw=teal!70!black, minimum width=34mm},
+  safebox/.style={box, fill=red!6, draw=red!65!black, thick, minimum width=31mm},
+  actbox/.style={box, fill=orange!8, draw=orange!70!black, minimum width=31mm},
   arr/.style={-{Latex[length=2mm,width=1.4mm]}, thick, black!80},
   darr/.style={-{Latex[length=2mm,width=1.4mm]}, thick, dashed, red!70!black}
 ]
-  % Host PC column
-  \node[hostbox, minimum width=29mm] (yolo) {\textbf{Host AI Pipeline}\\YOLO26n (15 FPS) +\\Faster-Whisper (\texttt{cuda:0})};
-  \node[hostbox, below=5mm of yolo, minimum width=29mm] (sem) {\textbf{SemanticMapNode}\\RGB-LiDAR 투영\\위험물 좌표 캐시};
-  \node[hostbox, below=5mm of sem, minimum width=29mm] (hud) {\textbf{Web HUD + SLAM}\\Cartographer \texttt{/map}\\D-Pad / \texttt{H} 단절 스위치};
+  % === Column 0: Host PC (x = 0) ===
+  \node[hostbox] (yolo) at (-0.6, 3.0) {\textbf{Host AI Pipeline}\\YOLO26n (15\,FPS) +\\Faster-Whisper (\texttt{cuda:0})};
+  \node[hostbox] (sem)  at (-0.6, 1.5) {\textbf{SemanticMapNode}\\RGB-LiDAR 투영\\위험물 좌표 캐시};
+  \node[hostbox] (hud)  at (-0.6, 0.0) {\textbf{Web HUD + SLAM}\\Cartographer \texttt{/map}\\D-Pad / \texttt{H} 단절 스위치};
 
-  % Sensors column (RPi 4)
-  \node[sensebox, right=18mm of yolo, minimum width=28mm] (lidar) {\textbf{LDS-01 LiDAR}\\5\,Hz, $z=17.1\text{ cm}$\\(\texttt{/scan})};
-  \node[sensebox, below=5mm of lidar, minimum width=28mm] (cam) {\textbf{IMX219 + Audio}\\640$\times$480 Full-FOV\\15 FPS / 48 kHz};
-  \node[sensebox, below=5mm of cam, minimum width=28mm] (gas) {\textbf{MQ-2 + ADS1115}\\I2C \texttt{0x48} (\texttt{/gas/level})\\OpenCR \texttt{/odom}};
+  % === Column 1: RPi 4 Sensors (x = 4.4) ===
+  \node[sensebox] (lidar) at (4.4, 3.0) {\textbf{LDS-01 LiDAR}\\5\,Hz, $z=17.1\text{ cm}$\\(\texttt{/scan})};
+  \node[sensebox] (gas)   at (4.4, 1.5) {\textbf{MQ-2 + OpenCR}\\I2C \texttt{0x48} (\texttt{/gas/level})\\오도메트리 (\texttt{/odom})};
+  \node[sensebox] (cam)   at (4.4, 0.0) {\textbf{IMX219 Camera}\\640$\times$480 Full-FOV\\15\,FPS (\texttt{/camera})};
 
-  % Layer 0 + Localization + Tracker
-  \node[corebox, right=8mm of lidar, minimum width=31mm] (icp) {\textbf{Layer-0 \& 2-Branch ICP}\\Despike · 스캔 품질 분기\\2D SVD ICP 드리프트 보정};
-  \node[corebox, below=5mm of icp, minimum width=31mm] (imm) {\textbf{CV+Harmonic IMM}\\5\,Hz 갱신 / 10\,Hz 외삽\\벽체 공선성 필터};
-  \node[corebox, below=5mm of imm, minimum width=31mm] (lifo) {\textbf{LIFO Stack \& Cache}\\경유지 ($0.30\text{ m}/25^\circ$)\\시맨틱 캐시 (\texttt{Ch1, Ch2})};
+  % === Column 2: Estimation & Memory (x = 8.1) ===
+  \node[corebox] (icp)  at (8.1, 3.0) {\textbf{Layer-0 \& 2-Branch ICP}\\Despike · 품질 분기\\2D SVD ICP 보정};
+  \node[corebox] (imm)  at (8.1, 1.5) {\textbf{CV+Harmonic IMM}\\5\,Hz 갱신 / 10\,Hz 외삽\\정적 벽체 공선성 필터};
+  \node[corebox] (lifo) at (8.1, 0.0) {\textbf{LIFO Stack \& Cache}\\경유지 ($0.30\text{ m}/25^\circ$)\\시맨틱 캐시 (\texttt{Ch1, Ch2})};
 
-  % Planning & Policy
-  \node[corebox, right=8mm of icp, minimum width=34mm] (plan) {\textbf{Spatio-Temporal Planner}\\2D Rolling A* (4.8\,ms RPi4)\\\texttt{CrossingLane} / 축방향 스윕};
-  \node[corebox, below=5mm of plan, minimum width=34mm] (rl) {\textbf{4-Ch Context-RL ONNX}\\\texttt{frozen\_residual} (1120-D)\\RPi 4 \texttt{2.405 ms} (1-thread)};
-  \node[corebox, below=5mm of rl, minimum width=34mm] (aruco) {\textbf{ArUco Precision Docking}\\10.0\,cm ID 0 \texttt{solvePnP}\\$<0.50\text{ m}$ 인계 / 즉시 취소};
+  % === Column 3: Planning, Policy & Docking (x = 12.1) ===
+  \node[planbox] (plan)  at (12.1, 3.0) {\textbf{Spatio-Temporal Planner}\\Rolling A* (4.8\,ms RPi4)\\\texttt{CrossingLane} / 축방향 스윕};
+  \node[planbox] (rl)    at (12.1, 1.5) {\textbf{4-Ch Context-RL ONNX}\\\texttt{frozen\_residual} (1120-D)\\RPi 4 \texttt{2.405 ms} (1-thread)};
+  \node[planbox] (aruco) at (12.1, 0.0) {\textbf{ArUco Precision Docking}\\10.0\,cm ID 0 \texttt{solvePnP}\\$<0.50\text{ m}$ 인계 / 즉시 취소};
 
-  % Safety Shield & Actuator
-  \node[safebox, right=8mm of rl, minimum width=30mm] (cbf) {\textbf{2-Circle Soft CBF-QP}\\10\,Hz, $2\times 2$ PDAS (0.41\,ms)\\횡방향 특이점 · 근접 래치};
-  \node[actbox, below=6mm of cbf, minimum width=30mm] (opencr) {\textbf{OpenCR 1.0 Motor}\\Deadzone 사후 안전 검증\\\texttt{/cmd\_vel} $\to$ Dynamixel};
+  % === Column 4: Safety Shield & Actuator (x = 16.0) ===
+  \node[safebox] (cbf)    at (16.0, 2.25) {\textbf{2-Circle Soft CBF-QP}\\10\,Hz, $2\times 2$ PDAS (0.41\,ms)\\횡방향 특이점 · 근접 래치};
+  \node[actbox]  (opencr) at (16.0, 0.0)  {\textbf{OpenCR 1.0 Motor}\\Deadzone 사후 안전 검증\\\texttt{/cmd\_vel} $\to$ Dynamixel};
 
-  % Background grouping boxes
+  % === Background grouping boxes ===
   \begin{scope}[on background layer]
-    \node[draw=gray!60, dashed, rounded corners=3pt, fill=gray!4, inner sep=6pt,
+    \node[draw=gray!65, dashed, rounded corners=3pt, fill=gray!4, inner sep=6pt,
           fit=(yolo)(sem)(hud), label={[font=\scriptsize\bfseries, gray!30!black]above:Host PC (WSL2 · GTX 1050 Ti)}] (hostgrp) {};
-    \node[draw=blue!50!black, solid, rounded corners=3pt, fill=blue!2, inner sep=6pt,
-          fit=(lidar)(cam)(gas)(icp)(imm)(lifo)(plan)(rl)(aruco)(cbf)(opencr),
+    \node[draw=blue!55!black, solid, rounded corners=3pt, fill=blue!2, inner sep=7pt,
+          fit=(lidar)(gas)(cam)(icp)(imm)(lifo)(plan)(rl)(aruco)(cbf)(opencr),
           label={[font=\scriptsize\bfseries, blue!50!black]above:Raspberry Pi 4 온보드 단독 복귀 파이프라인 (10\,Hz 제어 루프, 통신 단절 독립 구동)}] (rpigrp) {};
   \end{scope}
 
-  % Clean Wi-Fi Blackout Boundary arrows (zero overlap!)
-  \draw[darr] (yolo.east) -- node[above, font=\tiny, red!70!black] {10\,Hz Heartbeat} (lidar.west);
-  \draw[darr] (sem.east) -- node[above, font=\tiny, red!70!black] {Cached Sem.} (cam.west);
-  \draw[darr] (hud.east) -- node[below, font=\tiny, red!70!black] {3.0\,s 단절 시 차단} (gas.west);
+  % === Vertical Wi-Fi Blackout Boundary Line (x = 2.2) ===
+  \draw[red!70!black, dashed, thick] (1.95, -0.95) -- (1.95, 3.72);
+  \node[fill=white, draw=red!65!black, rounded corners=1.5pt, font=\tiny\bfseries, text=red!70!black, inner sep=2pt] at (1.95, 3.96) {Wi-Fi 단절 ($3.0\,\text{s}$)};
 
-  % Internal RPi arrows (clean orthogonal routing)
+  % Single clean dashed bus from Host PC across Wi-Fi boundary into RPi 4 pipeline
+  \draw[darr] (hostgrp.east) -- node[above=2pt, fill=white, inner sep=1pt, font=\tiny, text=red!70!black, align=center] {10\,Hz Heartbeat\\Sem. / Teleop} (rpigrp.west);
+
+  % === Clean Orthogonal Internal Arrows (ZERO box crossings!) ===
+  % Sensors -> Estimation/Memory
   \draw[arr] (lidar.east) -- (icp.west);
-  \draw[arr] (lidar.east) -- ++(2.5mm,0) |- (imm.west);
-  \draw[arr] (cam.east) -- ++(2.5mm,0) |- ($(lifo.west)+(0,2.5mm)$);
-  \draw[arr] (gas.east) -- ($(lifo.west)+(0,-2.0mm)$);
-  \draw[arr] (cam.south) -- ++(0,-1.8mm) -| ($(aruco.south)+(0,-3.2mm)$) -- (aruco.south);
+  \draw[arr] (lidar.east) -- ++(0.35,0) |- ($(imm.west)+(0,0.18)$);
+  \draw[arr] (gas.east) -- ($(imm.west)+(0,-0.18)$);
+  \draw[arr] (gas.east) -- ++(0.35,0) |- (lifo.west);
 
+  % IMX219 -> ArUco Docking cleanly via dedicated bottom corridor (y = -0.80)
+  \draw[arr] (cam.south) -- (4.4, -0.82) -- node[below=1pt, font=\tiny, text=black!80] {\texttt{/camera/image\_raw} (ArUco 비주얼 서보잉)} (12.1, -0.82) -- (aruco.south);
+
+  % Estimation/Memory -> Planning/Policy
   \draw[arr] (icp.east) -- (plan.west);
-  \draw[arr] (imm.east) -- ++(2.5mm,0) |- (plan.west);
+  \draw[arr] (imm.east) -- ++(0.35,0) |- ($(plan.west)+(0,-0.22)$);
   \draw[arr] (imm.east) -- (rl.west);
-  \draw[arr] (lifo.east) -- ++(2.5mm,0) |- (rl.west);
+  \draw[arr] (lifo.east) -- ++(0.35,0) |- ($(rl.west)+(0,-0.22)$);
 
-  \draw[arr] (plan.east) -- ++(3mm,0) |- ($(cbf.west)+(0,2.5mm)$);
-  \draw[arr] (rl.east) -- (cbf.west);
+  % Planning/Policy -> CBF-QP -> OpenCR
+  \draw[arr] (plan.east) -- ++(0.35,0) |- ($(cbf.west)+(0,0.20)$);
+  \draw[arr] (rl.east) -- ++(0.35,0) |- ($(cbf.west)+(0,-0.20)$);
   \draw[arr] (cbf.south) -- node[right, font=\tiny] {$(v^*, \omega^*)$} (opencr.north);
-  \draw[arr] (aruco.east) -- (opencr.west);
+
+  % ArUco -> OpenCR (clean direct horizontal handover)
+  \draw[arr] (aruco.east) -- node[above, font=\tiny] {$<0.50\,\text{m}$} (opencr.west);
 \end{tikzpicture}%
 }
 \caption{Phase 4 Host PC 관제–Raspberry Pi 4 온보드 단독 자율 복귀 4계층 통합 제어 아키텍처. 붉은 점선은 통신 단절($3.0\,\text{s}$) 시 차단되는 무선 경계이며, 우측 파란 영역 전체가 RPi 4 온보드 단독으로 $10\,\text{Hz}$ 구동된다.}
 \label{fig:phase4_arch}
 \end{figure*}
 
-\texttt{recovery\_controller}의 11단계 유한 상태 머신은 \texttt{NORMAL\_TELEOP} 중 $\Delta d \ge 0.30\,\text{m}$ 또는 $\lvert\Delta\theta\rvert \ge 25.0^\circ$ 간격으로 경유지와 스캔 점군을 LIFO 스택에 저장한다. 하트비트 타임아웃($>3.0\,\text{s}$) 또는 가스 경보($g_{\text{level}} \ge 0.40$) 시 \texttt{EMERGENCY\_STOP} 및 블랙박스 트리거 후 \texttt{BACKTRACKING\_ROTATE}를 거쳐 \texttt{BACKTRACKING\_HYBRID}로 진입하며, Regulated Pure Pursuit($L_d=\mathrm{clip}(d_{\text{target}},0.25,0.45)\,\text{m}$, $v_{\text{reg}}=\mathrm{clip}(v_{\max}/(1+0.6\lvert\kappa\rvert),0.14,0.20)$), 로컬 A*, 시공간 스케줄러, 4-Ch RL, CBF-QP를 결합한다. 원점 $0.50\,\text{m}$ 이내에서 \texttt{HANDOVER\_TO\_ARUCO} $\to$ \texttt{ARUCO\_DOCKING}을 수행한 뒤 \texttt{MISSION\_COMPLETE}에 도달한다.
+\texttt{recovery\_controller}의 11단계 유한 상태 머신은 \texttt{NORMAL\_TELEOP} 중 $\Delta d \ge 0.30\,\text{m}$ 또는 $\lvert\Delta\theta\rvert \ge 25.0^\circ$ 간격으로 경유지와 스캔 점군을 LIFO 스택에 저장한다. 하트비트 타임아웃($>3.0\,\text{s}$) 또는 가스 경보($g_{\text{level}} \ge 0.40$) 시 \texttt{EMERGENCY\_STOP} 및 블랙박스 트리거 후 \texttt{BACKTRACKING\_ROTATE}를 거쳐 \texttt{BACKTRACKING\_HYBRID}로 진입하며, Regulated Pure Pursuit($L_d=\mathrm{clip}(d_{\text{target}},0.25,0.45)\,\text{m}$, $v_{\text{reg}}=\mathrm{clip}(v_{\max}/(1+0.6\lvert\kappa\rvert),\min(0.14,0.7v_{\max}),v_{\max})$), 로컬 A*, 시공간 스케줄러, 4-Ch RL, CBF-QP를 결합한다. 원점 $0.50\,\text{m}$ 이내에서 \texttt{HANDOVER\_TO\_ARUCO} $\to$ \texttt{ARUCO\_DOCKING}을 수행한 뒤 \texttt{MISSION\_COMPLETE}에 도달한다.
 
 \subsection{차동구동 기구학 및 센서 물리 제약}
 \texttt{base\_footprint} 상태 $x=[x_r, y_r, \theta]^\top$와 입력 $u=[v,\omega]^\top$의 비홀로노믹 기구학은 다음과 같다:
@@ -282,7 +291,7 @@ via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Tempor
   \label{eq:frozen_residual}
 \end{align}
 }
-여기서 $z_{v,0}$은 $v=0$ Pre-Tanh 영점이며 $\Delta z_v\in(-2.5,+0.15)$, $\Delta z_\omega\in(-2.5,+2.5)$이다. `Ch1=Ch2=Ch3=0`이면 $g_{\text{res}}=0$이 되어 Phase 2-B와 수치적으로 완전히 일치한다($\text{max\_abs\_diff}=0.0$).
+여기서 $z_{v,0}$은 $v=0$ Pre-Tanh 영점이며 $\Delta z_v\in(-2.5,+0.15)$, $\Delta z_\omega\in(-2.5,+2.5)$이다. \texttt{Ch1=Ch2=Ch3=0}이면 $g_{\text{res}}=0$이 되어 Phase 2-B와 수치적으로 완전히 일치한다($\text{max\_abs\_diff}=0.0$).
 
 Tesla V100 32GB에서 Sim($v_{\min}=-0.06$) 및 도메인 무작위화 Real TB3($v_{\min}=-0.08$) 트랙별로 3시드 $\times 22.12\text{M} = 66.36\text{M}$ 스텝 학습을 수행하였다(Fig.~\ref{fig:learning_curves}, Table~\ref{tab:onnx_summary}). 실패 시드를 재표집하는 PLR($\text{replay\_prob}=0.25$)과 상위 $\alpha=0.10$ 꼬리 비용을 제어하는 변분 $\text{CVaR}_\alpha$ 추정기 및 PID 라그랑주 승수($K_P=0.08, K_I=0.015, K_D=0.02$)를 결합한다:
 {\footnotesize
@@ -321,8 +330,8 @@ Tesla V100 32GB에서 Sim($v_{\min}=-0.06$) 및 도메인 무작위화 Real TB3(
     \textbf{트랙} & \textbf{크기 / $v_{\min}$} & \textbf{비퇴행} & \textbf{Unseen SR} & \textbf{Safe SR} & \textbf{Low-Obs} & \textbf{지연 (mean/p95)} \\
      & \textbf{($1120$-D)} & \textbf{오차} & \textbf{(OFF/ON)} & \textbf{(OFF/ON)} & \textbf{CF (ON)} & \textbf{x86 / RPi 4} \\
     \midrule
-    \textbf{Sim v4.4} & $574.2\,\text{KB}$ / $-0.06$ & \textbf{0.0} & $91.5/87.3\%$ & $86.0/86.8\%$ & \textbf{98.0\%} & $0.091/0.102\,\text{ms}$ (x86) \\
-    \textbf{Real v3} & $403.8\,\text{KB}$ / $-0.08$ & \textbf{0.0} & $80.5/74.5\%$ & $73.0/71.8\%$ & $80.0\%$ & \textbf{RPi 4: $2.405/5.258\,\text{ms}$} \\
+    \textbf{Sim v4.4} & $574.2\,\text{KB}$ / $-0.06$ & \textbf{0.0} & $91.5/87.3\%$ & $86.0/86.8\%$ & \textbf{98.0\%} & $0.091/0.102\,\text{ms}$ / --- \\
+    \textbf{Real v3} & $403.8\,\text{KB}$ / $-0.08$ & \textbf{0.0} & $80.5/74.5\%$ & $73.0/71.8\%$ & $80.0\%$ & $0.062/0.069$ / \textbf{2.405/5.258\,ms} \\
     \bottomrule
   \end{tabular}
 }%
@@ -375,7 +384,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 
 \subsection{기하 조건부 시공간 회피 분리}
 월드 좌표 하드코딩 없이 개구부 폭 $W_{\text{open}}$과 주축 내적만으로 두 전략을 자동 분기한다.
-\textbf{(1) 1순위 \texttt{CrossingLaneScheduler}:} 좌·우 정적 벽체가 검출되고 $W_{\text{open}}<1.85\,\text{m}$이며 $\lvert\hat{d}_{\text{path}}\cdot\hat{u}\rvert\le 0.55 \land \lvert\hat{d}_{\text{macro}}\cdot\hat{u}\rvert\le 0.60$이면 발동한다. 중앙선 데드락을 피하기 위해 벽 이격 $\ge 0.17\,\text{m}$인 양측 레인($y_l=\pm 0.38\,\text{m}$)에서 $4.5\,\text{s}$(30스텝) 전 구간 안전 조건
+\textbf{(1) 1순위 \texttt{CrossingLaneScheduler}:} 좌·우 정적 벽체가 검출되고 $W_{\text{open}}<1.85\,\text{m}$이며 $\lvert\hat{d}_{\text{path}}\cdot\hat{u}\rvert\le 0.55 \land \lvert\hat{d}_{\text{macro}}\cdot\hat{u}\rvert\le 0.60$이면 발동한다. 중앙선 데드락을 피하기 위해 벽 이격 $\ge 0.17\,\text{m}$ 조건으로 개구부 중심선 기준 로컬 횡방향 양측 레인(표준 협곡 시 $y_l=\pm 0.38\,\text{m}$)을 산출해 $4.5\,\text{s}$(30스텝) 전 구간 안전 조건
 {\footnotesize
 \begin{equation}
   \lVert p_{\text{rob}}(y_l, t_{\text{launch}}+s) - p_{\text{mix}}(t_{\text{launch}}+s) \rVert \ge r_{\text{obs}} + 0.16 + \sigma(t_{\text{launch}}+s)
@@ -413,7 +422,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 \end{figure*}
 
 \subsection{15대 시나리오 $\times$ 10회(150-Trial) 4자 비교}
-동일 낙석 시드(\texttt{same\_debris=150/150}, 감사 \texttt{AUD-01}--\texttt{AUD-05} 이상 $0$건) 기준 4자 비교 결과를 Fig.~\ref{fig:worlds_routes_15}, Table~\ref{tab:sim_150_summary}, Table~\ref{tab:sim_150_per_scenario}에 요약한다. \textbf{Phase 4 (Sim)}은 Strict Pass \textbf{$126/150$($84.0\%$)}으로 Phase 3($96/150$, $64.0\%$) 대비 \textbf{$+20.0\%\text{p}$} 향상(양측 Fisher $p=1.18\times 10^{-4}$, 10승 3무 2패)되었고, 전체 충돌은 $54$건에서 $12$건(\texttt{debris}=1, \texttt{lidar}=11)으로 \textbf{$-77.8\%$ 감소}($p=4.07\times 10^{-9}$)하였다. 미도착 17건은 (1) 무충돌 복귀 완료 후 \texttt{use\_aruco\_docking=false} 조건에서 복도 횡방향 잔여 오차($25.3$--$40.6\,\text{cm}$, 4건은 $0.3$--$0.6\,\text{cm}$ 초과)로 탈락한 경계 사례 9건($52.9\%$)과 (2) 중도 타임아웃($240$--$316\,\text{s}$) 8건($47.1\%$: 정적 맵 동적 오탐 4건, 협로 CBF 전후진 교착 3건, 초기 고착 1건)으로 분해되었다.
+동일 낙석 시드(\texttt{same\_debris=150/150}, 감사 \texttt{AUD-01}--\texttt{AUD-05} 이상 $0$건) 기준 4자 비교 결과를 Fig.~\ref{fig:worlds_routes_15}, Table~\ref{tab:sim_150_summary}, Table~\ref{tab:sim_150_per_scenario}에 요약한다. \textbf{Phase 4 (Sim)}은 Strict Pass \textbf{$126/150$($84.0\%$)}으로 Phase 3($96/150$, $64.0\%$) 대비 \textbf{$+20.0\%\text{p}$} 향상(양측 Fisher $p=1.18\times 10^{-4}$, 10승 3무 2패)되었고, 전체 충돌은 $54$건에서 $12$건(\texttt{debris}=1, \texttt{lidar}=11)으로 \textbf{$-77.8\%$ 감소}($p=4.07\times 10^{-9}$)하였다. 한편 물리 도착률은 Phase 3($94.0\%$) 대비 $88.7\%$($-5.3\%\text{p}$)로 소폭 낮아졌는데, 이는 엄격한 CBF-QP 안전 제약과 \texttt{use\_aruco\_docking=false} 조건 간 안전성--도착률 트레이드오프를 반영한다. 구체적으로 미도착 17건은 (1) 무충돌 복귀 완료 후 \texttt{use\_aruco\_docking=false} 조건에서 복도 횡방향 잔여 오차($25.3$--$40.6\,\text{cm}$, 4건은 $0.3$--$0.6\,\text{cm}$ 초과)로 탈락한 경계 사례 9건($52.9\%$)과 (2) 중도 타임아웃($240$--$316\,\text{s}$) 8건($47.1\%$: 정적 맵 동적 오탐 4건, 협로 CBF 전후진 교착 3건, 초기 고착 1건)으로 분해되었다.
 
 \begin{table*}[t]
   \centering
@@ -468,7 +477,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 \end{table}
 
 \subsection{100-Trial 동적·강건성 평가 및 Ablation 검증}
-동적 2대 맵(40회)과 강건성 3대 맵(60회)에서 Sim·Real TB3 양 트랙을 통합 평가한 결과(Table~\ref{tab:100trial_and_ablation}, Fig.~\ref{fig:evolution_crossfire}), 전체 Strict Pass \textbf{$89/100$($89.0\%$)}, 도착 $94/100$, 평균 복귀시간 $88.12\,\text{s}$, 종말오차 $6.31\,\text{cm}$를 기록하였다. 강건성 60회는 충돌 $0$건($59/60=98.3\%$)으로 Phase 3($22/30=73.3\%$) 대비 유의하게 개선되었다($p=5.17\times 10^{-4}$). 동적 40회에서는 안전 모듈을 제거한 Ablation OFF($7/40=17.5\%$, 충돌 $30/40$) 대비 초기 통합이 $30/40$($75.0\%$, $p=3.93\times 10^{-7}$; vs Phase 3 $4/20$ $p=7.53\times 10^{-5}$), 벽체 필터·HOLD 상한 적용 최종 안정화 모델이 \textbf{$31/40$($77.5\%$, 충돌 $6/40$, $p=1.11\times 10^{-7}$)}을 달성하였다. 전 구간 CBF-QP 풀이 시간은 평균 $0.407\,\text{ms}$(최대 $1.941\,\text{ms}$), 최소 제어 주기는 $12.959\,\text{Hz}$였다.
+동적 2대 맵(40회)과 강건성 3대 맵(60회)에서 Sim·Real TB3 양 트랙을 통합 평가한 결과(Table~\ref{tab:100trial_and_ablation}, Fig.~\ref{fig:evolution_crossfire}), 전체 Strict Pass \textbf{$89/100$($89.0\%$)}, 도착 $94/100$, 평균 복귀시간 $88.12\,\text{s}$, 종말오차 $6.31\,\text{cm}$를 기록하였다. 강건성 60회는 충돌 $0$건($59/60=98.3\%$)으로 Phase 3($22/30=73.3\%$) 대비 유의하게 개선되었다($p=5.17\times 10^{-4}$). 동적 40회에서는 안전 모듈을 제거한 Ablation OFF($7/40=17.5\%$, 충돌 $30/40$) 대비 초기 통합이 $30/40$($75.0\%$, $p=3.93\times 10^{-7}$; vs Phase 3 $4/20$ $p=7.53\times 10^{-5}$), 벽체 필터·HOLD 상한 적용 최종 안정화 모델이 \textbf{$31/40$($77.5\%$, 충돌 $6/40$, $p=1.11\times 10^{-7}$)}을 달성하였다. 단, 본 절제 검증은 안전 모듈 일괄 비활성화(all-OFF) 대비 일괄 활성화(all-ON) 비교이며 모듈별 개별(leave-one-out) 기여도 분해는 향후 과제다. 전 구간 CBF-QP 풀이 시간은 평균 $0.407\,\text{ms}$(최대 $1.941\,\text{ms}$), 최소 제어 주기는 $12.959\,\text{Hz}$였다.
 
 \begin{table}[t]
   \centering
@@ -510,7 +519,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 \end{figure}
 
 \subsection{시맨틱 10-Trial 및 비퇴행 검증}
-저상 장애물($h=0.095\,\text{m}$) 2개와 가스($r=0.55\,\text{m}$)가 배치된 \texttt{disaster\_semantic\_rescue\_world}에서 동일 \texttt{out\_wps} 하네스(\texttt{enable\_semantic\_astar\_cost:=true})로 비교한 결과(Table~\ref{tab:semantic_10trial}, Fig.~\ref{fig:semantic_overlay}), 시맨틱 미인식 Phase 2-B($2/10=20.0\%$) 대비 \textbf{Phase 4 (Sim)}과 \textbf{Phase 4 (Real TB3)} 모두 위반 $0/0/0$, $\text{mq2}=0$, 동적 오탐 $\text{max\_dyn}=0$으로 \textbf{$10/10$($100.0\%$)}을 달성하였다(개별 Fisher $p=7.14\times 10^{-4}$; $20/20$ 통합 탐색적 비교 $p=7.69\times 10^{-6}$, 종말오차 $3.50$--$3.54\,\text{cm}$). 동일 맵 6단계 비교(\texttt{comp5})에서도 Phase 3·4만 무위반 통과하였으며, `Ch1=Ch2=Ch3=0` 입력 시 ONNX 출력 차이는 두 트랙 모두 정확히 $\text{max\_abs\_diff}=0.0$임을 확인하였다.
+저상 장애물($h=0.095\,\text{m}$) 2개와 가스($r=0.55\,\text{m}$)가 배치된 \texttt{disaster\_semantic\_rescue\_world}에서 동일 \texttt{out\_wps} 하네스(\texttt{enable\_semantic\_astar\_cost:=true})로 비교한 결과(Table~\ref{tab:semantic_10trial}, Fig.~\ref{fig:semantic_overlay}), 시맨틱 미인식 Phase 2-B($2/10=20.0\%$) 대비 \textbf{Phase 4 (Sim)}과 \textbf{Phase 4 (Real TB3)} 모두 위반 $0/0/0$, $\text{mq2}=0$, 동적 오탐 $\text{max\_dyn}=0$으로 \textbf{$10/10$($100.0\%$)}을 달성하였다(개별 Fisher $p=7.14\times 10^{-4}$; $20/20$ 통합 탐색적 비교 $p=7.69\times 10^{-6}$, 종말오차 $3.50$--$3.54\,\text{cm}$). 동일 맵 6단계 비교(\texttt{comp5})에서도 Phase 3·4만 무위반 통과하였으며, \texttt{Ch1=Ch2=Ch3=0} 입력 시 ONNX 출력 차이는 두 트랙 모두 정확히 $\text{max\_abs\_diff}=0.0$임을 확인하였다.
 
 \begin{table}[t]
   \centering
@@ -568,7 +577,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 % =============================================================================
 \section{논의 및 한계점 (Discussion \& Limitations)}
 
-Sim-to-Real 과장을 배제하기 위해 다음 5대 한계를 명시한다: (1) \textbf{실차 정량 다회 벤치마크 미수행}—본문의 $84.0\%$, $89.0\%$, $10/10$ 수치는 Gazebo 11 실측치(\texttt{Real TB3} 트랙 포함 시뮬레이터 평가)이며, 실물 로봇에서는 RPi 4 ONNX 지연 실측과 1차 실내 주행 패치까지 완료되었고 다회차 필드 성공률 집계, RPi 4 장시간 CBF-QP 지연 로깅은 향후 과제다; (2) \textbf{비주기 보행자 예측 및 위상 분산}—2-모델 IMM은 급선회·사회적 상호작용을 갖는 비주기 보행자 예측에 한계가 있으며 Gazebo 동적 플러그인의 전역 \texttt{t\_sim} 비초기화 분산이 존재한다; (3) \textbf{초고속 장애물 물리 한계}—로봇 최대 속도($0.15$--$0.20\,\text{m/s}$) 대비 $2.8$--$3.0$배 이상 고속 접근하는 장애물은 제동 한계로 회피가 제한된다; (4) \textbf{단절 후 신규 비전 탐지 불가}—단절 전 캐시 객체와 온보드 MQ-2 가스는 회피 가능하나 단절 이후 신규 등장 조난자·저상 물체는 Host \texttt{YOLO26n} 중단으로 탐지할 수 없다. (5) \textbf{등방성 원형 가스 모델 및 실물 가스 살포 제약}---시뮬레이션과 Fig.~\ref{fig:semantic_overlay}의 원형 가스 구역($r=0.55\,\text{m}$)은 재현 가능한 정량 평가와 보수적 안전 격리 반경을 위한 등방성 근사이며, 실제 실내 기류·부력에 따른 비대칭 확산 플룸(advection-diffusion plume)을 반영하지 못한다. 또한 실물 MQ-2·ADS1115 하드웨어 결선은 완료되었으나 실내 안전 제약상 실제 가연성·유해 가스를 살포하는 필드 실험은 수행하지 못하였으며, 향후 안전 대체 기체(에탄올 증기 등)와 실시간 가스 분포 매핑(GDM)으로 확장해야 한다.
+Sim-to-Real 과장을 배제하기 위해 다음 5대 한계를 명시한다: (1) \textbf{실차 정량 다회 벤치마크 미수행}—본문의 $84.0\%$, $89.0\%$, $10/10$ 수치는 Gazebo 11 실측치(\texttt{Real TB3} 트랙 포함 시뮬레이터 평가)이며, 실물 로봇에서는 RPi 4 ONNX 지연 실측과 1차 실내 주행 패치까지 완료되었고 다회차 필드 성공률 집계, RPi 4 장시간 CBF-QP 지연 로깅 및 안전 모듈별 개별(leave-one-out) 절제 분석은 향후 과제다; (2) \textbf{비주기 보행자 예측 및 위상 분산}—2-모델 IMM은 급선회·사회적 상호작용을 갖는 비주기 보행자 예측에 한계가 있으며 Gazebo 동적 플러그인의 전역 \texttt{t\_sim} 비초기화 분산이 존재한다; (3) \textbf{초고속 장애물 물리 한계}—로봇 최대 속도($0.15$--$0.20\,\text{m/s}$) 대비 $2.8$--$3.0$배 이상 고속 접근하는 장애물은 제동 한계로 회피가 제한된다; (4) \textbf{단절 후 신규 비전 탐지 불가}—단절 전 캐시 객체와 온보드 MQ-2 가스는 회피 가능하나 단절 이후 신규 등장 조난자·저상 물체는 Host \texttt{YOLO26n} 중단으로 탐지할 수 없다. (5) \textbf{등방성 원형 가스 모델 및 실물 가스 살포 제약}---시뮬레이션과 Fig.~\ref{fig:semantic_overlay}의 원형 가스 구역($r=0.55\,\text{m}$)은 재현 가능한 정량 평가와 보수적 안전 격리 반경을 위한 등방성 근사이며, 실제 실내 기류·부력에 따른 비대칭 확산 플룸(advection-diffusion plume)을 반영하지 못한다. 또한 실물 MQ-2·ADS1115 하드웨어 결선은 완료되었으나 실내 안전 제약상 실제 가연성·유해 가스를 살포하는 필드 실험은 수행하지 못하였으며, 향후 안전 대체 기체(에탄올 증기 등)와 실시간 가스 분포 매핑(GDM)으로 확장해야 한다.
 
 % =============================================================================
 % VII. 결론 (Conclusion)
@@ -678,3 +687,4 @@ Z.~Zhang, ``A flexible new technique for camera calibration,'' \emph{IEEE Trans.
 \end{thebibliography}
 
 \end{document}
+
