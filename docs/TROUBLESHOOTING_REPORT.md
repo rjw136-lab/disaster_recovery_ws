@@ -6,17 +6,20 @@
 
 ## 1. 핵심 트러블슈팅 (Troubleshooting) 상세 기록
 
-### 🔍 [Issue 1] ArUco 3D 거리 축소 오차 및 센서 초점거리($f_x$) 정밀 캘리브레이션
+### 🔍 [Issue 1] ArUco 3D 거리 축소 오차 및 센서 초점거리($f_x$) / Full-FOV 모드 정상화
 * **문제 현상 (Symptom)**:
   * 실제 줄자로 측정한 카메라-마커 거리는 **24 cm ~ 30 cm**인데, 화면에는 **8 cm ~ 18 cm**로 약 1/2 ~ 1/3 수준으로 대폭 축소되어 계산됨.
 * **근본 원인 분석 (Root Cause)**:
   1. **마커 기준 크기 불일치**: 시스템 기본값은 5.0cm였으나, 실제 사용 마커는 10.0cm로 2배 차이 발생 (거리 계산이 절반으로 축소).
-  2. **센서 크롭(Crop) 화각 차이**: 라즈베리파이 카메라 V2(Sony IMX219)가 `camera_ros` 640×480 모드에서 구동될 때, 센서 중앙 영역 크롭으로 인해 실제 유효 초점거리($f_x$)가 이론값(530px)보다 훨씬 큼.
+  2. **센서 크롭(Crop) 화각 차이**: 라즈베리파이 카메라 V2(Sony IMX219)가 `camera_ros` 기본 640×480 모드에서 구동될 때, 센서 중앙 영역 크롭으로 인해 화각이 좁아지고 실제 유효 초점거리($f_x$)가 이론값(530px)보다 훨씬 큰 약 `1,325.0 px` 수준으로 커짐.
+  3. **비유효 `camera_info` 및 해상도 불일치 취약성**: `camera_info_url`이 미지정되거나 미캘리브레이션 상태(K=0)일 때, 또한 탐지/도킹 노드 간 해상도가 다를 때 내부 파라미터 스케일링 방어가 부족함.
 * **해결 및 조치 (Resolution)**:
-  1. 마커 크기를 실제 규격인 **`10.0 cm`**로 변경.
-  2. 기준 거리 **30.0 cm**에서 측정된 화면 거리 **18.0 cm**를 바탕으로 비례 역산:
-     $$f_{new} = f_{old} \times \frac{\text{실제거리}(30.0)}{\text{측정거리}(18.0)} = 795 \times 1.6667 = \mathbf{1,325.0\text{ px}}$$
-  3. 초점거리를 **`1325.0 px`**로 최종 적용하여, **줄자 30.0cm = 화면 30.0cm (오차 0cm, 1:1 완벽 일치)** 달성 및 시스템 기본값 영구 저장.
+  1. **마커 크기 통일**: `aruco_detector.py`, `start.py`, `recovery_params_real.yaml`의 기준 마커 크기를 실제 규격인 **`10.0 cm` (`0.10 m`)** 로 일괄 통일.
+  2. **1차 크롭 모드 보정 (과거 임시 조치)**: 크롭 구동 환경에서 기준 거리 **30.0 cm** / 화면 측정 거리 **18.0 cm**를 바탕으로 비례 역산($795 \times 30.0 / 18.0 = \mathbf{1,325.0\text{ px}}$)을 도출해 크롭 원인을 규명함.
+  3. **2차 근본 해결 (Full-FOV 2×2 비닝 전환 및 대역폭 최적화)**:
+     * `scripts/rpi/start.py`, `start_all.sh`, `start_camera.sh`에서 `camera_ros`를 **`sensor_mode:=1640:1232`** (전체 센서 2×2 비닝 Full-FOV → 640×480 출력), **`FrameDurationLimits:=[66666, 66666]` (15 FPS)**, **`jpeg_quality:=70`** 으로 전환하여 크롭 화각 왜곡과 Wi-Fi 대역폭 병목을 동시 해결.
+     * Full-FOV 640×480 이론 핀홀 파라미터 파일 `src/disaster_recovery/config/imx219_640x480_fullfov.yaml` (**$f_x = f_y = 530.0\text{ px}$**, $c_x=320.0, c_y=240.0$)을 추가하고 `camera_ros` 기동 시 `camera_info_url`로 자동 전달하도록 연동.
+     * `aruco_docking.py` 및 `semantic_map_node.py` / `semantic_mapper_core.py`에 비유효(0 또는 비유한) `/camera/camera_info` 무시, `530.0 px` fallback, 해상도 비례 자동 스케일링(`_get_effective_intrinsics`, `CameraIntrinsics.scaled`) 및 `solvePnP` 비유한 포즈 가드를 적용.
 
 ---
 
@@ -59,7 +62,9 @@
 
 ## 2. 최종 시스템 파라미터 요약
 
-* **ArUco 마커 기준 크기**: `10.0 cm` (0.10 m)
-* **카메라 유효 초점거리 ($f_x, f_y$)**: `1,325.0 px` (Sony IMX219 실측 보정값)
+* **ArUco 마커 기준 크기**: `10.0 cm` (`0.10 m`)
+* **카메라 구동 프로파일**: `640×480 @ 15 FPS`, Full-FOV 2×2 비닝 (`sensor_mode:=1640:1232`), `jpeg_quality:=70`
+* **카메라 유효 초점거리 ($f_x, f_y$)**: `530.0 px` (`imx219_640x480_fullfov.yaml` 및 fallback 기본값; 구 크롭 모드 보정값 `1,325.0 px` 대체)
+* **실기 제어/플래너 주요 파라미터 (`recovery_params_real.yaml`)**: `cbf_w_w: 0.12`, `shortcut_rejoin_dist_m: 1.6`, `unstuck_window_sec: 4.5` (2-Circle 측면 특이점 조건화 및 데드존 후 CBF 재검증 포함)
 * **네트워크 환경**: 공유기 로컬 Wi-Fi 직접 통신 (`192.168.0.135`)
 * **실시간 모니터링 주소**: `http://192.168.0.135:8080/`
