@@ -2,7 +2,7 @@
 
 **Onboard Autonomous Retro-Traversal and Safe Recovery for Resource-Constrained Indoor Mobile Robots via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Temporal Scheduling**
 
-**저자:** 노종우 (Jongwoo Ro)$^{1}$, 김민수 (Minsu Kim)$^{1}$  
+**저자:** 노종우 (Jongwoo Ro)$^{1}$  
 **소속:** $^{1}$경북대학교 (Kyungpook National University)  
 **형식:** IEEE/RSJ IROS Conference Technical Report (`ieeeconf` / `IEEEtran` 2-Column 대응 마크다운 판본)
 
@@ -39,7 +39,7 @@ Indoor disaster environments involving structural collapse, smoke, and gas leaks
 4. **기하 조건부 시공간 회피 자동 분기:** 시나리오명이나 전역 좌표 하드코딩 없이 로컬 격자 개구부 폭($<1.85\,\text{m}$)과 경로-장애물 주축 내적만으로 협소 개구부 2차원 측면 레인 위상 스케줄러(`CrossingLaneScheduler`)와 광폭 회랑 축방향 스윕 연성 비용맵($w_{\text{band}}=3.8$)을 자동 전환하였다.
 5. **순수 관측 2분기 2D SVD ICP 및 대규모 시뮬레이션·실기 지연 분리 검증:** 시뮬레이션 전용 변수 참조를 완전히 제거한 순수 센서·정합 지표 기반 2분기 2D ICP, 통신 단절 전 캐싱된 단안-LiDAR 시맨틱 A\*, $10.0\,\text{cm}$ 단일 ArUco `solvePnP` 도킹을 통합하고, Gazebo 11 대규모 정량 벤치마크(150-Trial, 100-Trial, 시맨틱 10-Trial)와 실물 Raspberry Pi 4 온보드 지연 실측 및 1차 실내 주행 디버깅 결과를 엄격히 구분하여 검증하였다.
 
-![Fig. 1. TurtleBot3 Burger 기반 실내 재난 탐사·자율 복귀 플랫폼의 3D 프린팅 맞춤형 보호 외피 및 온보드 센서 마운팅 하드웨어 구상도](../images/turtlebot3_3dprinted_shell.jpg)
+> *(Fig. 1: LaTeX 판본에서는 실물 순정 TurtleBot3 Burger 센서 배치 및 2-Circle Soft CBF-QP 차체 근사 기하 TikZ 벡터 도식으로 제공됨)*
 *Fig. 1. TurtleBot3 Burger 기반 실내 재난 탐사·자율 복귀 플랫폼의 3D 프린팅 맞춤형 보호 외피 및 온보드 센서(LDS-01, IMX219 CSI 카메라, MQ-2/ADS1115, USB 마이크) 마운팅 하드웨어 구상도.*
 
 ---
@@ -249,11 +249,11 @@ $$v_{\text{dock}} = \mathrm{clip}\bigl(k_v (t_z - 0.20),\, -0.02,\, 0.08\bigr), 
 
 모든 정량 주행 벤치마크(5.1절에서 5.3절)는 Gazebo 11 [25] 및 ROS 2 Humble [24] 물리 시뮬레이션 환경에서 수행되었으며, 실물 TurtleBot3 Burger(Raspberry Pi 4) 온보드 연산 지연 실측 및 1차 실내 실주행 트러블슈팅 결과는 5.4절에 명확히 분리하여 기술한다. 모든 시뮬레이션 시행은 단순 도착 여부가 아닌 **엄격 무충돌 판정(`Strict Pass`)** 기준을 적용하였다: (1) 기지 도착 오차 $\le 25.0\,\text{cm}$(`Arrival`), (2) 낙하 잔해 중심 최소 거리 $\ge 0.265\,\text{m}$(`not debris_collision`), (3) $360^\circ$ 유효 LiDAR 최소 거리 $\le 0.121\,\text{m}$ 누적 4스텝 미만(`not lidar_collision`) 동시 충족.
 
-![Fig. 4. 전수 벤치마크에 사용된 15대 실내 재난 시나리오의 Gazebo 11 3차원 물리 월드 구성](../images/scenario_worlds_15_3d.png)
-*Fig. 4. 전수 벤치마크에 사용된 15대 실내 재난 시나리오의 Gazebo 11 3차원 물리 월드 구성(붕괴 건물, 협소 주택, 터널, 미로, 시케인 미끄럼 노면, 연기 LiDAR 산란 오염, U자 포켓 함정 및 동적 교차·왕복 회랑 포함).*
+![Fig. 4a. 전수 벤치마크에 사용된 15대 실내 재난 시나리오의 Gazebo 11 3차원 물리 월드 구성](../images/scenario_worlds_15_3d.png)
+*Fig. 4a. 전수 벤치마크에 사용된 15대 실내 재난 시나리오의 Gazebo 11 3차원 물리 월드 구성(붕괴 건물, 협소 주택, 터널, 미로, 시케인 미끄럼 노면, 연기 LiDAR 산란 오염, U자 포켓 함정 및 동적 교차·왕복 회랑 포함).*
 
-![Fig. 5. 15대 재난 시나리오 전수 평가에서 기록된 2D 복귀 주행 궤적 아틀라스](../images/scenario_routes_15_atlas.png)
-*Fig. 5. 15대 재난 시나리오 전수 평가에서 기록된 2D 복귀 주행 궤적 아틀라스 비교.*
+![Fig. 4b. 15대 재난 시나리오 전수 평가에서 기록된 2D 복귀 주행 궤적 아틀라스](../images/scenario_routes_15_atlas.png)
+*Fig. 4b. 15대 재난 시나리오 전수 평가에서 기록된 2D 복귀 주행 궤적 아틀라스 비교.*
 
 ### 5.1 15대 시나리오 $\times$ 10회(150-Trial) 4자 전수 비교
 Fig. 4 및 Fig. 5에 제시된 15개 재난 시나리오에 대해 동일 낙석 배치 시드(`same_debris = 150/150`) 조건에서 **Baseline**, **Phase 2-B**(1-Ch RL), **Phase 3 (Option 2)**(3-Ch 비퇴행 RL), **Phase 4 (Sim)**(4-Ch CPPO + 2-Circle CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 + 2분기 ICP) 4개 전략을 각 150회씩 전수 비교하였다(무결성 감사 `AUD-01`부터 `AUD-05` 이상 $0$건). Table II와 Table III에 집계 결과를 제시한다.
@@ -317,7 +317,7 @@ Fig. 4 및 Fig. 5에 제시된 15개 재난 시나리오에 대해 동일 낙석
 | **동적 대조군 B** | Phase 4 Ablation OFF (`stepB4_ablation_off_*`) | 40 | `7/40` (`17.5%`) | — | `30/40` | 기준 대조군 B |
 | **동적 최종 안정화** | **Phase 4 (`opt1_fix_*`, 벽체 필터·HOLD 상한)** | **40** | **`31/40` (`77.5%`)** | — | **`6/40`** | vs B: **`p = 1.11×10⁻⁷`** |
 
-![Fig. 6. dynamic_crossfire_alley 동일 맵(Trial #5) 주행 궤적 진화 비교](../images/evolution_full_roadmap_simple.png)
+![Fig. 5. dynamic_crossfire_alley 동일 맵(Trial #5) 주행 궤적 진화 비교](../images/evolution_full_roadmap_simple.png)
 *Fig. 6. `dynamic_crossfire_alley` 동일 맵(Trial #5) 주행 궤적 진화 비교: Baseline(Gate 2 충돌·정지) $\to$ Phase 2-B·Phase 3(Gate 1 교차 기둥 충돌) $\to$ Phase 4(2D 측면 레인 사전 정렬 + IMM 위상 대기 + 2-Circle Soft CBF-QP 무충돌 복귀, 종말오차 $7.49\,\text{cm}$).*
 
 Phase 4는 100-Trial 전체에서 엄격 무충돌 $89/100$($89.0\%$, 도착 $94/100$, Pass 평균 복귀시간 $88.12\,\text{s}$, 평균 종말오차 $6.31\,\text{cm}$)을 기록하였다. 강건성 3대 맵 60회에서는 충돌 $0$건($59/60 = 98.3\%$)을 달성하여 Phase 3 대조군($22/30 = 73.3\%$, 충돌 $8/30$) 대비 유의한 향상을 보였으며($p = 5.17\times 10^{-4}$), 연기 오염(`smoke_lidar_corruption`)과 U자 포켓(`u_pocket_trap`) 모두 $20/20$ 전수 통과하였다.
@@ -338,8 +338,8 @@ Phase 4는 100-Trial 전체에서 엄격 무충돌 $89/100$($89.0\%$, 도착 $94
 | **Phase 4 (Sim)** (`phase4_sim`) | `10/10` / `10/10` / `10/10` | **`10/10` (`100.0%`)** | **`0 / 0 / 0`** | **`0`** / **`0`** | `0.5881 m` / **`0.8548 m`** | `38.92 s` / **`3.50 cm`** |
 | **Phase 4 (Real TB3)** (`phase4_real`) | `10/10` / `10/10` / `10/10` | **`10/10` (`100.0%`)** | **`0 / 0 / 0`** | **`0`** / **`0`** | **`0.6037 m`** / `0.8320 m` | `38.35 s` / **`3.54 cm`** |
 
-![Fig. 7. 시맨틱 검증(Phase 4 Real TB3 트랙 Trial #10, Seed 3336)의 2D 주행 궤적 및 위험 반경 오버레이](../images/evidence_v4/phase4_real_trial10_trajectory_overlay.png)
-*Fig. 7. 시맨틱 검증(Phase 4 Real TB3 트랙 Trial #10, Seed 3336)의 2D 주행 궤적 및 위험 반경 오버레이. 통신 단절 전 캐싱된 저상 장애물($0.690\,\text{m}$ 이격)과 가스 구역($0.704\,\text{m}$ 이격)을 `mq2_escape` 오발동($0$건) 및 동적 오탐($0$건) 없이 선제 우회하여 $38.0\,\text{s}$, 종말오차 $3.42\,\text{cm}$로 복귀하였다.*
+![Fig. 6. 시맨틱 검증(Phase 4 Real TB3 트랙 Trial #10, Seed 3336)의 2D 주행 궤적 및 위험 반경 오버레이](../images/evidence_v4/phase4_real_trial10_trajectory_overlay.png)
+*Fig. 6. 시맨틱 검증(Phase 4 Real TB3 트랙 Trial #10, Seed 3336)의 2D 주행 궤적 및 위험 반경 오버레이. 통신 단절 전 캐싱된 저상 장애물($0.690\,\text{m}$ 이격)과 가스 구역($0.704\,\text{m}$ 이격)을 `mq2_escape` 오발동($0$건) 및 동적 오탐($0$건) 없이 선제 우회하여 $38.0\,\text{s}$, 종말오차 $3.42\,\text{cm}$로 복귀하였다.*
 
 시맨틱 정보를 인지하지 못하는 Phase 2-B는 저상 충돌 4건, 벽 충돌 2건, 가스 침범 5건이 발생하며 $2/10$($20.0\%$)에 그친 반면, **Phase 4 (Sim)**과 **Phase 4 (Real TB3)**는 모두 위반 $0/0/0$으로 **$10/10$($100.0\%$)** 엄격 무위험 복귀를 달성하였다(개별 양측 Fisher $p = 7.14\times 10^{-4}$; 동일 시드 공유 $20/20$ 통합 탐색적 비교 시 $p = 7.69\times 10^{-6}$). 정적 벽체 공선성 필터 적용 전에는 정적 시맨틱 월드에서 사선 벽체 조각에 의한 동적 오탐(`max_dyn = 2`)으로 $8/10$ 통과에 머물렀으나, 필터 및 `mq2_escape` 내부 반경 분리 적용 후 두 트랙 모두 $\text{max\_dyn}=0$, $\text{mq2\_escape}=0$ 및 평균 종말오차 $3.50$에서 $3.54\,\text{cm}$를 달성하였다. 아울러 조난자·저상 장애물·가스·2차 낙석이 동시에 투입되는 6단계 동일 맵 비교(`comp5_semantic_rescue`)에서도 Baseline부터 Phase 2-B까지의 4개 단계는 모두 저상 충돌로 실패한 반면 Phase 3와 Phase 4만 무위반 완주(`PASS`, Phase 4 최소 저상 이격 $0.543\,\text{m}$, 가스 이격 $0.787\,\text{m}$)에 성공하였다. 또한 무위험 구간(`Ch1=Ch2=Ch3=0`)에서 Phase 4 ONNX의 수치적 비퇴행 오차는 Sim·Real TB3 두 모델 모두 정확히 $\text{max\_abs\_diff} = 0.0$으로 검증되었다.
 

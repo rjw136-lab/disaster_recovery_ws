@@ -14,17 +14,30 @@
 }
 
 \usepackage{iftex}
+\usepackage{mathptmx}
 \ifXeTeX
   \usepackage{kotex}
+  \setmainfont{Nimbus Roman}
+  \setsansfont{Nimbus Sans}
+  \setmonofont[Scale=0.88]{Nimbus Mono PS}
+  \setmainhangulfont[Scale=0.92]{Noto Serif CJK KR}
+  \setsanshangulfont[Scale=0.92]{Noto Sans CJK KR}
 \else
   \ifLuaTeX
-    \usepackage{kotex}
+    \IfFileExists{kotex.sty}{\usepackage{kotex}}{\usepackage{luatexko}}
+    \setmainfont{Nimbus Roman}
+    \setsansfont{Nimbus Sans}
+    \setmonofont[Scale=0.88]{Nimbus Mono PS}
+    \setmainhangulfont[Scale=0.92]{Noto Serif CJK KR}
+    \setsanshangulfont[Scale=0.92]{Noto Sans CJK KR}
   \else
     \usepackage[utf8]{inputenc}
     \usepackage[T1]{fontenc}
     \usepackage{kotex}
   \fi
 \fi
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
 
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
@@ -52,8 +65,8 @@
 via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Temporal Scheduling
 }
 
-\author{노종우 (Jongwoo Ro)$^{1}$, 김민수 (Minsu Kim)$^{1}$%
-\thanks{$^{1}$저자들은 경북대학교(Kyungpook National University) 소속이다. 소스 코드 및 벤치마크 로그: \texttt{disaster\_recovery\_ws} (\texttt{main} 브랜치).}%
+\author{노종우 (Jongwoo Ro)$^{1}$%
+\thanks{$^{1}$저자는 경북대학교(Kyungpook National University) 소속이다. 소스 코드 및 벤치마크 로그: \texttt{disaster\_recovery\_ws} (\texttt{main} 브랜치).}%
 }
 
 \begin{document}
@@ -91,10 +104,46 @@ via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Tempor
 \end{enumerate}
 
 \begin{figure}[t]
-  \centering
-  \includegraphics[height=1.45in,keepaspectratio]{../images/turtlebot3_3dprinted_shell.jpg}
-  \caption{TurtleBot3 Burger 기반 재난 탐사·복귀 로봇의 3D 프린팅 보호 외피 및 온보드 센서 마운팅 하드웨어 구상도.}
-  \label{fig:hardware_shell}
+\centering
+\begin{tikzpicture}[scale=1.02, every node/.style={font=\scriptsize}]
+  % Wall / Obstacle on upper-right
+  \fill[gray!18] (1.35, 0.78) rectangle (2.65, 1.45);
+  \draw[thick, gray!70!black] (1.35, 0.78) -- (2.65, 0.78);
+  \node[gray!40!black] at (2.00, 1.12) {Obstacle $\mathbf{o}_j$};
+  \fill[red!75!black] (1.42, 0.78) circle (1.6pt);
+
+  % Rear and Front 2-Circle CBF envelopes (r_c = 0.098 m)
+  \draw[blue!70!black, dashed, thick, fill=blue!6] (-0.60, 0) circle (0.98);
+  \draw[red!75!black, solid, thick, fill=red!6, fill opacity=0.65] (0.20, 0) circle (0.98);
+
+  % Stock TurtleBot3 Burger chassis
+  \draw[thick, black, fill=gray!12, rounded corners=2pt] (-0.82, -0.68) rectangle (0.58, 0.68);
+  \draw[thick, fill=black!75, rounded corners=1pt] (-0.28, 0.68) rectangle (0.28, 0.84);
+  \draw[thick, fill=black!75, rounded corners=1pt] (-0.28, -0.84) rectangle (0.28, -0.68);
+
+  % LDS-01 LiDAR at x = -0.32
+  \draw[thick, fill=white] (-0.32, 0) circle (0.23);
+  \fill[black] (-0.32, 0) circle (1.2pt);
+  \node[below=5pt] at (-0.32, -0.18) {\tiny LDS-01 ($-3.2\text{ cm}$)};
+
+  % Circle centers
+  \fill[red!75!black] (0.20, 0) circle (1.6pt) node[above=1pt, red!75!black] {\tiny $\mathbf{p}_f (+2.0)$};
+  \fill[blue!70!black] (-0.60, 0) circle (1.6pt) node[above left=-1pt, blue!70!black] {\tiny $\mathbf{p}_r (-6.0)$};
+
+  % Forward +x axis and IMX219 FOV
+  \draw[-{Latex[length=2mm]}, thick] (0.58, 0) -- (1.85, 0) node[right] {$+x$ ($0^\circ$)};
+  \draw[teal!70!black, dotted, thick] (0.58, 0) -- (1.80, 0.62);
+  \draw[teal!70!black, dotted, thick] (0.58, 0) -- (1.80, -0.62);
+  \node[teal!70!black] at (1.72, -0.45) {\tiny IMX219 $62.2^\circ$};
+
+  % Distance vector p_f -> o_j
+  \draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, red!75!black, thin] (0.20, 0) -- (1.42, 0.78) node[midway, sloped, above=-1pt] {\tiny $d_{f,j}$};
+  \draw[-{Latex[length=1.5mm]}, blue!70!black, thin] (-0.60, 0) -- (-1.35, -0.63) node[below left=-2pt] {\tiny $r_c=9.8\text{ cm}$};
+
+  \node[align=center, font=\tiny, gray!30!black] at (0.35, -1.25) {Stock TurtleBot3 Burger ($14.0\times 17.8\text{ cm}$) · LDS-01 ($z=17.1\text{ cm}, 5\text{ Hz}$) · RPi 4 + OpenCR 1.0};
+\end{tikzpicture}
+\caption{실물 순정 TurtleBot3 Burger 센서 배치 및 전·후방 2-Circle Soft CBF-QP 차체 근사 기하($l_f=+2.0\,\text{cm}$, $l_r=-6.0\,\text{cm}$, $r_c=9.8\,\text{cm}$, LDS-01 오프셋 $x=-3.2\,\text{cm}$).}
+\label{fig:hardware_shell}
 \end{figure}
 
 % =============================================================================
@@ -116,28 +165,99 @@ via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Tempor
 \subsection{Host PC 관제와 RPi 4 온보드 제어 분리 및 상태 머신}
 시스템은 원격 AI 관제와 온보드 생존 제어를 물리적으로 분리한다(Fig.~\ref{fig:hardware_shell}, Fig.~\ref{fig:phase4_arch}). \textbf{Host PC}(WSL2, GTX 1050 Ti)는 웹 관제 HUD(\texttt{web\_telemetry\_node}, 포트 8080), $10\,\text{Hz}$ \texttt{/heartbeat} 및 \texttt{/cmd\_vel\_remote} 송신, \texttt{YOLO26n}(FP16, $15\,\text{FPS}$, $270^\circ$ 보정), \texttt{Faster-Whisper}(CUDA INT8), Cartographer 및 \texttt{semantic\_map\_node}를 실행하며, 탐지된 위험·조난자 좌표를 \texttt{/semantic\_map/cached\_objects}로 로봇에 상시 백업한다. \textbf{RPi 4}는 \texttt{recovery\_controller} 내부 명령 게이트키퍼를 통해 평시에만 원격 명령을 통과시키고 비상시 외부 입력을 즉시 차단하여 온보드 단독 폐루프로 귀환한다.
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[height=2.35in,keepaspectratio]{../images/evidence_phase4/phase4_control_architecture.png}
-  \caption{Phase 4 온보드 자율 복귀 4계층 제어 아키텍처(Layer-0 전처리, 5\,Hz/10\,Hz IMM, 시공간 스케줄러·축방향/시맨틱 A*, 4-Ch Context-RL, 2-Circle Soft CBF-QP 및 2분기 ICP).}
-  \label{fig:phase4_arch}
-\end{figure}
+\begin{figure*}[t]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=5.5mm and 7mm,
+  box/.style={draw=black!80, rounded corners=2pt, fill=white, align=center, font=\scriptsize, inner sep=4pt, minimum height=9.5mm},
+  hostbox/.style={box, fill=gray!8, draw=gray!70!black},
+  sensebox/.style={box, fill=blue!5, draw=blue!55!black},
+  corebox/.style={box, fill=teal!6, draw=teal!65!black},
+  safebox/.style={box, fill=red!6, draw=red!65!black, thick},
+  actbox/.style={box, fill=orange!8, draw=orange!70!black},
+  arr/.style={-{Latex[length=2mm,width=1.4mm]}, thick, black!80},
+  darr/.style={-{Latex[length=2mm,width=1.4mm]}, thick, dashed, red!70!black}
+]
+  % Host PC column
+  \node[hostbox, minimum width=29mm] (yolo) {\textbf{Host AI Pipeline}\\YOLO26n (15 FPS) +\\Faster-Whisper (\texttt{cuda:0})};
+  \node[hostbox, below=5mm of yolo, minimum width=29mm] (sem) {\textbf{SemanticMapNode}\\RGB-LiDAR 투영\\위험물 좌표 캐시};
+  \node[hostbox, below=5mm of sem, minimum width=29mm] (hud) {\textbf{Web HUD + SLAM}\\Cartographer \texttt{/map}\\D-Pad / \texttt{H} 단절 스위치};
+
+  % Sensors column (RPi 4)
+  \node[sensebox, right=18mm of yolo, minimum width=28mm] (lidar) {\textbf{LDS-01 LiDAR}\\5\,Hz, $z=17.1\text{ cm}$\\(\texttt{/scan})};
+  \node[sensebox, below=5mm of lidar, minimum width=28mm] (cam) {\textbf{IMX219 + Audio}\\640$\times$480 Full-FOV\\15 FPS / 48 kHz};
+  \node[sensebox, below=5mm of cam, minimum width=28mm] (gas) {\textbf{MQ-2 + ADS1115}\\I2C \texttt{0x48} (\texttt{/gas/level})\\OpenCR \texttt{/odom}};
+
+  % Layer 0 + Localization + Tracker
+  \node[corebox, right=8mm of lidar, minimum width=31mm] (icp) {\textbf{Layer-0 \& 2-Branch ICP}\\Despike · 스캔 품질 분기\\2D SVD ICP 드리프트 보정};
+  \node[corebox, below=5mm of icp, minimum width=31mm] (imm) {\textbf{CV+Harmonic IMM}\\5\,Hz 갱신 / 10\,Hz 외삽\\벽체 공선성 필터};
+  \node[corebox, below=5mm of imm, minimum width=31mm] (lifo) {\textbf{LIFO Stack \& Cache}\\경유지 ($0.30\text{ m}/25^\circ$)\\시맨틱 캐시 (\texttt{Ch1, Ch2})};
+
+  % Planning & Policy
+  \node[corebox, right=8mm of icp, minimum width=34mm] (plan) {\textbf{Spatio-Temporal Planner}\\2D Rolling A* (4.8\,ms RPi4)\\\texttt{CrossingLane} / 축방향 스윕};
+  \node[corebox, below=5mm of plan, minimum width=34mm] (rl) {\textbf{4-Ch Context-RL ONNX}\\\texttt{frozen\_residual} (1120-D)\\RPi 4 \texttt{2.405 ms} (1-thread)};
+  \node[corebox, below=5mm of rl, minimum width=34mm] (aruco) {\textbf{ArUco Precision Docking}\\10.0\,cm ID 0 \texttt{solvePnP}\\$<0.50\text{ m}$ 인계 / 즉시 취소};
+
+  % Safety Shield & Actuator
+  \node[safebox, right=8mm of rl, minimum width=30mm] (cbf) {\textbf{2-Circle Soft CBF-QP}\\10\,Hz, $2\times 2$ PDAS (0.41\,ms)\\횡방향 특이점 · 근접 래치};
+  \node[actbox, below=6mm of cbf, minimum width=30mm] (opencr) {\textbf{OpenCR 1.0 Motor}\\Deadzone 사후 안전 검증\\\texttt{/cmd\_vel} $\to$ Dynamixel};
+
+  % Background grouping boxes
+  \begin{scope}[on background layer]
+    \node[draw=gray!60, dashed, rounded corners=3pt, fill=gray!4, inner sep=6pt,
+          fit=(yolo)(sem)(hud), label={[font=\scriptsize\bfseries, gray!30!black]above:Host PC (WSL2 · GTX 1050 Ti)}] (hostgrp) {};
+    \node[draw=blue!50!black, solid, rounded corners=3pt, fill=blue!2, inner sep=6pt,
+          fit=(lidar)(cam)(gas)(icp)(imm)(lifo)(plan)(rl)(aruco)(cbf)(opencr),
+          label={[font=\scriptsize\bfseries, blue!50!black]above:Raspberry Pi 4 온보드 단독 복귀 파이프라인 (10\,Hz 제어 루프, 통신 단절 독립 구동)}] (rpigrp) {};
+  \end{scope}
+
+  % Clean Wi-Fi Blackout Boundary arrows (zero overlap!)
+  \draw[darr] (yolo.east) -- node[above, font=\tiny, red!70!black] {10\,Hz Heartbeat} (lidar.west);
+  \draw[darr] (sem.east) -- node[above, font=\tiny, red!70!black] {Cached Sem.} (cam.west);
+  \draw[darr] (hud.east) -- node[below, font=\tiny, red!70!black] {3.0\,s 단절 시 차단} (gas.west);
+
+  % Internal RPi arrows (clean orthogonal routing)
+  \draw[arr] (lidar.east) -- (icp.west);
+  \draw[arr] (lidar.east) -- ++(2.5mm,0) |- (imm.west);
+  \draw[arr] (cam.east) -- ++(2.5mm,0) |- ($(lifo.west)+(0,2.5mm)$);
+  \draw[arr] (gas.east) -- ($(lifo.west)+(0,-2.0mm)$);
+  \draw[arr] (cam.south) -- ++(0,-1.8mm) -| ($(aruco.south)+(0,-3.2mm)$) -- (aruco.south);
+
+  \draw[arr] (icp.east) -- (plan.west);
+  \draw[arr] (imm.east) -- ++(2.5mm,0) |- (plan.west);
+  \draw[arr] (imm.east) -- (rl.west);
+  \draw[arr] (lifo.east) -- ++(2.5mm,0) |- (rl.west);
+
+  \draw[arr] (plan.east) -- ++(3mm,0) |- ($(cbf.west)+(0,2.5mm)$);
+  \draw[arr] (rl.east) -- (cbf.west);
+  \draw[arr] (cbf.south) -- node[right, font=\tiny] {$(v^*, \omega^*)$} (opencr.north);
+  \draw[arr] (aruco.east) -- (opencr.west);
+\end{tikzpicture}%
+}
+\caption{Phase 4 Host PC 관제–Raspberry Pi 4 온보드 단독 자율 복귀 4계층 통합 제어 아키텍처. 붉은 점선은 통신 단절($3.0\,\text{s}$) 시 차단되는 무선 경계이며, 우측 파란 영역 전체가 RPi 4 온보드 단독으로 $10\,\text{Hz}$ 구동된다.}
+\label{fig:phase4_arch}
+\end{figure*}
 
 \texttt{recovery\_controller}의 11단계 유한 상태 머신은 \texttt{NORMAL\_TELEOP} 중 $\Delta d \ge 0.30\,\text{m}$ 또는 $\lvert\Delta\theta\rvert \ge 25.0^\circ$ 간격으로 경유지와 스캔 점군을 LIFO 스택에 저장한다. 하트비트 타임아웃($>3.0\,\text{s}$) 또는 가스 경보($g_{\text{level}} \ge 0.40$) 시 \texttt{EMERGENCY\_STOP} 및 블랙박스 트리거 후 \texttt{BACKTRACKING\_ROTATE}를 거쳐 \texttt{BACKTRACKING\_HYBRID}로 진입하며, Regulated Pure Pursuit($L_d=\mathrm{clip}(d_{\text{target}},0.25,0.45)\,\text{m}$, $v_{\text{reg}}=\mathrm{clip}(v_{\max}/(1+0.6\lvert\kappa\rvert),0.14,0.20)$), 로컬 A*, 시공간 스케줄러, 4-Ch RL, CBF-QP를 결합한다. 원점 $0.50\,\text{m}$ 이내에서 \texttt{HANDOVER\_TO\_ARUCO} $\to$ \texttt{ARUCO\_DOCKING}을 수행한 뒤 \texttt{MISSION\_COMPLETE}에 도달한다.
 
 \subsection{차동구동 기구학 및 센서 물리 제약}
 \texttt{base\_footprint} 상태 $x=[x_r, y_r, \theta]^\top$와 입력 $u=[v,\omega]^\top$의 비홀로노믹 기구학은 다음과 같다:
+{\footnotesize
 \begin{equation}
   \dot{x}_r = v\cos\theta,\;\; \dot{y}_r = v\sin\theta,\;\; \dot{\theta} = \omega,\;\; u \in [v_{\min}, v_{\max}]\times[-\omega_{\max}, \omega_{\max}]
   \label{eq:unicycle}
 \end{equation}
+}
 여기서 Sim 트랙은 $v\in[-0.06, 0.20]\,\text{m/s}$, $\omega_{\max}=0.65\,\text{rad/s}$이며, 실차 프로파일(\texttt{recovery\_params\_real.yaml})은 $v\in[-0.08, 0.15]\,\text{m/s}$, $\omega_{\max}=0.55\,\text{rad/s}$ 및 최소 유효 정지마찰 보상 속도 $(0.025\,\text{m/s}, 0.08\,\text{rad/s})$를 사용한다.
 
 온보드 센서의 물리적 제약은 다음과 같다: (1) \textbf{LDS-01 LiDAR}는 $(-0.032, 0, +0.171)\,\text{m}$에 장착되어 $5\,\text{Hz}$($360$샘플, $[0.12, 3.5]\,\text{m}$, 반사율 없음)로 스캔하므로 $h<0.171\,\text{m}$ 저상 물체 비가시성과 $r<0.12\,\text{m}$ 사각지대 드롭아웃을 갖는다; (2) \textbf{IMX219 카메라}는 $90^\circ$ 측면 장착 후 Full-FOV $2\times 2$ 비닝(\texttt{sensor\_mode:=1640:1232} $\to 640\times 480$, $15\,\text{FPS}$, JPEG 품질 $70$, $f_x=f_y=530.0\,\text{px}$, $c_x=320.0, c_y=240.0$)으로 구동된다; (3) \textbf{MQ-2 + ADS1115}($10\,\text{k}\Omega/20\,\text{k}\Omega$ 분압 $\le 3.33\,\text{V}$, I2C \texttt{0x48}, $\pm 4.096\,\text{V}$, $128\,\text{SPS}$)는 부하 저항 $R_L$이 약분되는 상대 저항비로 정규화 위험도를 산출한다:
+{\footnotesize
 \begin{equation}
   g_{\text{level}} = \mathrm{clip}\!\left(1 - \frac{R_s}{R_{s,\text{air}}},\; 0,\; 1\right), \quad R_s = \frac{V_{CC}-V_{\text{out}}}{V_{\text{out}}}R_L
   \label{eq:mq2_danger}
 \end{equation}
+}
 
 % =============================================================================
 % IV. 제안 방법론 (Proposed Methodology)
@@ -148,34 +268,42 @@ via Non-Regressive 4-Channel Context-RL, 2-Circle Soft CBF-QP, and Spatio-Tempor
 관측 벡터 $s_t \in \mathbb{R}^{1120}$은 16스텝 시계열 $O_{\text{hist}}\in\mathbb{R}^{16\times 34}$($544$차원: 24-섹터 거리, 목표 거리·각도, 명령·실제 속도 및 잔차, 진행률)과 $1.8\,\text{m}\times 1.8\,\text{m}$ 에고 패치 $P_{\text{ego}}\in\mathbb{R}^{4\times 12\times 12}$($576$차원: \texttt{Ch0} LiDAR, \texttt{Ch1} 저상 장애물, \texttt{Ch2} 가스·조난자, \texttt{Ch3} 동적 예측)로 구성된다(\texttt{rl\_context\_policy.py}). 복귀 개시 시 로봇 후방($\cos\psi \le -0.35$) 조난자의 방향 가중치는 $0$으로 감쇠하여 불필요한 \texttt{sem\_prox} 포화를 막는다.
 
 다채널 확장에 따른 무장애물 주행 퇴행을 원천 배제하기 위해 동결된 Phase 2-B 1채널 백본 출력 $z_{\text{base}}=[z_{v,\text{base}}, z_{\omega,\text{base}}]^\top$에 영-게이트 잔차를 결합하는 \texttt{frozen\_residual} 구조를 사용한다(\texttt{train\_phase2\_v100.py}):
+{\footnotesize
 \begin{equation}
   g_{\text{res}} = \mathrm{clip}\!\left(\frac{\max_{c \in \{1,2,3\}} \lVert P_{\text{ego}}^{(c)} \rVert_\infty - 10^{-4}}{0.04},\; 0,\; 1\right)
   \label{eq:g_res}
 \end{equation}
+}
+{\footnotesize
 \begin{align}
   z_{v,\text{cand}} &= z_{v,\text{base}} - g_{\text{res}}\, g_{\text{brk}}\, \mathrm{ReLU}(z_{v,\text{base}} - z_{v,0}) + g_{\text{res}}\, \Delta z_v, \nonumber\\
   z_{\omega,\text{cand}} &= z_{\omega,\text{base}}(1 - g_{\text{res}}\, g_{\text{wd}}) + g_{\text{res}}\, \Delta z_\omega
   \label{eq:frozen_residual}
 \end{align}
+}
 여기서 $z_{v,0}$은 $v=0$ Pre-Tanh 영점이며 $\Delta z_v\in(-2.5,+0.15)$, $\Delta z_\omega\in(-2.5,+2.5)$이다. `Ch1=Ch2=Ch3=0`이면 $g_{\text{res}}=0$이 되어 Phase 2-B와 수치적으로 완전히 일치한다($\text{max\_abs\_diff}=0.0$).
 
 Tesla V100 32GB에서 Sim($v_{\min}=-0.06$) 및 도메인 무작위화 Real TB3($v_{\min}=-0.08$) 트랙별로 3시드 $\times 22.12\text{M} = 66.36\text{M}$ 스텝 학습을 수행하였다(Fig.~\ref{fig:learning_curves}, Table~\ref{tab:onnx_summary}). 실패 시드를 재표집하는 PLR($\text{replay\_prob}=0.25$)과 상위 $\alpha=0.10$ 꼬리 비용을 제어하는 변분 $\text{CVaR}_\alpha$ 추정기 및 PID 라그랑주 승수($K_P=0.08, K_I=0.015, K_D=0.02$)를 결합한다:
+{\footnotesize
 \begin{align}
   \nu_{k+1} &= \max\!\left(0,\; \nu_k - \eta_\nu\!\left(1 - \tfrac{1}{\alpha}\hat{\mathbb{P}}(G_C > \nu_k)\right)\right), \nonumber\\
   A_C^{\text{eff}} &= m_c A_C + (1 - m_c)\mathbb{I}(G_C > \nu_{\text{reg}} \land G_C > 10^{-6})\, A_C^{\text{tail}}, \nonumber\\
   A_{\text{total}} &= \frac{\hat{A}_R - \lambda_k\, \mathrm{clip}(A_C^{\text{eff}} / s_C,\, -c_{\text{adv}},\, c_{\text{adv}})}{1 + \lambda_k}
   \label{eq:cvar_cppo}
 \end{align}
+}
+{\footnotesize
 \begin{equation}
   \lambda_k = \mathrm{clip}\bigl(K_P\max(0, \Delta_k) + K_I I_k + K_D\max(0, \Delta_k - \Delta_{k-1}),\; 0,\; \lambda_{\max}\bigr)
   \label{eq:pid_lagrangian}
 \end{equation}
+}
 여기서 $m_c=0.25$, $A_C^{\text{tail}}=\min(1/\alpha,3.0)A_C$($A_C\ge 0$ 시), $\Delta_k=\widehat{\mathrm{CVaR}}_\alpha - d_{\text{thresh}}$이다. 이후 3-시드 Teacher 합의를 꼬리 위험·회피 편차 구간 가중치 $w_n\in[1.0,6.0]$(조향 오차 $1.75$배)의 2단계 비용 가중 DAgger로 정적 1D-TCN+2D-CNN+MLP ONNX 학생 모델로 증류한다.
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[height=1.62in,keepaspectratio]{../images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_sim.png}\hspace{0.03\textwidth}%
-  \includegraphics[height=1.62in,keepaspectratio]{../images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_real_tb3.png}
+  \includegraphics[width=0.48\textwidth,height=1.80in,keepaspectratio]{../images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_sim.png}\hfill%
+  \includegraphics[width=0.48\textwidth,height=1.80in,keepaspectratio]{../images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_real_tb3.png}
   \caption{Tesla V100 Dual-Track 4채널 CVaR-PPO($66.36\text{M}$ steps/track) 학습 및 CBF-in-the-loop 전환 수렴 곡선: (좌) Sim v4.4, (우) Real TB3 v3.}
   \label{fig:learning_curves}
 \end{figure*}
@@ -186,6 +314,7 @@ Tesla V100 32GB에서 Sim($v_{\min}=-0.06$) 및 도메인 무작위화 Real TB3(
   \label{tab:onnx_summary}
   \scriptsize
   \setlength{\tabcolsep}{2.8pt}
+\resizebox{\columnwidth}{!}{%
   \begin{tabular}{lcccccc}
     \toprule
     \textbf{트랙} & \textbf{크기 / $v_{\min}$} & \textbf{비퇴행} & \textbf{Unseen SR} & \textbf{Safe SR} & \textbf{Low-Obs} & \textbf{지연 (mean/p95)} \\
@@ -195,59 +324,74 @@ Tesla V100 32GB에서 Sim($v_{\min}=-0.06$) 및 도메인 무작위화 Real TB3(
     \textbf{Real v3} & $403.8\,\text{KB}$ / $-0.08$ & \textbf{0.0} & $80.5/74.5\%$ & $73.0/71.8\%$ & $80.0\%$ & \textbf{RPi 4: $2.405/5.258\,\text{ms}$} \\
     \bottomrule
   \end{tabular}
+}%
 \end{table}
 
 \subsection{전·후방 2원 충돌 방지 필터 (2-Circle Soft CBF-QP)}
 차체 기하(\texttt{model.sdf})와 $0.28\,\text{m}$ 문틀 통과성($2r_{\text{safe,static}}=0.266\,\text{m}$)을 만족하도록 전·후 오프셋 $s_f=+0.020\,\text{m}$, $s_r=-0.060\,\text{m}$, 반경 $r_c=0.098\,\text{m}$인 2-원 중심 $p_i(x)$를 정의한다(\texttt{cbf\_safety\_shield.py}):
+{\footnotesize
 \begin{equation}
   p_i(x) = \begin{bmatrix} x_r + s_i\cos\theta \\ y_r + s_i\sin\theta \end{bmatrix}, \quad \dot{p}_i(x, u) = \begin{bmatrix} v\cos\theta - s_i\omega\sin\theta \\ v\sin\theta + s_i\omega\cos\theta \end{bmatrix}
   \label{eq:two_circle_kin}
 \end{equation}
+}
 $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 및 동적 장애물 $o_j(t)$에 대한 장벽 함수 $h_{ij}(x,t)=\lVert p_i(x)-o_j(t)\rVert^2 - r_{\text{safe},j}^2$와 주기 불변 감쇠율 $\tilde{\gamma}_j(\Delta t)=(1-e^{-\gamma_j\Delta t})/\Delta t$ ($\gamma_{\text{dyn}}=3.0 < \gamma_{\text{static}}=6.0 \le \gamma_{\text{gas}}=8.0\,\text{s}^{-1}$, $\Delta t=0.10\,\text{s}$)로부터 비홀로노믹 스텝 간 곡률·슬립 여유항 $\varepsilon_{\Delta t,\text{slip},ij}$을 포함한 선형 제약 $a_{ij}^\top u - b_{ij} \le \delta_{ij}$을 구성한다($\Delta x_{ij}=s_i-x_{b,j}$, $d_{ij}=\sqrt{\Delta x_{ij}^2+y_{b,j}^2}$):
+{\footnotesize
 \begin{align}
   a_{ij}^\top &= [-2\Delta x_{ij},\; 2 s_i y_{b,j}], \nonumber\\
   \varepsilon_{\Delta t,\text{slip},ij} &= d_{ij}\bigl(2\Delta v_{\text{slip}} + (\lvert v_{\max}\omega_{\max}\rvert + \lvert s_i\rvert\omega_{\max}^2 + a_{o,\max,j})\Delta t\bigr), \nonumber\\
   b_{ij} &= \tilde{\gamma}_j(\Delta t) h_{ij} - 2(\Delta x_{ij} v_{xb,j} - y_{b,j} v_{yb,j}) - \varepsilon_{\Delta t,\text{slip},ij}
   \label{eq:cbf_linear_row}
 \end{align}
+}
 쌍별 독립 완화 변수 $\delta_{ij}\ge 0$($p_{\delta,fj}=2p_{\delta,rj}$, $w_v=1.0$, $w_\omega=0.05$ [실차 $0.12$])을 갖는 2-Circle Soft CBF-QP는 다음과 같다:
+{\footnotesize
 \begin{equation}
   \min_{u \in \mathcal{U},\; \delta_{ij} \ge 0} \; \frac{1}{2}w_v(v-v_{\text{ref}})^2 + \frac{1}{2}w_\omega(\omega-\omega_{\text{ref}})^2 + \frac{1}{2}\sum_{i\in\{f,r\}}\sum_j p_{\delta,ij}\delta_{ij}^2
   \label{eq:soft_cbf_qp}
 \end{equation}
+}
 최적 완화 해 $\delta_m^\star(u)=\max(0,a_m^\top u - b_m)$ 소거 후 $2\times 2$ 일반화 헤시안 크래머 역행렬 기반 Pure-NumPy PDAS + 투영 Armijo 선탐색으로 풀이한다. 여기에 (1) \texttt{GAS\_HAZARD} 침범($h_{\min}<0$) 시 로컬 MQ-2 내부($d<h_r$) 또는 캐시 가스 심부 $d<\mathrm{clip}(h_r-r_c-m_{\text{sem}},0.50h_r,0.75h_r)$에서만 현 비관통 안전 LIFO 경유지로 유도하는 \texttt{mq2\_escape}, (2) 측면($x_b\approx 0$) Lie 미분 특이점($\det\to 0$)에서 행렬 $A$ 보존 하에 후방 완화 가중치 $p_{\delta,rj}\leftarrow(1-0.95s_{\text{sing}})p_{\delta,rj}$와 각속도 댐핑을 가하는 \texttt{lateral\_singularity} 완화, (3) $0<r<0.120\,\text{m}$ 클램프·래치 및 안전 반경($r_{\text{safe,static}}+0.004\,\text{m}$) 밖 즉시 해제(\texttt{TTL=0}), (4) 정지마찰 보상 후 부등식 재검증(\texttt{enforce\_post\_deadzone\_safety})을 결합한다.
 
 \subsection{5\,Hz/10\,Hz 비파괴 외삽 CV+Harmonic IMM 및 벽체 필터}
 \texttt{dynamic\_tracker.py}는 \texttt{scan.header.stamp} 갱신 시($5\,\text{Hz}$)에만 상태를 업데이트하고 중간 $10\,\text{Hz}$ 제어 틱에서는 공분산 무변형 비파괴 외삽을 수행한다. 사선 광선에 의해 분절된 정적 벽체 조각은 양단 정적 인접성 및 공분산 평탄도($\text{spread\_ratio}=\lambda_{\min}/\lambda_{\max} < 0.008$, 수직 편차 $<0.035\,\text{m}$) 기반 공선성 필터(\texttt{\_is\_static\_wall\_fragment})와 회전 중 확정 순변위 게이트($\ge 0.25\,\text{m}$)로 기각한다.
 
 확정 트랙은 $2\times 2$ PCA 주축 $\hat{u}$ 상에서 감쇠 등속 모델($\beta=0.35$)과 변수 투영 1D 조화 모델을 병렬 예측하고 BIC 로그 우도비 $\Delta\ell$로 혼합한다~\cite{blom1988}:
+{\footnotesize
 \begin{align}
   p_{\text{cv}}(\tau) &= p_0 + \tfrac{1 - e^{-\beta\tau}}{\beta}v_0, \;\; p_{\text{harm}}(\tau) = p_c + \hat{u}A\sin\bigl(\omega(\Delta t_0+\tau)+\phi_{\text{ref}}\bigr), \nonumber\\
   \Delta\ell &= \frac{\mathrm{SSE}_{\text{cv}}-\mathrm{SSE}_{\text{harm}}}{2\sigma_0^2} - \ln N, \;\; \mu_{\text{harm}} = \frac{1}{1+e^{-\mathrm{clip}(\Delta\ell,-20,20)}}
   \label{eq:imm_bic}
 \end{align}
+}
 혼합 예측 $p_{\text{mix}}(\tau)=(1-\mu_{\text{harm}})p_{\text{cv}}(\tau)+\mu_{\text{harm}}p_{\text{harm}}(\tau)$는 식~\eqref{eq:ch3_proj}로 \texttt{Ch3} 격자에 투영된다:
+{\footnotesize
 \begin{equation}
   P_{\text{ego}}^{(3)}[i, j] = \max_{k, \tau} w_\tau\, \mathrm{clip}\!\left(1 - \frac{\max(d_{ijk}(\tau) - r_c, 0)}{\max(r_{\text{eff},k}(\tau) - r_c, \varepsilon)},\; 0,\; 1\right)
   \label{eq:ch3_proj}
 \end{equation}
+}
 
 \subsection{기하 조건부 시공간 회피 분리}
 월드 좌표 하드코딩 없이 개구부 폭 $W_{\text{open}}$과 주축 내적만으로 두 전략을 자동 분기한다.
 \textbf{(1) 1순위 \texttt{CrossingLaneScheduler}:} 좌·우 정적 벽체가 검출되고 $W_{\text{open}}<1.85\,\text{m}$이며 $\lvert\hat{d}_{\text{path}}\cdot\hat{u}\rvert\le 0.55 \land \lvert\hat{d}_{\text{macro}}\cdot\hat{u}\rvert\le 0.60$이면 발동한다. 중앙선 데드락을 피하기 위해 벽 이격 $\ge 0.17\,\text{m}$인 양측 레인($y_l=\pm 0.38\,\text{m}$)에서 $4.5\,\text{s}$(30스텝) 전 구간 안전 조건
+{\footnotesize
 \begin{equation}
   \lVert p_{\text{rob}}(y_l, t_{\text{launch}}+s) - p_{\text{mix}}(t_{\text{launch}}+s) \rVert \ge r_{\text{obs}} + 0.16 + \sigma(t_{\text{launch}}+s)
   \label{eq:lane_margin}
 \end{equation}
+}
 을 만족하는 최소 출발 시각으로 \texttt{APPROACH} $\to$ \texttt{HOLD}(안전 창 $33.9\%$, 구역 누적 상한 $14.0\,\text{s}$, 쿨다운 $4.0\,\text{s}$) $\to$ \texttt{DASH}를 수행한다.
 \textbf{(2) 2순위 축방향 스윕 연성 비용맵:} 광폭 회랑 정면 왕복($\lvert\hat{d}_{\text{path}}\cdot\hat{u}\rvert\ge 0.65$, $A\ge 0.06\,\text{m}$) 시 반폭 $W_{\text{band}}=r_{\text{track}}+0.34\,\text{m}$, 가중치 $w_{\text{band}}=3.8$인 포물선 비용 $c_{\text{band}}=w_{\text{band}}(1-(d_\perp/W_{\text{band}})^2)$을 부과해 측면 차선 우회를 유도한다. 또한 \texttt{RollingLocalGrid}($6.0\times 6.0\,\text{m}$, $0.04\,\text{m}$)에 2D 분리형 거리 변환 가속(약 5배)과 지름길·후행 경유지 탐색 예산 분리(\texttt{hard\_deadline})를 적용하였다.
 
 \subsection{순수 관측 2분기 2D SVD ICP, 시맨틱 A* 및 ArUco 도킹}
 경유지 $0.45\,\text{m}$(시작 기지 $0.80\,\text{m}$) 이내에서 동적 트랙 점군을 마스킹한 뒤 SVD 2D ICP~\cite{arun1987,besl1992} 결과 $p_{\text{meas}}$를 상보필터 $\hat{p}_{\text{blend}}=(1-\alpha)\hat{p}_{\text{cur}}+\alpha p_{\text{meas}}$($\alpha=0.40$)로 반영한다. 시작 앵커(\texttt{is\_start\_match})에서는 시뮬레이션 변수 참조 없이 순수 관측 조건
+{\footnotesize
 \begin{equation}
   \mathcal{C}_{\text{corrupt}} \iff (r_{\text{spike}} \ge 0.03) \;\lor\; (r_{\text{inlier}} < 0.65) \;\lor\; (\bar{e}_{\text{icp}} > 0.08\,\text{m})
   \label{eq:icp_branch}
 \end{equation}
+}
 만으로 오염 스캔($0.12/0.16\,\text{m}$ 상한, \texttt{corr\_y} 차단 $\to$ 연기 차단 $54/54$)과 정상 고품질 스캔($N_{\text{inlier}}\ge 25$, $0.38\,\text{m}$ coarse-to-fine, $0.38/0.42\,\text{m}$ 상한 $\to$ $30\,\text{cm}$ 드리프트 흡수, 오탐 $0/40$)을 2분기한다.
 
 단안-LiDAR 시맨틱 매핑은 선행 문헌~\cite{lee2025} 오타를 보정한 핀홀 투영식 $u=(X\cdot f_x)/Z+c_x$, $v=(Y\cdot f_y)/Z+c_y$와 $+0.25\,\text{m}$ 전경 클러스터링으로 위험 마커를 캐싱한다. 원점 $0.50\,\text{m}$ 이내에서는 $10.0\,\text{cm}$ 단일 ArUco(\texttt{DICT\_4X4\_50} ID 0)에 대해 \texttt{SOLVEPNP\_IPPE\_SQUARE}~\cite{garrido2014,collins2014}와 결합 P-제어 $v_{\text{dock}}=\mathrm{clip}(0.40(t_z-0.20),-0.02,0.08)$, $\omega_{\text{dock}}=\mathrm{clip}(-1.20t_x-0.80\psi,\pm 0.35)$를 수행해 $\lvert t_z-0.20\rvert\le 0.02\,\text{m}$, $\lvert t_x\rvert\le 0.02\,\text{m}$, $\lvert\psi\rvert\le 0.05\,\text{rad}$ 10프레임 연속 수렴 시 완료한다($10\,\text{s}/12\,\text{s}$ 타임아웃 및 즉시 취소 가드 포함).
@@ -261,8 +405,8 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[height=1.78in,keepaspectratio]{../images/scenario_worlds_15_3d.png}\hspace{0.02\textwidth}%
-  \includegraphics[height=1.78in,keepaspectratio]{../images/scenario_routes_15_atlas.png}
+  \includegraphics[width=0.48\textwidth,height=2.00in,keepaspectratio]{../images/scenario_worlds_15_3d.png}\hfill%
+  \includegraphics[width=0.48\textwidth,height=2.00in,keepaspectratio]{../images/scenario_routes_15_atlas.png}
   \caption{15대 실내 재난 벤치마크 환경: (좌) Gazebo 11 3D 물리 월드(9개 고유 맵 기반 15종 시나리오), (우) 전수 평가 2D 복귀 궤적 아틀라스.}
   \label{fig:worlds_routes_15}
 \end{figure*}
@@ -275,6 +419,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
   \caption{Gazebo 11 15대 시나리오 $\times$ 10회(150-Trial) 동일 잔해 시드 4자 종합 비교}
   \label{tab:sim_150_summary}
   \scriptsize
+\resizebox{\textwidth}{!}{%
   \begin{tabular}{lcccccc}
     \toprule
     \textbf{전략 (배포 모델)} & \textbf{Strict Pass} & \textbf{Arrival ($\le 25\,\text{cm}$)} & \textbf{전체 충돌 (\texttt{debris}/\texttt{lidar})} & \textbf{Pass 평균시간 (전체)} & \textbf{Pass 종말오차 (전체)} & \textbf{Pass 경로길이} \\
@@ -285,6 +430,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
     \textbf{Phase 4 (Sim)} (\texttt{...\_phase4}, 4-Ch+CBF+IMM) & \textbf{126/150 (84.0\%)} & $133/150$ ($88.7\%$) & \textbf{12건 (1 / 11)} & $92.16\,\text{s}$ (\textbf{103.86\,s}) & \textbf{6.92\,cm} (\textbf{37.72\,cm}) & $12.95\,\text{m}$ \\
     \bottomrule
   \end{tabular}
+}%
 \end{table*}
 
 \begin{table}[t]
@@ -293,6 +439,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
   \label{tab:sim_150_per_scenario}
   \scriptsize
   \setlength{\tabcolsep}{3.0pt}
+\resizebox{\columnwidth}{!}{%
   \begin{tabular}{clcccc}
     \toprule
     \textbf{\#} & \textbf{시나리오 ID} & \textbf{Base} & \textbf{P2-B} & \textbf{P3} & \textbf{P4 (Sim)} \\
@@ -316,6 +463,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
     \multicolumn{2}{l}{\textbf{합계 (150 Trials)}} & $89/3$ & $140/96$ & $141/96$ & $133/\mathbf{126}$ \\
     \bottomrule
   \end{tabular}
+}%
 \end{table}
 
 \subsection{100-Trial 동적·강건성 평가 및 Ablation 검증}
@@ -327,6 +475,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
   \label{tab:100trial_and_ablation}
   \scriptsize
   \setlength{\tabcolsep}{2.8pt}
+\resizebox{\columnwidth}{!}{%
   \begin{tabular}{llcccc}
     \toprule
     \textbf{구분} & \textbf{평가 구성 (시뮬레이션)} & \textbf{N} & \textbf{Strict Pass} & \textbf{Arr} & \textbf{충돌} \\
@@ -349,11 +498,12 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
      & \textbf{Phase 4 (최종 안정화)} & \textbf{40} & \textbf{31/40 (77.5\%)} & — & \textbf{6/40} \\
     \bottomrule
   \end{tabular}
+}%
 \end{table}
 
 \begin{figure}[t]
   \centering
-  \includegraphics[height=2.05in,keepaspectratio]{../images/evolution_full_roadmap_simple.png}
+  \includegraphics[width=0.96\columnwidth,height=2.10in,keepaspectratio]{../images/evolution_full_roadmap_simple.png}
   \caption{\texttt{dynamic\_crossfire\_alley} 동일 맵(Trial \#5) 궤적 진화: Baseline(Gate 2 정지) $\to$ Phase 2-B·3(Gate 1 교차 충돌) $\to$ Phase 4(2D 측면 레인·IMM·CBF-QP 무충돌 통과, 오차 $7.49\,\text{cm}$).}
   \label{fig:evolution_crossfire}
 \end{figure}
@@ -367,6 +517,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
   \label{tab:semantic_10trial}
   \scriptsize
   \setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
   \begin{tabular}{lccccc}
     \toprule
     \textbf{모드} & \textbf{Hazard-Free} & \textbf{위반} & \textbf{\texttt{mq2}/} & \textbf{최소 이격 (m)} & \textbf{시간 / 오차} \\
@@ -378,6 +529,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
     \textbf{P4 (Real)} & \textbf{10/10 (100\%)} & \textbf{0/0/0} & \textbf{0/0} & $\mathbf{0.604} / 0.832$ & $38.35 / 3.54$ \\
     \bottomrule
   \end{tabular}
+}%
 \end{table}
 
 \begin{figure}[t]
@@ -396,6 +548,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
   \label{tab:rpi4_latency}
   \scriptsize
   \setlength{\tabcolsep}{3.8pt}
+\resizebox{\columnwidth}{!}{%
   \begin{tabular}{ccccccc}
     \toprule
     \textbf{설정} & \textbf{Mean} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{Max} & \textbf{10\,Hz 점유} \\
@@ -404,6 +557,7 @@ $0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 
     \texttt{threads=4} & $2.691\,\text{ms}$ & $1.730\,\text{ms}$ & $5.979\,\text{ms}$ & $19.348\,\text{ms}$ & $52.906\,\text{ms}$ & $2.691\%$ \\
     \bottomrule
   \end{tabular}
+}%
 \end{table}
 
 1차 실내 실주행 디버깅을 통해 다음 현장 이슈를 해결·검증하였다(\texttt{03bd890}, \texttt{5876fda}, \texttt{b74457e}, \texttt{TROUBLESHOOTING\_REPORT.md}): (1) ArUco 실측 $24$--$30\,\text{cm}$가 $8$--$18\,\text{cm}$로 축소되던 문제를 $10.0\,\text{cm}$($6\times 6$ 전체 폭) 규격 통일과 IMX219 \texttt{sensor\_mode:=1640:1232} Full-FOV 비닝($f_x=530.0\,\text{px}$, 크롭 시 $1,325.0\,\text{px}$ 왜곡 해소, $15\,\text{FPS}$, JPEG 품질 $70$) 및 해상도 비례 intrinsics 스케일링으로 정상화하였다; (2) Tailscale VPN·유니캐스트 지터($50$--$150\,\text{ms}$)로 인한 가짜 비상정지를 로컬 Wi-Fi 직결($1$--$5\,\text{ms}$)로 $100\%$ 제거하고 \texttt{/dev/ttyUSB0} 직결 LDS-01 독립 페일세이프를 검증하였다; (3) 측면 진동 완화, 2D 분리형 거리 변환 가속, 지름길·후행 경유지 예산 분리, 열린 코너 조향 가드, 데드존 후 CBF 재검증 및 \texttt{cancel\_aruco\_docking()}을 적용해 핵심 10스위트 단위 테스트 $116/117$ 통과(전체 12스위트 $139/142$)를 달성하였다.
