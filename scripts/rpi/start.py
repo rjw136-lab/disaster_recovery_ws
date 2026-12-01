@@ -53,6 +53,23 @@ def find_script(filename):
     return None
 
 
+def find_camera_info_file(filename="imx219_640x480_fullfov.yaml"):
+    """Full-FOV IMX219 카메라 캘리브레이션 YAML 경로를 탐색합니다."""
+    script_dir = Path(__file__).resolve().parent
+    candidates = [
+        script_dir / filename,
+        Path("/home/lab") / filename,
+        script_dir.parent.parent / "src/disaster_recovery/config" / filename,
+        script_dir.parent.parent / "install/disaster_recovery/share/disaster_recovery/config" / filename,
+        Path.home() / "ws/disaster_recovery_ws/src/disaster_recovery/config" / filename,
+        Path.home() / "disaster_recovery_ws/src/disaster_recovery/config" / filename,
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
 def print_banner():
     banner = f"""{COLOR_CYAN}{COLOR_BOLD}
 ╔══════════════════════════════════════════════════════════════════════════════════╗
@@ -336,6 +353,9 @@ def main():
             '-p', 'FrameDurationLimits:=[66666, 66666]',
             '-p', 'jpeg_quality:=70',
         ]
+        cam_info_file = find_camera_info_file()
+        if cam_info_file is not None:
+            cam_cmd.extend(['-p', f'camera_info_url:={cam_info_file.as_uri()}'])
         launch_process("📷 [2/4] 라즈베리파이 카메라 노드 (camera_ros)", cam_cmd, "camera.log", env, wait_sec=2.0)
     else:
         print(f"  {COLOR_YELLOW}⏩ [2/4] 카메라 노드 구동 건너뜀 (--no-camera){COLOR_RESET}\n")

@@ -22,6 +22,22 @@ ros2 launch turtlebot3_bringup robot.launch.py > /tmp/bringup.log 2>&1 &
 BRINGUP_PID=$!
 sleep 4
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+CAM_INFO_ARGS=()
+for cand in \
+    "${SCRIPT_DIR}/imx219_640x480_fullfov.yaml" \
+    "/home/lab/imx219_640x480_fullfov.yaml" \
+    "${SCRIPT_WS}/src/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
+    "${SCRIPT_WS}/install/disaster_recovery/share/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
+    "$HOME/ws/disaster_recovery_ws/src/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
+    "$HOME/disaster_recovery_ws/src/disaster_recovery/config/imx219_640x480_fullfov.yaml"; do
+    if [ -f "$cand" ]; then
+        CAM_INFO_ARGS=(-p "camera_info_url:=file://${cand}")
+        break
+    fi
+done
+
 echo "  📷 [2/3] 라즈베리파이 카메라 노드 구동 중 (camera_ros, 640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70)..."
 ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
@@ -29,7 +45,8 @@ ros2 run camera_ros camera_node --ros-args \
     -p format:=BGR888 \
     -p sensor_mode:=1640:1232 \
     -p FrameDurationLimits:="[66666, 66666]" \
-    -p jpeg_quality:=70 > /tmp/camera_node.log 2>&1 &
+    -p jpeg_quality:=70 \
+    "${CAM_INFO_ARGS[@]}" > /tmp/camera_node.log 2>&1 &
 CAM_PID=$!
 sleep 2
 
@@ -61,7 +78,6 @@ cleanup() {
 }
 trap cleanup SIGINT SIGTERM
 
-SCRIPT_WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WS_DIR=""
 for cand in "$SCRIPT_WS" "$HOME/ws/disaster_recovery_ws" "$HOME/disaster_recovery_ws"; do
     if [ -f "$cand/install/setup.bash" ]; then
