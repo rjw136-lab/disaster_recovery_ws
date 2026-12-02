@@ -26,8 +26,8 @@ Source code and benchmark logs: https://github.com/rjw136-lab/disaster_recovery_
 본 연구(**Proposed**)의 핵심 기여와 각 기여의 검증 위치는 다음과 같다.
 1. **정책 수준 비퇴행 4채널 Context-RL 및 Dual-Track 증류 (IV-A절, Table I, Fig. 3, Table VI):** 동결된 1-Ch Context-RL 백본과 영-게이트 Pre-Tanh 잔차 어댑터를 결합한 $1120$차원 4채널 정책으로 보조 채널 영입력(`Ch1=Ch2=Ch3=0`) 시 정책 출력의 수치적 일치($\text{max\_abs\_diff}=0.0$)를 보장하였다. CVaR-PPO·PID Lagrangian·PLR·비용 가중 DAgger로 증류한 ONNX 정책의 RPi 4 추론 지연(평균 $2.405\,\text{ms}$)을 실측하였다.
 2. **전·후방 2-Circle Soft CBF-QP 안전 필터 (IV-B절, Table II, V-B절):** 비대칭 2-원 커버링과 쌍별 독립 완화 변수를 해석적으로 소거한 Pure-NumPy $2\times 2$ PDAS 해법을 구성하였다. 최종 100회 배치의 시뮬레이션 호스트 평균 풀이 시간은 $0.424\,\text{ms}$였고, 이를 포함한 통합 파이프라인은 비대응 150-Trial 비교에서 충돌 trial을 $54$건에서 $12$건으로 줄였다(CBF 단독 Ablation은 미수행).
-3. **5 Hz/10 Hz CV+Harmonic IMM 및 기하 조건부 시공간 회피 (IV-C–IV-D절, Table IV, Fig. 5):** $5\,\text{Hz}$ 갱신·$10\,\text{Hz}$ 비파괴 외삽 IMM, 정적 벽체 공선성 필터, 개구부 폭($<1.85\,\text{m}$)과 주축 내적에 따른 측면 레인 스케줄러·축방향 스윕 비용맵 자동 분기를 결합하였다. 시공간 스케줄러만 끈 대응 Ablation($7/40$) 대비 초기 통합 모델은 동적 40회 Strict Pass $30/40$(대응 exact McNemar $p=2.38\times 10^{-7}$)을, 벽체 필터와 HOLD 상한을 추가한 최종 안정화 모델은 $31/40$을 기록하였다.
-4. **시뮬레이션 정량 검증과 임베디드 실행 가능성의 분리 보고 (V장, VI장):** Gazebo 11 150-Trial(비대응 Fisher·CMH), 전용 100-Trial(대응 exact McNemar), 시맨틱 10-Trial을 결과 커밋 단위로 구분하고, 실물 RPi 4 ONNX 지연과 1차 실내 점검을 분리 보고하였다. 2분기 2D SVD ICP와 시맨틱 A* 비용은 단독 Ablation 없는 통합 구성 요소로, ArUco 도킹(CBF-QP 미경유)과 `mq2_escape`(실가스 미검증)는 보조 인터페이스로 한정하였다.
+3. **5 Hz/10 Hz CV+Harmonic IMM 및 기하 조건부 시공간 회피 (IV-C–IV-D절, Table IV, Fig. 5):** $5\,\text{Hz}$ 갱신·$10\,\text{Hz}$ 비파괴 외삽 IMM, 정적 벽체 공선성 필터, 개구부 폭($<1.85\,\text{m}$)과 주축 내적에 따른 측면 레인 스케줄러·축방향 스윕 비용맵 자동 분기를 결합하였다. Harmonic IMM 적합과 시공간 회피 계층을 함께 끈 대응 Ablation($7/40$) 대비 초기 통합 모델은 동적 40회 Strict Pass $30/40$(대응 exact McNemar $p=2.38\times 10^{-7}$)을, 벽체 필터와 HOLD 상한을 추가한 최종 안정화 모델은 $31/40$을 기록하였다.
+4. **시뮬레이션 정량 검증과 임베디드 실행 가능성의 분리 보고 (V장, VI장):** Gazebo 11 150-Trial(비대응 Fisher·CMH, 대응 McNemar), 전용 100-Trial(대응 McNemar, 비대응 Fisher), 시맨틱 10-Trial을 결과 커밋 단위로 구분하고, 실물 RPi 4 ONNX 지연과 1차 실내 점검을 분리 보고하였다. 2분기 2D SVD ICP와 시맨틱 A* 비용은 단독 Ablation 없는 통합 구성 요소로, ArUco 도킹(CBF-QP 미경유)과 `mq2_escape`(실가스 미검증)는 보조 인터페이스로 한정하였다.
 
 ---
 
@@ -55,8 +55,8 @@ $$\dot{x}_r = v\cos\theta,\quad \dot{y}_r = v\sin\theta,\quad \dot{\theta} = \om
 여기서 Sim 트랙은 $v\in[-0.06, 0.20]\,\text{m/s}$, $\omega_{\max}=0.65\,\text{rad/s}$이며, 실차 프로파일은 $v\in[-0.08, 0.15]\,\text{m/s}$, $\omega_{\max}=0.55\,\text{rad/s}$ 및 최소 유효 정지마찰 보상 속도 $(0.025\,\text{m/s}, 0.08\,\text{rad/s})$를 사용한다.
 
 - **LDS-01 LiDAR:** $(-0.032, 0, +0.171)\,\text{m}$ 장착, $5\,\text{Hz}$($360$샘플, $[0.12, 3.5]\,\text{m}$), $h<0.171\,\text{m}$ 저상 비가시성 및 $r<0.12\,\text{m}$ 사각지대 드롭아웃.
-- **IMX219 카메라:** 옆으로 눕혀(광축 기준 $90^\circ$ 회전) 장착되어 Host 비전·ArUco 노드가 영상을 반시계 방향 $90^\circ$(`rotation_angle`=270) 회전해 정립한다. 전체 $3280\times 2464$ 센서를 $2\times 2$ 비닝한 Full-FOV 센서 모드($1640\times 1232$)를 `camera_ros` 출력 해상도 $640\times 480$으로 축소한다($4{:}3$ 비율 유지, $15\,\text{FPS}$, JPEG 품질 $70$). 내부 파라미터는 렌즈 초점거리·화소 크기·해상도 비로 산출한 이론 핀홀 값($f_x=f_y=530.0\,\text{px}$, $c_x=320.0, c_y=240.0$, 왜곡 계수 $0$)이며 체커보드 기반 보정 [37]은 수행하지 않았다.
-- **MQ-2 + ADS1115:** $10\,\text{k}\Omega/20\,\text{k}\Omega$ 분압 $\le 3.33\,\text{V}$, I2C `0x48`, $\pm 4.096\,\text{V}$, $128\,\text{SPS}$ 온보드 하드웨어 인터페이스:
+- **IMX219 카메라:** 옆으로 눕혀(광축 기준 $90^\circ$ 회전) 장착되어 Host 비전·ArUco 노드가 영상을 반시계 방향 $90^\circ$(`rotation_angle`=270) 회전해 정립한다. 전체 $3280\times 2464$ 센서를 $2\times 2$ 비닝한 Full-FOV 센서 모드($1640\times 1232$)를 `camera_ros` 출력 해상도 $640\times 480$으로 축소한다($4{:}3$ 비율 유지, $15\,\text{FPS}$, JPEG 품질 $70$). 내부 파라미터는 렌즈 초점거리·화소 크기·해상도 비로 산출한 이론 핀홀 값($f_x=f_y=530.0\,\text{px}$, $c_x=320.0, c_y=240.0$, 회전 전 영상 기준, 왜곡 계수 $0$)이며 체커보드 기반 보정 [37]은 수행하지 않았다.
+- **MQ-2 + ADS1115:** $10\,\text{k}\Omega/20\,\text{k}\Omega$ 분압 $\le 3.33\,\text{V}$, I2C `0x48`, $\pm 4.096\,\text{V}$, $128\,\text{SPS}$ 온보드 인터페이스(드라이버·단위 테스트 구현, 실물 결선 전):
 
 $$g_{\text{level}} = \mathrm{clip}\!\left(1 - \frac{R_s}{R_{s,\text{air}}},\; 0,\; 1\right), \quad R_s = \frac{V_{CC}-V_{\text{out}}}{V_{\text{out}}}R_L \tag{2}$$
 
@@ -105,9 +105,9 @@ $5\,\text{Hz}$ 스캔 갱신과 $10\,\text{Hz}$ 비파괴 외삽을 분리하고
 
 $$\Delta\ell = \frac{\mathrm{SSE}_{\text{cv}}-\mathrm{SSE}_{\text{harm}}}{2\sigma_0^2} - \ln N, \quad \mu_{\text{harm}} = \frac{1}{1+e^{-\mathrm{clip}(\Delta\ell,-20,20)}} \tag{10}$$
 
-여기서 $\sigma_0=\max(0.032\,\text{m},\sigma_{\text{meas}})$는 유효 관측 잡음 표준편차, $N$은 트랙 위치 이력 샘플 수이며, $\mathrm{SSE}_{\text{cv}}$와 $\mathrm{SSE}_{\text{harm}}$은 위치 이력을 PCA 주축에 사영한 1D 스칼라 좌표 $s_n=(p_n-\bar{p})^\top\hat{u}$에 대한 선형 등속 OLS 적합과 조화 OLS 적합의 잔차 제곱합이다(2D 벡터 잔차가 아님). 1D 조화 모델($k_{\text{harm}}=4$: 중심·진폭·주파수·위상)과 1D 선형 등속 모델($k_{\text{cv}}=2$: 절편·속도) 간 자유도 차 $\Delta k=2$로부터 BIC 페널티 $\tfrac{\Delta k}{2}\ln N=\ln N$이 유도된다.
+여기서 $\sigma_0=\max(0.032\,\text{m},\sigma_{\text{meas}})$는 유효 관측 잡음 표준편차, $N$은 트랙 위치 이력 샘플 수이며, $\mathrm{SSE}_{\text{cv}}$와 $\mathrm{SSE}_{\text{harm}}$은 위치 이력을 PCA 주축에 사영한 1D 스칼라 좌표 $\xi_n=(p_n-\bar{p})^\top\hat{u}$에 대한 선형 등속 OLS 적합과 조화 OLS 적합의 잔차 제곱합이다(2D 벡터 잔차가 아님). 1D 조화 모델($k_{\text{harm}}=4$: 중심·진폭·주파수·위상)과 1D 선형 등속 모델($k_{\text{cv}}=2$: 절편·속도) 간 자유도 차 $\Delta k=2$로부터 BIC 페널티 $\tfrac{\Delta k}{2}\ln N=\ln N$이 유도된다.
 
-혼합 예측 $p_{\text{mix}}(\tau)=(1-\mu_{\text{harm}})p_{\text{cv}}(\tau)+\mu_{\text{harm}}p_{\text{harm}}(\tau)$는 식 (12)의 `CrossingLaneScheduler` 안전 조건에 사용된다. `Ch3` 격자에는 트랙별 감쇠 등속 전파 예측 중심과 위치 공분산을 투영한다:
+혼합 예측 $p_{\text{mix}}(\tau)=(1-\mu_{\text{harm}})p_{\text{cv}}(\tau)+\mu_{\text{harm}}p_{\text{harm}}(\tau)$는 식 (12)의 `CrossingLaneScheduler` 안전 조건과 A* 동적 소프트 비용($\tau=0.5, 1.0\,\text{s}$ 예측 위치)에 사용된다. `Ch3` 격자에는 트랙별 감쇠 등속 전파 예측 중심과 위치 공분산을 투영한다:
 
 $$P_{\text{ego}}^{(3)}[i, j] = \max_{k, \tau} w_\tau\, \mathrm{clip}\!\left(1 - \frac{\max(d_{ijk}(\tau) - r_k, 0)}{\max(r_{\text{eff},k}(\tau) - r_k, \varepsilon)},\; 0,\; 1\right) \tag{11}$$
 
@@ -184,7 +184,7 @@ V-A–V-C절의 다회 정량 벤치마크는 Gazebo 11·ROS 2 Humble 시뮬레�
 | 동적 대조군 | Proposed Ablation (시공간 OFF, CBF 활성) | 40 | $7/40$ ($17.5\%$) | $31/40$ | $30/40$ |
 | 동적 대조군 | Proposed (초기 통합, Sim+Real) | 40 | $30/40$ ($75.0\%$) | $35/40$ | $8/40$ |
 
-동일 트랙(`Sim`, $N=20$) 비교에서 3-Ch Semantic-RL($4/20$; Table III 비교군 클린 배치 `8ff38cd`의 동적 2개 시나리오 재인용) 대비 Proposed 최종 안정화(`Sim`, $15/20$)는 잔해 배치가 다른 비대응 비교에서 양측 Fisher $p=1.23\times 10^{-3}$(초기 통합 `Sim` $14/20$과의 비교: $p=3.64\times 10^{-3}$)으로 유의하게 개선되었으며, 시공간 스케줄러만 끈 Ablation(CBF 활성, `--disable-spatiotemporal-control`; 40회 전부 CBF 풀이 기록 존재, CBF 개입 $39/40$회) 대비 시드·잔해 동일 대응 exact McNemar은 40회 $p=1.19\times 10^{-7}$($n_{01}=24, n_{10}=0$; 초기 통합 모델 $30/40$은 $n_{01}=23, n_{10}=0, p=2.38\times 10^{-7}$), Sim 20회 $p=2.44\times 10^{-4}$($n_{01}=13, n_{10}=0$)이다. 단, 본 Ablation은 시공간 스케줄러 단일 스위치 비교(CBF 활성은 로그로 확인되었으며, IMM 등 잔여 실행 파라미터는 로그 미기록)이며 CBF·4-Ch RL 단독 및 모듈별 개별 분해는 향후 과제다. `dynamic_crossfire_alley`의 Strict Pass는 3-Ch Semantic-RL $0/10$(`8ff38cd`) 대비 Proposed가 Table III 클린 배치(`2e9edca`)에서 $7/10$, Table IV 최종 안정화 `Sim` 트랙(`7faccff`)에서 $8/10$으로 배치에 따라 다르다. 온보드 제어 타이머는 $10\,\text{Hz}$로 고정이며, 로거의 `ctrl_hz`는 4배 가속 시뮬레이션의 `/status` 수신 간격 wall-clock 측정치로 실제 제어 주기가 아니다. 최종 안정화 100회 배치에서 CBF-QP 평균 $0.424\,\text{ms}$(최대 $17.8\,\text{ms}$; i9-10900X 시뮬레이션 호스트 측정치이며 RPi 4에서는 미측정), 최소 `ctrl_hz` $11.419\,\text{Hz}$였고, 클린 150회 배치에서는 최소 $3.233\,\text{Hz}$, $27/150$회가 $10\,\text{Hz}$ 미만이었다.
+동일 트랙(`Sim`, $N=20$) 비교에서 3-Ch Semantic-RL($4/20$; Table III 비교군 클린 배치 `8ff38cd`의 동적 2개 시나리오 재인용) 대비 Proposed 최종 안정화(`Sim`, $15/20$)는 잔해 배치가 다른 비대응 비교에서 양측 Fisher $p=1.23\times 10^{-3}$(초기 통합 `Sim` $14/20$과의 비교: $p=3.64\times 10^{-3}$)으로 유의하게 개선되었으며, Harmonic IMM 적합·레인 스케줄러·A* 동적/축방향 스윕 비용·정면 접근 판정을 일괄 끈 Ablation(CBF·`Ch3` 활성, `--disable-spatiotemporal-control`; 40회 전부 CBF 풀이 기록 존재, CBF 개입 $39/40$회) 대비 시드·잔해 동일 대응 exact McNemar은 40회 $p=1.19\times 10^{-7}$($n_{01}=24, n_{10}=0$; 초기 통합 모델 $30/40$은 $n_{01}=23, n_{10}=0, p=2.38\times 10^{-7}$), Sim 20회 $p=2.44\times 10^{-4}$($n_{01}=13, n_{10}=0$)이다. 단, Ablation은 초기 통합 단계(`gate1`) 배치이므로 최종 모델과의 비교에는 벽체 필터·HOLD 상한 변경이 섞이며, 플래그 단독 효과는 초기 통합 모델 비교로 해석한다. CBF·4-Ch RL 단독 및 모듈별 개별 분해는 향후 과제다. `dynamic_crossfire_alley`의 Strict Pass는 3-Ch Semantic-RL $0/10$(`8ff38cd`) 대비 Proposed가 Table III 클린 배치(`2e9edca`)에서 $7/10$, Table IV 최종 안정화 `Sim` 트랙(`7faccff`)에서 $8/10$으로 배치에 따라 다르다. 온보드 제어 타이머는 $10\,\text{Hz}$로 고정이며, 로거의 `ctrl_hz`는 4배 가속 시뮬레이션의 `/status` 수신 간격 wall-clock 측정치로 실제 제어 주기가 아니다. 최종 안정화 100회 배치에서 CBF-QP 평균 $0.424\,\text{ms}$(최대 $17.8\,\text{ms}$; i9-10900X 시뮬레이션 호스트 측정치이며 RPi 4에서는 미측정), 최소 `ctrl_hz` $11.419\,\text{Hz}$였고, 클린 150회 배치에서는 최소 $3.233\,\text{Hz}$, $27/150$회가 $10\,\text{Hz}$ 미만이었다.
 
 ### C. 시맨틱 10-Trial 및 정책 비퇴행 검증
 
@@ -213,14 +213,14 @@ V-A–V-C절의 다회 정량 벤치마크는 Gazebo 11·ROS 2 Humble 시뮬레�
 3. **비주기 보행자 예측 및 위상 분산:** 2-모델 IMM은 비주기 보행자 예측에 한계가 있으며, 조화 예측 오차 검증 역시 이상적 정현파 합성 조건에 국한된다.
 4. **초고속 장애물 물리 한계:** 로봇 최대 속도 대비 $2.8$--$3.0$배 이상 고속 장애물은 제동 한계로 회피가 제한된다.
 5. **단절 후 신규 비전 탐지 불가:** 단절 이후 신규 등장 조난자·저상 물체는 Host `YOLO26n` 중단으로 탐지할 수 없다.
-6. **등방성 원형 가스 모델 및 실물 가스·`mq2_escape` 검증 제약:** 실물 MQ-2·ADS1115 결선은 완료되었으나 실물 가스 살포 및 `mq2_escape` 다회 발동은 향후 과제다.
-7. **비대응 배치·버전 혼재 및 실시간성:** Table II/III의 Proposed와 비교군은 잔해 배치가 다른 비대응 배치이며, Table IV와 통합 배치는 클린 배치와 다른 제어기 버전으로 수행되었다. 가속 시뮬레이션 `ctrl_hz`는 클린 150회 중 $27$회에서 $10\,\text{Hz}$ 미만(최소 $3.233\,\text{Hz}$)이었고, CBF-QP 풀이 시간($0.424\,\text{ms}$)은 시뮬레이션 호스트 측정치다.
+6. **등방성 원형 가스 모델 및 실물 가스·`mq2_escape` 검증 제약:** 실물 MQ-2·ADS1115는 드라이버·단위 테스트까지만 구현되었고(가스 미수신 복귀 트리거 비활성) 하드웨어 결선, 실가스 검증, `mq2_escape` 발동 검증은 향후 과제다.
+7. **비대응 배치·버전 혼재 및 실시간성:** Table II/III의 Proposed와 비교군은 잔해 배치가 다른 비대응 배치이며, Table IV와 통합 배치는 클린 배치와 다른 제어기 버전으로 수행되었다. 가속 시뮬레이션 `ctrl_hz`는 클린 150회 중 $27$회에서 $10\,\text{Hz}$ 미만(최소 $3.233\,\text{Hz}$)이었다.
 
 ---
 
 ## VII. 결론 및 향후 연구 (Conclusion)
 
-본 논문은 통신 단절·가스 경보 조건에서 Raspberry Pi 4 온보드 연산만으로 귀환하는 TurtleBot3 Burger 자율 복귀 시스템(**Proposed**)을 제안하였다. 정책 수준 비퇴행 4채널 CVaR-PPO ONNX, 2-Circle Soft CBF-QP, CV+Harmonic IMM, 기하 조건부 시공간 회피를 통합하여 Gazebo 11 150-Trial에서 $84.0\%$(비대응 3-Ch 배치 대비 $+20.0\%\text{p}$, Fisher exact $p=1.18\times 10^{-4}$), 전용 동적 40회 $77.5\%$, 강건성 60회 $98.3\%$, 시맨틱 10-Trial 트랙별 $10/10$을 달성하였다. RPi 4에서는 ONNX 추론 평균 $2.405\,\text{ms}$ 실측과 1차 실내 점검을 수행하였으나, CBF-QP($0.424\,\text{ms}$)는 시뮬레이션 호스트 측정치이고 RPi 4 종단 간 제어 지연은 미측정이다. 향후 RPi 4 종단 간 지연 측정, 다회 실차 벤치마크, ArUco 도킹의 CBF-QP 통합·정량 평가, 안전 대체 기체 기반 가스·`mq2_escape` 실증, ICP·시맨틱 A*를 포함한 leave-one-out 절제 연구를 수행할 예정이다.
+본 논문은 통신 단절·가스 경보 조건에서 Raspberry Pi 4 온보드 연산만으로 귀환하는 TurtleBot3 Burger 자율 복귀 시스템(**Proposed**)을 제안하였다. 정책 수준 비퇴행 4채널 CVaR-PPO ONNX, 2-Circle Soft CBF-QP, CV+Harmonic IMM, 기하 조건부 시공간 회피를 통합하여 Gazebo 11 150-Trial에서 $84.0\%$(비대응 3-Ch 배치 대비 $+20.0\%\text{p}$, Fisher exact $p=1.18\times 10^{-4}$), 전용 동적 40회 $77.5\%$, 강건성 60회 $98.3\%$, 시맨틱 10-Trial 트랙별 $10/10$을 달성하였다. RPi 4에서는 ONNX 추론 평균 $2.405\,\text{ms}$ 실측과 1차 실내 점검을 수행하였으나, CBF-QP($0.424\,\text{ms}$)는 시뮬레이션 호스트 측정치이고 RPi 4 종단 간 제어 지연은 미측정이다. 향후 과제는 VI장의 한계(종단 간 지연, 다회 실차, ArUco·MQ-2 실증, leave-one-out 절제) 해소다.
 
 ---
 
