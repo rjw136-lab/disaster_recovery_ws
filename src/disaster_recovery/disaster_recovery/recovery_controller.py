@@ -2596,6 +2596,7 @@ class RecoveryController(Node):
             lifo_waypoints=self.waypoint_stack,
             prefer_no_reverse=prefer_no_reverse,
             suppress_tangential_steer=suppress_tangential_steer,
+            now_sec=now_sec,
         )
         self.latest_cbf_result = res
         return res.v, res.w

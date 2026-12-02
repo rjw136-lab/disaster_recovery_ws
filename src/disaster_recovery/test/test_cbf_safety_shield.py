@@ -1216,4 +1216,28 @@ def test_semantic_world_min_wall_geom_exact_openings_pillars_and_survivor():
     assert math.isclose(compute_semantic_world_min_wall_geom([(5.53, 0.45)]), 0.100, abs_tol=1e-6)
 
 
+def test_wrap_angle_returns_promptly_for_huge_and_non_finite_angles():
+    """#13: _wrap_angle must not loop forever on inf or take O(|angle|) steps on huge odometry headings."""
+    import threading
 
+    from disaster_recovery.cbf_safety_shield import _wrap_angle
+
+    out = {}
+
+    def _run():
+        out["big"] = _wrap_angle(1.0e12)
+        out["pos_inf"] = _wrap_angle(float("inf"))
+        out["neg_inf"] = _wrap_angle(float("-inf"))
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout=1.0)
+    assert not th.is_alive(), "_wrap_angle did not return within 1 s (unbounded loop)"
+
+    # 1e12 rad wrapped to (-pi, pi], computed offline with 60-digit decimal pi.
+    assert math.isclose(out["big"], -0.657624759136786467, abs_tol=1e-9)
+    assert math.isnan(out["pos_inf"]) and math.isnan(out["neg_inf"])
+    # Ordinary inputs keep their meaning.
+    assert math.isclose(_wrap_angle(1.5 * math.pi), -0.5 * math.pi, abs_tol=1e-12)
+    assert math.isclose(_wrap_angle(-1.5 * math.pi), 0.5 * math.pi, abs_tol=1e-12)
+    assert math.isclose(_wrap_angle(0.3), 0.3, abs_tol=1e-12)

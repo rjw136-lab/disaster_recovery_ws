@@ -70,11 +70,14 @@ DEFAULT_LIDAR_MAX_RANGE_M = 1.20
 
 
 def _wrap_angle(angle: float) -> float:
-    while angle > math.pi:
-        angle -= 2.0 * math.pi
-    while angle < -math.pi:
-        angle += 2.0 * math.pi
-    return angle
+    # O(1) and bounded: the former while-loop never returned for +/-inf and took O(|angle|) steps.
+    a = float(angle)
+    if -math.pi <= a <= math.pi:
+        return a
+    if not math.isfinite(a):
+        return math.nan
+    # sin/cos reduce with exact pi; remainder by float(2*pi) drifts for huge |a|.
+    return math.atan2(math.sin(a), math.cos(a))
 
 
 def compute_alpha(gamma: float, dt: float) -> float:
@@ -693,6 +696,7 @@ class DiscreteSoftCBFShield:
         self._prev_moving_fwd: Optional[bool] = None
         self._rev_hyst_ticks: int = 0
         self._last_tan_sign: float = 0.0
+        self._last_filter_sec: Optional[float] = None
         self._last_rear_min_m: float = math.inf
         self._last_dyn_threat_ycpa: Optional[float] = None
         self._last_has_dyn: bool = False
@@ -1475,9 +1479,14 @@ class DiscreteSoftCBFShield:
         update_stats: bool = True,
         prefer_no_reverse: bool = False,
         suppress_tangential_steer: bool = False,
+        now_sec: Optional[float] = None,
     ) -> CBFResult:
         """
         Filter nominal command (v_nom, w_nom) through the 2-Circle Soft-CBF-QP safety shield.
+
+        now_sec: caller clock (ROS/sim time, seconds). When given, the per-tick memories (previous
+        command for rate/slew bounds, reverse hysteresis, tangential-steer sign) are used only if the
+        previous filter() call was within one control period; otherwise they are ignored as stale.
         """
         t0 = time.perf_counter()
 
@@ -1599,6 +1608,20 @@ class DiscreteSoftCBFShield:
         wv_use = self.w_v
         ww_use = self.w_w
 
+        # Per-tick memories are only valid across consecutive control ticks. When the caller supplies
+        # its clock and the previous call is older than ~one control period (the controller ran other
+        # states in between, or time jumped back), drop them so the shield behaves like a fresh one.
+        prev_hist_valid = True
+        if now_sec is not None:
+            t_now = float(now_sec)
+            t_last = self._last_filter_sec
+            max_age = 2.5 * float(self.dt_default if dt is None else dt)
+            if t_last is None or not (0.0 <= t_now - t_last <= max_age):
+                prev_hist_valid = False
+                self._rev_hyst_ticks = 0
+                self._last_tan_sign = 0.0
+            self._last_filter_sec = t_now
+
         # Fast-path check: keep exact zero intervention inside safe interior when not in hysteresis
         has_nom_viol = False
         if A.shape[0] > 0:
@@ -1654,7 +1677,7 @@ class DiscreteSoftCBFShield:
             #      damping and smooth per-tick slew bounds to prevent +/-w_max limit-cycle reversals.
             lv = 0.0
             lw = 0.0
-            if self._prev_v is not None and self._prev_w is not None:
+            if prev_hist_valid and self._prev_v is not None and self._prev_w is not None:
                 if self._last_has_dyn:
                     lv = max(lv, self.rate_penalty_v)
                     lw = max(lw, self.rate_penalty_w)
@@ -1673,9 +1696,11 @@ class DiscreteSoftCBFShield:
                         w_lo_eff = w_mid
                         w_hi_eff = w_mid
                     if sing_max > 0.15:
+                        # The v slew box is a hard limit while the CBF rows are soft, so it must keep
+                        # v = 0 reachable; otherwise it forces forward motion into a breached barrier.
                         dv_cap = 0.06
-                        v_lo_cand = max(v_lo_eff, self._prev_v - dv_cap)
-                        v_hi_cand = min(v_hi_eff, self._prev_v + dv_cap)
+                        v_lo_cand = max(v_lo_eff, min(self._prev_v - dv_cap, 0.0))
+                        v_hi_cand = min(v_hi_eff, max(self._prev_v + dv_cap, 0.0))
                         if v_lo_cand <= v_hi_cand:
                             v_lo_eff = v_lo_cand
                             v_hi_eff = v_hi_cand
@@ -1806,14 +1831,16 @@ class DiscreteSoftCBFShield:
         if A is None or b is None or A.shape[0] == 0:
             return v_out, w_out
 
-        def _max_viol(vv: float, ww: float) -> float:
-            vals = A[:, 0] * vv + A[:, 1] * ww - b
-            mv = float(np.max(vals))
-            return mv if mv > 0.0 else 0.0
+        # Row-wise tolerance: a candidate may not worsen ANY row beyond what the CBF output already had.
+        # (Comparing only the single largest violation let slack on one row hide a new violation on another.)
+        row_tol = A[:, 0] * v_c + A[:, 1] * w_c - b
+        np.maximum(row_tol, 0.0, out=row_tol)
+        row_tol += 1e-6
 
-        viol_cbf = _max_viol(v_c, w_c)
-        tol = viol_cbf + 1e-6
-        if _max_viol(v_out, w_out) <= tol:
+        def _no_worse(vv: float, ww: float) -> bool:
+            return bool(np.all(A[:, 0] * vv + A[:, 1] * ww - b <= row_tol))
+
+        if _no_worse(v_out, w_out):
             return v_out, w_out
 
         # Deadzone boost/zeroing increased CBF constraint violation: evaluate safe bounded fallbacks
@@ -1826,7 +1853,7 @@ class DiscreteSoftCBFShield:
         best_cand: Optional[Tuple[float, float]] = None
         best_dist = math.inf
         for cand_v, cand_w in candidates[:2]:
-            if _max_viol(cand_v, cand_w) <= tol:
+            if _no_worse(cand_v, cand_w):
                 d = math.hypot(cand_v - v_c, cand_w - w_c)
                 if d < best_dist:
                     best_dist = d
@@ -1834,6 +1861,6 @@ class DiscreteSoftCBFShield:
         if best_cand is not None:
             return best_cand
         for cand_v, cand_w in candidates[2:]:
-            if _max_viol(cand_v, cand_w) <= tol:
+            if _no_worse(cand_v, cand_w):
                 return cand_v, cand_w
         return min(hi0, max(lo0, v_c)), min(hi1, max(lo1, w_c))

@@ -15,6 +15,7 @@ import math
 import os
 from types import SimpleNamespace
 import numpy as np
+import pytest
 import yaml
 
 from disaster_recovery.cbf_safety_shield import (
@@ -699,3 +700,129 @@ def test_post_deadzone_cbf_safety_enforcement_and_planner_diag_logging():
     print(f"[POST-DEADZONE & DIAG LOG] viol_cbf={viol_cbf:.6f} viol_safe={viol_safe:.6f} n_diag_logs={len(diag_logs)}")
     for dl in diag_logs[:4]:
         print("  ", dl)
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for cbf_safety_shield code review (2026-12-02, #47):
+#   #1 per-tick slew bounds must never forbid stopping (v = 0 / w = 0)
+#   #2 post-deadzone re-check must be row-wise, not max-violation only
+#   #3 rate/slew/hysteresis/tangential memory must expire after a control gap
+# Scenario geometry (sensor frame, default shield parameters):
+#   _OPEN       : nothing within 3 m
+#   _PINCH      : side post (0.0, +0.12) + front wall (0.155, 0.0); front barrier already breached
+#   _LEFT_FRONT : single point (0.13, +0.10); barrier breached on the left-front
+#   _FRONT_WALL : single point (0.13, 0.0); fresh shield backs away (v < 0)
+#   _SIDE_NEAR  : single point (0.0, +0.14); 0 < min_h_static < 0.005, forward motion allowed
+# ---------------------------------------------------------------------------
+_OPEN = np.array([[3.0, 0.0]], dtype=np.float64)
+_PINCH = np.array([[0.0, 0.12], [0.155, 0.0]], dtype=np.float64)
+_LEFT_FRONT = np.array([[0.13, 0.10]], dtype=np.float64)
+_FRONT_WALL = np.array([[0.13, 0.0]], dtype=np.float64)
+_SIDE_NEAR = np.array([[0.0, 0.14]], dtype=np.float64)
+_DYN_PASSED_RIGHT = [(0.6, -0.15, -0.8, 0.0, 0.18)]
+_DYN_HEAD_ON = [(0.6, 0.0, -0.8, 0.0, 0.18)]
+
+
+def _filter_once(shield, v_nom, w_nom, pts, now_sec=None, dyn=None):
+    kwargs = {"dt": 0.1, "scan_pts_sensor": pts, "dynamic_obstacles": dyn}
+    if now_sec is not None:
+        kwargs["now_sec"] = now_sec
+    return shield.filter(v_nom, w_nom, **kwargs)
+
+
+def test_slew_bounds_never_force_motion_into_breached_barrier():
+    """#1: right after driving at 0.2 m/s, a breached front barrier must still be able to stop the robot;
+    the per-tick v slew box (a hard limit, while CBF rows are soft) must not keep it driving forward."""
+    fresh = _filter_once(DiscreteSoftCBFShield(), 0.2, 0.0, _PINCH)
+    assert fresh.min_h_static < 0.0 and fresh.v < 0.0  # precondition: breached, fresh shield backs away
+
+    shield = DiscreteSoftCBFShield()
+    _filter_once(shield, 0.2, 0.0, _OPEN, now_sec=100.0)
+    res = _filter_once(shield, 0.2, 0.0, _PINCH, now_sec=100.1)
+    assert res.lateral_singularity > 0.15  # slew box branch is active
+    assert res.v <= 1e-6, f"slew box forced forward motion into breached front wall: v={res.v:.4f}"
+
+
+def test_post_deadzone_recheck_rejects_new_violation_on_satisfied_row():
+    """#2: a deadzone boost may not break a row the CBF output satisfied, even if another row has slack."""
+    shield = DiscreteSoftCBFShield()
+    # Row 0: w <= -0.05 (CBF output w = 0 violates it by 0.05, i.e. slack in use).
+    # Row 1: v <= 0.02  (CBF output v = 0 satisfies it).
+    shield._last_A = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+    shield._last_b = np.array([-0.05, 0.02], dtype=np.float64)
+
+    v_safe, w_safe = shield.enforce_post_deadzone_safety(0.06, 0.0, 0.0, 0.0)
+
+    assert v_safe <= 0.02 + 1e-6, f"deadzone boost broke satisfied row v <= 0.02: v={v_safe:.4f}"
+    assert w_safe <= 0.0 + 1e-6, f"row w <= -0.05 got worse than the CBF output: w={w_safe:.4f}"
+
+
+@pytest.mark.parametrize(
+    "hist_cmd, hist_pts, hist_dyn, probe_cmd, probe_pts, probe_dyn",
+    [
+        # stale slew/rate anchor on v (drove at 0.2 m/s in the open)
+        ((0.2, 0.0), _OPEN, None, (0.2, 0.0), _PINCH, None),
+        # stale slew/rate anchor on w (turned left at +0.55 rad/s in the open)
+        ((0.0, 0.55), _OPEN, None, (0.0, 0.0), _LEFT_FRONT, None),
+        # stale reverse hysteresis (backed away from a front wall)
+        ((0.0, 0.0), _FRONT_WALL, None, (0.15, 0.0), _SIDE_NEAR, None),
+        # stale tangential-steer sign (dodged an obstacle passing on the right)
+        ((0.15, 0.0), _OPEN, _DYN_PASSED_RIGHT, (0.15, 0.0), _OPEN, _DYN_HEAD_ON),
+    ],
+    ids=["slew_v", "slew_w", "reverse_hysteresis", "tangential_sign"],
+)
+def test_stale_shield_history_is_ignored_after_control_gap(
+    hist_cmd, hist_pts, hist_dyn, probe_cmd, probe_pts, probe_dyn
+):
+    """#3: after a 5 s gap (controller ran other states), the shield must behave exactly like a fresh one."""
+    fresh = _filter_once(DiscreteSoftCBFShield(), probe_cmd[0], probe_cmd[1], probe_pts, dyn=probe_dyn)
+
+    shield = DiscreteSoftCBFShield()
+    _filter_once(shield, hist_cmd[0], hist_cmd[1], hist_pts, now_sec=100.0, dyn=hist_dyn)
+    stale = _filter_once(shield, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.0, dyn=probe_dyn)
+
+    assert abs(stale.v - fresh.v) < 1e-9 and abs(stale.w - fresh.w) < 1e-9, (
+        f"stale history leaked: stale=({stale.v:.4f}, {stale.w:.4f}) fresh=({fresh.v:.4f}, {fresh.w:.4f})"
+    )
+
+
+def test_recent_shield_history_still_applies_within_one_control_period():
+    """#3 guard: the intended 1-tick memories (reverse hysteresis, tangential sign) must survive a normal tick."""
+    hyst = DiscreteSoftCBFShield()
+    first = _filter_once(hyst, 0.0, 0.0, _FRONT_WALL, now_sec=100.0)
+    assert first.v < 0.0  # precondition: backed away
+    nxt = _filter_once(hyst, 0.15, 0.0, _SIDE_NEAR, now_sec=100.1)
+    assert abs(nxt.v) <= 1e-6, f"reverse hysteresis should hold v = 0 for one tick, got v={nxt.v:.4f}"
+
+    tan = DiscreteSoftCBFShield()
+    _filter_once(tan, 0.15, 0.0, _OPEN, now_sec=100.0, dyn=_DYN_PASSED_RIGHT)
+    nxt_tan = _filter_once(tan, 0.15, 0.0, _OPEN, now_sec=100.1, dyn=_DYN_HEAD_ON)
+    assert nxt_tan.w > 0.0, f"tangential sign memory (+1, left) should persist for one tick, got w={nxt_tan.w:.4f}"
+
+
+def test_controller_forwards_ros_time_so_stale_shield_history_expires():
+    """#3 integration: RecoveryController._apply_cbf_safety_shield must pass now_sec to the shield."""
+    ctrl = RecoveryController.__new__(RecoveryController)
+    ctrl.odom_initialized = True
+    ctrl.cbf_inner_loop_hz = 10.0
+    ctrl.semantic_cache = SemanticObjectCache()
+    ctrl.current_x, ctrl.current_y, ctrl.current_theta = 0.0, 0.0, 0.0
+    ctrl.latest_raw_ranges = []
+    ctrl.latest_scan_angle_min = 0.0
+    ctrl.latest_scan_angle_increment = 2.0 * math.pi / 360.0
+    ctrl.latest_scan_pose = None
+    ctrl.latest_dynamic_tracks = []
+    ctrl.waypoint_stack = collections.deque([Waypoint(0.0, 0.0, 0.0)])
+    ctrl.latest_cbf_result = None
+    ctrl.cbf_shield = DiscreteSoftCBFShield()
+
+    ctrl.latest_scan_pts = _OPEN
+    ctrl._apply_cbf_safety_shield(0.2, 0.0, now_sec=100.0)
+    ctrl.latest_scan_pts = _PINCH
+    v_out, w_out = ctrl._apply_cbf_safety_shield(0.2, 0.0, now_sec=105.0)
+
+    fresh = _filter_once(DiscreteSoftCBFShield(), 0.2, 0.0, _PINCH)
+    assert abs(v_out - fresh.v) < 1e-9 and abs(w_out - fresh.w) < 1e-9, (
+        f"controller did not expire stale shield history: got ({v_out:.4f}, {w_out:.4f}) "
+        f"fresh ({fresh.v:.4f}, {fresh.w:.4f})"
+    )
