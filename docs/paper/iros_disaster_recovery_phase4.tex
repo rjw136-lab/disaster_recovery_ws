@@ -9,17 +9,17 @@
 \usepackage{mathptmx}
 \ifXeTeX
   \usepackage{kotex}
-  \setmainfont{Nimbus Roman}
-  \setsansfont{Nimbus Sans}
-  \setmonofont[Scale=0.88]{Nimbus Mono PS}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic] % Times (IEEE)
+  \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic] % Helvetica
+  \setmonofont{texgyrecursor}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic] % Courier
   \setmainhangulfont[Scale=0.92]{Noto Serif CJK KR}
   \setsanshangulfont[Scale=0.92]{Noto Sans CJK KR}
 \else
   \ifLuaTeX
     \usepackage{luatexko}
-    \setmainfont{Nimbus Roman}
-    \setsansfont{Nimbus Sans}
-    \setmonofont[Scale=0.88]{Nimbus Mono PS}
+    \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic] % Times (IEEE)
+    \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic] % Helvetica
+    \setmonofont{texgyrecursor}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic] % Courier
     \setmainhangulfont[Scale=0.92]{Noto Serif CJK KR}
     \setsanshangulfont[Scale=0.92]{Noto Sans CJK KR}
   \else
@@ -553,7 +553,7 @@ Table~\ref{tab:sim_150_per_scenario}의 150-Trial 배치와는 별도로, 동적
 % =============================================================================
 \section{논의 및 한계점 (Discussion \& Limitations)}
 
-Sim-to-Real 과장을 배제하기 위해 다음 7대 한계를 명시한다: (1) \textbf{실차 정량 다회 벤치마크 및 모듈별 절제 미수행}—본문의 $84.0\%$, $77.5\%$/$98.3\%$, $10/10$ 수치는 Gazebo 11 시뮬레이션 실측치이며, 실물 로봇에서는 RPi 4 ONNX 지연 실측과 1차 실내 주행 점검까지 완료되었고 다회차 필드 성공률, RPi 4 장시간 CBF-QP/Rolling A* 지연 로깅 및 안전 모듈별 개별(leave-one-out) 절제 분석은 향후 과제다; (2) \textbf{ArUco 도킹 정량 검증 미수행}—단일 ArUco 도킹 모듈은 구현되었으나 모든 다회 정량 벤치마크가 \texttt{use\_aruco\_docking=false} 조건에서 수행되어 도킹 성공률·종말 자세 오차·소요시간 정량 평가는 향후 과제다. 또한 도킹 모듈은 \texttt{/cmd\_vel}에 속도 명령을 직접 발행하므로 도킹 구간에서는 CBF-QP 안전 필터와 LiDAR 가드를 거치지 않는다; (3) \textbf{비주기 보행자 예측 및 위상 분산}—2-모델 IMM은 급선회·사회적 상호작용을 갖는 비주기 보행자 예측에 한계가 있으며, 조화 예측 오차 검증 역시 이상적 정현파 합성 조건에 국한되고 Gazebo 동적 플러그인의 전역 시뮬레이션 시각 위상 분산이 존재한다; (4) \textbf{초고속 장애물 물리 한계}—로봇 최대 속도($0.15$--$0.20\,\text{m/s}$) 대비 $2.8$--$3.0$배 이상 고속 접근하는 장애물은 제동 한계로 회피가 제한된다; (5) \textbf{단절 후 신규 비전 탐지 불가}—단절 전 캐시 객체와 온보드 MQ-2 인터페이스 외에 단절 이후 신규 등장하는 조난자·저상 물체는 Host \texttt{YOLO26n} 중단으로 탐지할 수 없다; (6) \textbf{등방성 원형 가스 모델 및 실물 가스·\texttt{mq2\_escape} 검증 제약}—시뮬레이션의 원형 가스 구역($r=0.55\,\text{m}$)은 등방성 근사이며 실제 실내 기류·부력에 따른 비대칭 확산 플룸을 반영하지 못한다. 또한 실물 MQ-2·ADS1115 하드웨어 결선은 완료되었으나 실내 안전 제약상 실물 가스 살포 및 \texttt{mq2\_escape} 다회 발동 검증은 수행하지 못하였으며, 향후 안전 대체 기체(에탄올 증기 등)와 실시간 가스 분포 매핑(GDM)으로 확장해야 한다; (7) \textbf{비대응 배치·버전 혼재 및 실시간성}—Table~\ref{tab:sim_150_summary}의 Proposed와 비교군은 잔해 배치가 다른 비대응 배치이며(재사용 고정 잔해 기반 대응 재실험은 향후 과제), Table~\ref{tab:100trial_and_ablation}과 통합 배치는 클린 배치와 다른 제어기 버전으로 수행되었다. 가속 시뮬레이션의 \texttt{ctrl\_hz}는 클린 150회 중 $27$회에서 $10\,\text{Hz}$ 미만으로 떨어졌다.
+Sim-to-Real 과장을 배제하기 위해 다음 7대 한계를 명시한다: (1) \textbf{실차 정량 다회 벤치마크 및 모듈별 절제 미수행}—본문의 $84.0\%$, $77.5\%$/$98.3\%$, $10/10$ 수치는 Gazebo 11 시뮬레이션 실측치이며, 실물 로봇에서는 RPi 4 ONNX 지연 실측과 1차 실내 주행 점검까지 완료되었고 다회차 필드 성공률, RPi 4 장시간 CBF-QP/Rolling A* 지연 로깅 및 안전 모듈별 개별(leave-one-out) 절제 분석은 향후 과제다. 특히 시맨틱 A* 비용은 3-Ch Semantic-RL이 이를 사용하지 않고도 시맨틱 10-Trial $10/10$을 달성하였으므로 단독 기여가 검증되지 않았다; (2) \textbf{ArUco 도킹 정량 검증 미수행}—단일 ArUco 도킹 모듈은 구현되었으나 모든 다회 정량 벤치마크가 \texttt{use\_aruco\_docking=false} 조건에서 수행되어 도킹 성공률·종말 자세 오차·소요시간 정량 평가는 향후 과제다. 또한 도킹 모듈은 \texttt{/cmd\_vel}에 속도 명령을 직접 발행하므로 도킹 구간에서는 CBF-QP 안전 필터와 LiDAR 가드를 거치지 않는다; (3) \textbf{비주기 보행자 예측 및 위상 분산}—2-모델 IMM은 급선회·사회적 상호작용을 갖는 비주기 보행자 예측에 한계가 있으며, 조화 예측 오차 검증 역시 이상적 정현파 합성 조건에 국한되고 Gazebo 동적 플러그인의 전역 시뮬레이션 시각 위상 분산이 존재한다; (4) \textbf{초고속 장애물 물리 한계}—로봇 최대 속도($0.15$--$0.20\,\text{m/s}$) 대비 $2.8$--$3.0$배 이상 고속 접근하는 장애물은 제동 한계로 회피가 제한된다; (5) \textbf{단절 후 신규 비전 탐지 불가}—단절 전 캐시 객체와 온보드 MQ-2 인터페이스 외에 단절 이후 신규 등장하는 조난자·저상 물체는 Host \texttt{YOLO26n} 중단으로 탐지할 수 없다; (6) \textbf{등방성 원형 가스 모델 및 실물 가스·\texttt{mq2\_escape} 검증 제약}—시뮬레이션의 원형 가스 구역($r=0.55\,\text{m}$)은 등방성 근사이며 실제 실내 기류·부력에 따른 비대칭 확산 플룸을 반영하지 못한다. 또한 실물 MQ-2·ADS1115 하드웨어 결선은 완료되었으나 실내 안전 제약상 실물 가스 살포 및 \texttt{mq2\_escape} 다회 발동 검증은 수행하지 못하였으며, 향후 안전 대체 기체(에탄올 증기 등)와 실시간 가스 분포 매핑(GDM)으로 확장해야 한다; (7) \textbf{비대응 배치·버전 혼재 및 실시간성}—Table~\ref{tab:sim_150_summary}의 Proposed와 비교군은 잔해 배치가 다른 비대응 배치이며(재사용 고정 잔해 기반 대응 재실험은 향후 과제), Table~\ref{tab:100trial_and_ablation}과 통합 배치는 클린 배치와 다른 제어기 버전으로 수행되었다. 가속 시뮬레이션의 \texttt{ctrl\_hz}는 클린 150회 중 $27$회에서 $10\,\text{Hz}$ 미만으로 떨어졌다.
 
 % =============================================================================
 % VII. 결론 (Conclusion)
