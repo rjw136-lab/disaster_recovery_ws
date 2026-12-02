@@ -94,12 +94,18 @@ class Waypoint:
 
 
 def normalize_angle(angle: float) -> float:
-    """Normalize angle to [-pi, pi]."""
-    while angle > math.pi:
-        angle -= 2.0 * math.pi
-    while angle < -math.pi:
-        angle += 2.0 * math.pi
-    return angle
+    """Normalize angle to [-pi, pi]; NaN for a non-finite angle."""
+    if -math.pi <= angle <= math.pi:
+        return angle
+    if not math.isfinite(angle):
+        # The former while-loop never returned for +/-inf (N1).
+        return math.nan
+    # One wrap covers every call site (atan2 results, heading differences, scan angles) and keeps the
+    # former loop's arithmetic bit for bit; larger angles reduce in O(1) instead of O(|angle|) steps.
+    wrapped = angle - 2.0 * math.pi if angle > 0.0 else angle + 2.0 * math.pi
+    if -math.pi <= wrapped <= math.pi:
+        return wrapped
+    return math.atan2(math.sin(angle), math.cos(angle))
 
 
 def apply_motor_deadzone(

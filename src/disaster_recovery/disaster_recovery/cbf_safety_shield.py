@@ -664,6 +664,11 @@ class DiscreteSoftCBFShield:
 
         self.w_v = float(w_v)
         self.w_w = float(w_w)
+        for name, weight in (("w_v", self.w_v), ("w_w", self.w_w)):
+            if not (math.isfinite(weight) and weight > 0.0):
+                # Q must be positive definite (R12): 0 divides by zero in the PDAS Newton step, NaN/inf
+                # make the solver ignore every CBF row, and a negative weight makes the QP non-convex.
+                raise ValueError(f"{name} must be a positive finite QP weight, got {weight!r}")
         self.slip_margin_mps = float(slip_margin_mps)
         self.a_o_max_dynamic = float(a_o_max_dynamic)
         self.dynamic_graze_buffer_m = float(dynamic_graze_buffer_m)
@@ -1021,6 +1026,9 @@ class DiscreteSoftCBFShield:
           - Dropouts (<= 0 / inf / nan) on latched rays hold last_r (actual armed distance,
             not blind 0.12 m); TTL decrements once the robot moves/rotates away from the
             armed pose (>= 0.03 m or >= 0.08 rad).
+        TTL counts latched filter() calls (control ticks with update_stats), not seconds or scans:
+        6 ticks are 0.6 s, about 3 LDS-01 scans at 5 Hz, at the default 10 Hz control rate, so the
+        value must be rescaled if cbf_inner_loop_hz changes (R15).
         """
         n = ranges.shape[0]
         if self._near_ray_ttl is None or self._near_ray_ttl.shape[0] != n:
@@ -1110,7 +1118,7 @@ class DiscreteSoftCBFShield:
         scan_pose: Optional[Tuple[float, float, float]] = None,
         dynamic_obstacles: Optional[Sequence[Any]] = None,
         ch1_obstacles: Optional[Sequence[Tuple[float, float, float]]] = None,
-        ch2_hazards: Optional[Sequence[Tuple[float, float, float]]] = None,
+        ch2_hazards: Optional[Sequence[Tuple[Any, ...]]] = None,
         lifo_waypoints: Optional[Sequence[Any]] = None,
         safe_escape_wp: Optional[Tuple[float, float]] = None,
         use_near_latch: bool = False,
@@ -1229,7 +1237,9 @@ class DiscreteSoftCBFShield:
                 if not (math.isfinite(hx_f) and math.isfinite(hy_f) and math.isfinite(hr_f)):
                     self._last_obstacle_unplaceable = True
                     continue
-                allow_mq2 = bool(item[3]) if len(item) >= 4 else True
+                # Only GAS_HAZARD entries may hand the robot over to the MQ-2 escape. An entry without the
+                # flag is an unknown class and keeps its ordinary Ch2 row (R10).
+                allow_mq2 = bool(item[3]) if len(item) >= 4 else False
                 is_local_mq2 = bool(item[4]) if len(item) >= 5 else False
                 dxw = hx_f - rx_f
                 dyw = hy_f - ry_f
@@ -1428,6 +1438,11 @@ class DiscreteSoftCBFShield:
                 eps_dt_slip = d * (base_rate + amax_arr * dt_use)
                 # Grazing guard: d*(...) vanishes as d -> 0, so enforce an absolute floor
                 # on dynamic rows only (static rows and QP dimensions are unchanged).
+                # R9: the floor is a length (m) while the row is in m^2/s, so it acts as an empirical
+                # constant margin tuned with it (#43). In the sim/real profiles it is 0.080-0.088 and
+                # exceeds d * rate for d < 0.9-1.0 m, i.e. for every nearby dynamic obstacle. A
+                # unit-consistent max(d, floor) * rate would cut that margin ~2.5x at d = 0.4 m and
+                # needs retuning (troubleshooting #49).
                 if dyn_start < n_obs:
                     v_rel_cap = (
                         self.v_max + abs(s_k) * self.w_max + self.a_o_max_dynamic * dt_use
@@ -1534,7 +1549,7 @@ class DiscreteSoftCBFShield:
         scan_pose: Optional[Tuple[float, float, float]] = None,
         dynamic_obstacles: Optional[Sequence[Any]] = None,
         ch1_obstacles: Optional[Sequence[Tuple[float, float, float]]] = None,
-        ch2_hazards: Optional[Sequence[Tuple[float, float, float]]] = None,
+        ch2_hazards: Optional[Sequence[Tuple[Any, ...]]] = None,
         lifo_waypoints: Optional[Sequence[Any]] = None,
         safe_escape_wp: Optional[Tuple[float, float]] = None,
         update_stats: bool = True,
@@ -1554,6 +1569,10 @@ class DiscreteSoftCBFShield:
         obstacle whose position or radius is NaN/inf, returns a stop (0, 0); a NaN/inf dynamic-obstacle
         velocity or covariance, or MQ-2 escape waypoint, is replaced by a conservative value.
         LiDAR NaN/inf ranges are ordinary no-return rays and are filtered as before.
+
+        ch2_hazards: world-frame (x, y, r, is_gas, is_local_mq2) entries. is_gas lets the MQ-2 LIFO
+        escape replace the zone's Ch2 row deep inside it; is_local_mq2 marks an onboard MQ-2 trigger.
+        Missing flags are False, so a bare (x, y, r) zone always keeps its ordinary Ch2 row.
         """
         t0 = time.perf_counter()
 

@@ -656,7 +656,9 @@ def test_mq2_ch2_inside_lifo_escape_exception_branch():
 
     # Robot at (2.0, 0.0, yaw=0.0) facing +x (deeper into gas), while LIFO stack has safe WP behind at (1.0, 0.0)
     lifo_wps = [(0.0, 0.0), (1.0, 0.0), (1.95, 0.0)]
-    ch2_gas = [(2.0, 0.0, 0.55)]  # Onboard MQ-2 registered right at robot's current pose (h < 0!)
+    # Onboard MQ-2 registered right at robot's current pose (h < 0!). The gas flags must be explicit:
+    # a bare (x, y, r) zone is not gas and never escapes (R10, #49).
+    ch2_gas = [(2.0, 0.0, 0.55, True, True)]
 
     # Case 1: Facing away from w_safe (1.0, 0.0) -> must NOT run forward; pivots toward w_safe
     res_away = shield.filter(
@@ -1448,3 +1450,41 @@ def test_fail_safe_stop_is_not_undone_by_post_deadzone_recheck():
     res = shield.filter(_NAN, 0.0, dt=0.1, scan_pts_sensor=left_front, now_sec=100.2)
     assert (res.v, res.w) == (0.0, 0.0), f"NaN command not stopped: ({res.v:.4f}, {res.w:.4f})"
     assert shield.enforce_post_deadzone_safety(0.0, 0.0, res.v, res.w) == (0.0, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# R10 / R12 (#49): input defaults and configuration guards. The controller always passes
+# 5-tuple hazards and positive weights, so its behaviour is unchanged.
+# ---------------------------------------------------------------------------
+def test_hazard_without_gas_flag_is_not_treated_as_gas():
+    """R10: a hazard given as (x, y, r) defaulted to an MQ-2 gas zone, so deep inside a person or
+    AUDIO_DISTRESS zone the shield dropped its Ch2 row for the LIFO escape. Unknown class means not gas."""
+
+    def run(hazard):
+        return DiscreteSoftCBFShield().filter(
+            0.0,
+            0.0,
+            rx=0.0,
+            ry=0.0,
+            rth=0.0,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch2_hazards=[hazard],
+            lifo_waypoints=[(-1.0, 0.0)],
+        )
+
+    assert run((0.0, 0.0, 0.6, True, False)).mq2_escape_active  # precondition: a gas zone here escapes
+    bare = run((0.0, 0.0, 0.6))
+    non_gas = run((0.0, 0.0, 0.6, False, False))
+    assert not bare.mq2_escape_active, "hazard without the gas flag triggered the MQ-2 escape"
+    assert (bare.v, bare.w) == (non_gas.v, non_gas.w)
+
+
+@pytest.mark.parametrize("value", [0.0, -0.05, _NAN, _INF])
+@pytest.mark.parametrize("weight", ["w_v", "w_w"])
+def test_qp_weights_must_be_positive_and_finite(weight, value):
+    """R12: Q = diag(w_v, w_w) must be positive definite. w_w = 0 raised ZeroDivisionError in the PDAS
+    Newton step at a wall, NaN/inf weights silently ignored the CBF rows (v = +0.20 toward a wall 0.17 m
+    ahead), and negative weights made the QP non-convex. Reject such a configuration at construction."""
+    with pytest.raises(ValueError, match=weight):
+        DiscreteSoftCBFShield(**{weight: value})

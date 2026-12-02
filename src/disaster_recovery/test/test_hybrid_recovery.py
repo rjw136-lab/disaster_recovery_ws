@@ -285,3 +285,43 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     v, w = policy.predict(lds_ranges, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0, 0.06, 0.0, step_norm=0.2)
     assert math.isfinite(v) and math.isfinite(w)
     assert -0.10 <= v <= 0.20 and -0.65 <= w <= 0.65
+
+
+def _rl_context_wrap_angle(a):
+    from disaster_recovery.rl_context_policy import _wrap_angle
+
+    return _wrap_angle(a)
+
+
+@pytest.mark.parametrize(
+    "wrap", [normalize_angle, _rl_context_wrap_angle], ids=["controller_normalize_angle", "rl_context_wrap_angle"]
+)
+def test_angle_wrap_is_bounded_and_keeps_single_wrap_results(wrap):
+    """N1 (#49): the while-loop wraps never returned for +/-inf and took O(|angle|) steps on huge values,
+    which would freeze the odometry callback. Every call site passes at most one wrap (atan2 results,
+    differences of two headings, scan angles in [0, 2*pi)); those results must stay bit-identical."""
+    import threading
+
+    out = {}
+
+    def _run():
+        out["big"] = wrap(1.0e12)
+        out["pos_inf"] = wrap(float("inf"))
+        out["neg_inf"] = wrap(float("-inf"))
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout=1.0)
+    assert not th.is_alive(), "angle wrap did not return within 1 s (unbounded loop)"
+    # 1e12 rad wrapped to (-pi, pi], computed offline with 60-digit decimal pi.
+    assert math.isclose(out["big"], -0.657624759136786467, abs_tol=1e-9)
+    assert math.isnan(out["pos_inf"]) and math.isnan(out["neg_inf"]) and math.isnan(wrap(float("nan")))
+
+    # One wrap: the same arithmetic as the former loop (a -/+ 2*pi), so existing behaviour is unchanged.
+    rng = np.random.default_rng(49)
+    angles = rng.uniform(-3.0 * math.pi + 1e-6, 3.0 * math.pi - 1e-6, 4000).tolist()
+    angles += [0.0, math.pi, -math.pi, 2.0 * math.pi, -2.0 * math.pi]
+    angles += [math.nextafter(math.pi, 4.0), math.nextafter(-math.pi, -4.0)]
+    for a in angles:
+        want = a - 2.0 * math.pi if a > math.pi else (a + 2.0 * math.pi if a < -math.pi else a)
+        assert wrap(a) == want, f"wrap({a!r}) = {wrap(a)!r}, the former loop gave {want!r}"
