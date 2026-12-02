@@ -228,7 +228,7 @@ stateDiagram-v2
   - 수렴 기준: $`\lvert Z - 0.20\rvert \le 0.02\,\text{m}`$, $`\lvert X\rvert \le 0.02\,\text{m}`$, $`\lvert\text{yaw}\rvert \le 0.05\,\text{rad}`$ 10프레임 연속 만족 시 완료 (`use_aruco_docking`은 시뮬 YAML 기본 `false`, `sim.py --yolo` 및 실차 프로파일 `true`).
   - 타임아웃 백업: 마커 미감지 시 10.0 s 후 정지 및 `MISSION_COMPLETE` 전이 (제어기 12.0 s 2차 백업).
   - 즉시 취소·지연 방어: 하트비트 복구·백업 타임아웃·에피소드 리셋 시 `cancel_aruco_docking()`(`/aruco/dock_trigger=False`)을 발행해 `aruco_docking.py`를 즉시 정지시키고, 비도킹 상태의 지연 `/aruco/dock_complete`는 무시한다.
-  - 카메라 내부 파라미터 방어: 비유효 `/camera/camera_info`(0/NaN) 무시 및 해상도 비례 intrinsics 자동 스케일링(`_get_effective_intrinsics`)을 적용한다.
+  - 카메라 내부 파라미터 방어: 비유효 `/camera/camera_info`(초점거리 0 이하 또는 NaN·Inf인 K) 무시 및 해상도 비례 intrinsics 자동 스케일링(`_get_effective_intrinsics`)을 적용한다.
 
 ---
 
@@ -669,7 +669,7 @@ $$
 - **통신 단절 캐시 동작 및 intrinsics 스케일링**:
   - Outbound 중 Host PC의 `YOLO26n` + `semantic_map_node`가 `/semantic_map/cached_objects`로 온보드 `SemanticObjectCache`에 실시간 백업해 단절 후에도 조난자(`r=0.55 m`)·저상 장애물(`Ch1`)·가스(`Ch2`) 좌표가 유지된다.
   - 복귀 중 신규 유독가스는 온보드 MQ-2(`/gas/level`)가 [`cb_gas()`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2849-L2865)로 즉시 추가한다.
-  - `semantic_map_node.py` 및 `semantic_mapper_core.py`는 비유효 `camera_info`(0/NaN) 무시 및 해상도 비례 자동 스케일링(`CameraIntrinsics.scaled`, `vertical_margin_px` 비례 보정)을 적용한다.
+  - `semantic_map_node.py` 및 `semantic_mapper_core.py`는 비유효 `camera_info`(초점거리 0 이하 또는 NaN·Inf인 K) 무시 및 해상도 비례 자동 스케일링(`CameraIntrinsics.scaled`, `vertical_margin_px` 비례 보정)을 적용한다.
 
 ```mermaid
 sequenceDiagram
@@ -1103,7 +1103,7 @@ Host AI 파라미터 (`host_ai_pipeline` 기본값): `yolo_max_fps=15.0`, `whisp
 | :--- | :--- |
 | 실차 실내 주행 시 차체 측면 근접 횡방향 제자리 진동(lateral stall)·열린 코너 A\* 기아(starvation) 및 데드존 보상 후 CBF 침범 (`03bd890`) | `cbf_safety_shield.py`에 2-Circle 횡방향 특이점 완화(`lateral_singularity`)·회복 광선 래치 즉시 해제·`enforce_post_deadzone_safety()` 추가, `local_grid_planner.py`에 2D 분리형 거리 변환 가속·열린 공간 `soft_cost=5.0` 제거·`hard_deadline`/trailing breadcrumb 예산 분리·`ROTATE_ALIGN` 히스테리시스·side-pin/oscillation 탈출 적용, `recovery_controller.py`에 열린 코너 RL-A\* 조향 상쇄 가드 반영 (`test_lateral_stall_fixes.py` `6/6`, `test_real_field_fixes.py` `9/9 PASS`) |
 | 하트비트 복구·백업 타임아웃 후 ArUco 도킹 잔존 회전 및 비도킹 상태 지연 `/aruco/dock_complete` 오전이 (`03bd890`, `5876fda`) | `recovery_controller.py`에 `cancel_aruco_docking()`(`/aruco/dock_trigger=False`) 발행 및 비도킹 상태 지연 `/aruco/dock_complete` 무시 가드 추가, `aruco_docking.py`에서 `False` 트리거 수신 시 즉시 `Twist(0, 0)` 정지 및 재트리거 허용 |
-| IMX219 640×480 크롭 모드 ArUco 3D 거리 축소 오차·Wi-Fi 카메라 대역폭 병목 및 미캘리브레이션 `camera_info` 취약성 (`5876fda`, `b74457e`) | ArUco 마커 규격 `10.0 cm` (`0.10 m`) 시뮬·실차 통일, `camera_ros` Full-FOV 2×2 비닝(`sensor_mode:=1640:1232`, `640×480 @ 15 FPS`, `jpeg_quality:=70`, `camera_info_url -> imx219_640x480_fullfov.yaml`, `fx=530.0 px`) 전환, `aruco_docking.py`·`semantic_map_node.py`의 0/NaN `camera_info` 무시 및 해상도 비례 intrinsics 자동 스케일링 적용 ([`docs/TROUBLESHOOTING_REPORT.md`](docs/TROUBLESHOOTING_REPORT.md)) |
+| IMX219 640×480 크롭 모드 ArUco 3D 거리 축소 오차·Wi-Fi 카메라 대역폭 병목 및 미캘리브레이션 `camera_info` 취약성 (`5876fda`, `b74457e`) | ArUco 마커 규격 `10.0 cm` (`0.10 m`) 시뮬·실차 통일, `camera_ros` Full-FOV 2×2 비닝(`sensor_mode:=1640:1232`, `640×480 @ 15 FPS`, `jpeg_quality:=70`, `camera_info_url -> imx219_640x480_fullfov.yaml`, `fx=530.0 px`) 전환, `aruco_docking.py`·`semantic_map_node.py`의 비유효(초점거리 0 이하 또는 NaN·Inf) `camera_info` 무시 및 해상도 비례 intrinsics 자동 스케일링 적용 ([`docs/TROUBLESHOOTING_REPORT.md`](docs/TROUBLESHOOTING_REPORT.md)) |
 | Phase 3 150-Trial 근접 `lidar_collision` 53건 및 동적 교차·왕복 회피 부재 (`crossfire 0/10`) | Phase 4 **2-Circle Soft CBF-QP**(`0.424 ms`) + **5 Hz/10 Hz CV+Harmonic IMM** + 기하 조건부 **2D 시공간 측면 레인 스케줄러(`CrossingLaneScheduler`) · 축방향 스윕 연성 비용맵(`w_band=3.8`)** 통합 → `Step B-4` 100-Trial **`89/100`** (Gate 1 `30/40`, Gate 2 `59/60` 충돌 `0/60`) |
 | 정적 시맨틱 월드에서 사선 벽체 조각의 동적 오탐(`max_dyn=2`) 및 구역 HOLD 기아 위험 | Option 1 **정적 벽체 조각 공선성 필터(`_is_static_wall_fragment`)** · 회전 순변위 게이트(`>= 0.25 m`) 및 `CrossingLaneScheduler` 구역 누적 HOLD 상한(`14.0 s`)·쿨다운(`4.0 s`) 도입 → 시맨틱 **`phase4_sim 10/10` · `phase4_real 10/10` (동적 오탐 `0`)** 및 Gate 1 **`31/40` (충돌 `8 → 6`)** |
 | 시맨틱 미션에서 `mq2_escape` 외곽 패딩 오발동·현 관통·후방 조난자 `sem_prox` 포화·초근접 광선 누락 | `mq2_escape` 클래스(`GAS_HAZARD`)·내부 반경 분리 및 현 관통 금지, 후방 방향 `sem_prox` 감쇠, `0 < r < 0.120 m` 초근접 광선 클램프·래치, `cb_reset_episode` 원자적 초기화 적용 → 시맨틱 위반 `0/0/0`, `mq2=0` |
