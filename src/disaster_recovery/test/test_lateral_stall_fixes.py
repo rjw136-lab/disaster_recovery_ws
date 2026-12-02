@@ -800,6 +800,35 @@ def test_recent_shield_history_still_applies_within_one_control_period():
     assert nxt_tan.w > 0.0, f"tangential sign memory (+1, left) should persist for one tick, got w={nxt_tan.w:.4f}"
 
 
+@pytest.mark.parametrize(
+    "hist_cmd, hist_pts, hist_dyn, probe_cmd, probe_pts, probe_dyn",
+    [
+        ((0.0, 0.0), _FRONT_WALL, None, (0.15, 0.0), _SIDE_NEAR, None),
+        ((0.15, 0.0), _OPEN, _DYN_PASSED_RIGHT, (0.15, 0.0), _OPEN, _DYN_HEAD_ON),
+    ],
+    ids=["reverse_hysteresis", "tangential_sign"],
+)
+def test_fail_safe_tick_after_control_gap_does_not_revive_stale_memories(
+    hist_cmd, hist_pts, hist_dyn, probe_cmd, probe_pts, probe_dyn
+):
+    """#3 x R5 (#48): a NaN-command fail-safe tick is a control tick too. After a 5 s gap it must expire
+    the pre-gap memories, not just refresh the clock and make them look one tick old."""
+    nan = float("nan")
+    ref = DiscreteSoftCBFShield()  # same fail-safe tick, no pre-gap history
+    _filter_once(ref, nan, 0.0, probe_pts, now_sec=105.0, dyn=probe_dyn)
+    want = _filter_once(ref, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.1, dyn=probe_dyn)
+
+    shield = DiscreteSoftCBFShield()
+    _filter_once(shield, hist_cmd[0], hist_cmd[1], hist_pts, now_sec=100.0, dyn=hist_dyn)
+    _filter_once(shield, nan, 0.0, probe_pts, now_sec=105.0, dyn=probe_dyn)
+    got = _filter_once(shield, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.1, dyn=probe_dyn)
+
+    assert abs(got.v - want.v) < 1e-9 and abs(got.w - want.w) < 1e-9, (
+        f"pre-gap memory revived by the fail-safe tick: got=({got.v:.4f}, {got.w:.4f}) "
+        f"want=({want.v:.4f}, {want.w:.4f})"
+    )
+
+
 def test_controller_forwards_ros_time_so_stale_shield_history_expires():
     """#3 integration: RecoveryController._apply_cbf_safety_shield must pass now_sec to the shield."""
     ctrl = RecoveryController.__new__(RecoveryController)

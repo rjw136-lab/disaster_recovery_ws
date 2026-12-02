@@ -88,10 +88,13 @@ def compute_alpha(gamma: float, dt: float) -> float:
 
 
 def max_eigenvalue_2x2(cov_2x2: np.ndarray) -> float:
-    """Closed-form largest eigenvalue of a symmetric 2x2 covariance matrix."""
+    """Closed-form largest eigenvalue of a symmetric 2x2 covariance matrix (inf if any entry is non-finite)."""
     a = float(cov_2x2[0, 0])
     b = 0.5 * (float(cov_2x2[0, 1]) + float(cov_2x2[1, 0]))
     c = float(cov_2x2[1, 1])
+    if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
+        # Unknown uncertainty must not read as zero (max(0.0, nan) == 0.0); callers saturate their padding.
+        return math.inf
     disc = math.sqrt(max(0.0, (a - c) * (a - c) + 4.0 * b * b))
     return max(0.0, 0.5 * (a + c + disc))
 
@@ -274,6 +277,10 @@ def compute_kkt_residual(
             g0 += float(np.dot(pw, a0[act]))
             g1 += float(np.dot(pw, a1[act]))
 
+    if not (math.isfinite(g0) and math.isfinite(g1)):
+        # At a box face max(0.0, nan) == 0.0 would report a NaN gradient as an exact KKT point.
+        return math.inf
+
     lo0, lo1 = float(u_lo[0]), float(u_lo[1])
     hi0, hi1 = float(u_hi[0]), float(u_hi[1])
 
@@ -314,6 +321,9 @@ def solve_soft_cbf_qp_pdas(
                                + 0.5 * sum_m p_m * max(0, a_m^T u - b_m)^2
 
     where delta_m*(u) = max(0, a_m^T u - b_m) and Q = diag(w_v, w_w) > 0.
+    A, b and p_delta must be finite (build_constraints guarantees this for finite inputs).
+    A non-finite u_nom has no solution: the stop-side point of the box is returned with
+    kkt_residual = inf.
 
     Returns:
         (u_opt, iters, kkt_residual, max_slack, sum_slack_sq, num_active)
@@ -324,6 +334,10 @@ def solve_soft_cbf_qp_pdas(
     un1 = float(u_nom[1])
     lo0, lo1 = float(u_lo[0]), float(u_lo[1])
     hi0, hi1 = float(u_hi[0]), float(u_hi[1])
+
+    if not (math.isfinite(un0) and math.isfinite(un1)):
+        # Box projection would silently map NaN to a box corner (max(lo, nan) == lo, i.e. full reverse).
+        return np.array([min(hi0, max(lo0, 0.0)), min(hi1, max(lo1, 0.0))], dtype=np.float64), 0, math.inf, 0.0, 0.0, 0
 
     # Project nominal command onto box U
     u0 = min(hi0, max(lo0, un0))
@@ -554,6 +568,10 @@ class CBFResult:
     mq2_escape_target: Optional[Tuple[float, float]]
     solve_time_ms: float
     lateral_singularity: float = 0.0
+    # True when an input was NaN/inf: either the tick failed safe to (0, 0) (command, pose, or an
+    # obstacle position/radius) or a conservative substitute was used (dynamic velocity/covariance,
+    # MQ-2 escape waypoint).
+    nonfinite_input: bool = False
 
 
 class DiscreteSoftCBFShield:
@@ -690,6 +708,9 @@ class DiscreteSoftCBFShield:
         self.v_sign_reversals = 0
         self.v_stall_toggles = 0
         self.reverse_steps = 0
+        self.nonfinite_input_steps = 0
+        self._last_obstacle_unplaceable: bool = False
+        self._last_nonfinite_repaired: bool = False
         self._prev_v: Optional[float] = None
         self._prev_w: Optional[float] = None
         self._prev_nonzero_v_sign: int = 0
@@ -738,6 +759,7 @@ class DiscreteSoftCBFShield:
             "v_stall_toggle_rate_pct": 100.0 * self.v_stall_toggles / denom_trans,
             "reverse_steps": float(self.reverse_steps),
             "reverse_rate_pct": 100.0 * self.reverse_steps / denom,
+            "nonfinite_input_steps": float(self.nonfinite_input_steps),
             "mean_abs_dv": self.sum_abs_dv / denom_trans,
             "mean_abs_dw": self.sum_abs_dw / denom_trans,
             "mean_solve_ms": self.total_solve_ms / denom,
@@ -771,7 +793,11 @@ class DiscreteSoftCBFShield:
         if no safe non-chord LIFO waypoint exists.
         """
         if safe_escape_wp is not None:
-            return float(safe_escape_wp[0]), float(safe_escape_wp[1])
+            ex, ey = float(safe_escape_wp[0]), float(safe_escape_wp[1])
+            if math.isfinite(ex) and math.isfinite(ey):
+                return ex, ey
+            # A NaN/inf waypoint has no bearing: fall back to the LIFO / radial selection below.
+            self._last_nonfinite_repaired = True
 
         def _is_segment_safe(wx: float, wy: float) -> bool:
             vx = wx - rx
@@ -811,6 +837,10 @@ class DiscreteSoftCBFShield:
                     wx, wy = float(wp.x), float(wp.y)
                 else:
                     wx, wy = float(wp[0]), float(wp[1])
+                if not (math.isfinite(wx) and math.isfinite(wy)):
+                    # NaN fails every distance test yet could still win best_any_wp below.
+                    self._last_nonfinite_repaired = True
+                    continue
 
                 dist_wp = math.hypot(wx - rx, wy - ry)
                 min_clr = math.inf
@@ -907,14 +937,19 @@ class DiscreteSoftCBFShield:
             if isinstance(extra, np.ndarray) and extra.ndim == 2 and extra.shape[0] >= 2:
                 lam_max = max_eigenvalue_2x2(extra[:2, :2])
             else:
-                lam_max = max(0.0, float(extra))
+                # Kept raw: max(0.0, nan) would turn an unknown covariance into zero padding.
+                lam_max = float(extra)
         return ox, oy, vx, vy, rad, lam_max
 
     def _update_chatter_stats(self, result: CBFResult) -> None:
         self.total_steps += 1
         if result.intervened:
             self.intervention_steps += 1
-        self.sum_intervention_norm += result.intervention_norm
+        if result.nonfinite_input:
+            self.nonfinite_input_steps += 1
+        if math.isfinite(result.intervention_norm):
+            # A NaN command has no defined intervention norm; adding it would poison the episode mean.
+            self.sum_intervention_norm += result.intervention_norm
         if result.max_slack > 1e-4:
             self.slack_steps += 1
         if result.max_slack > self.max_slack_seen:
@@ -1153,6 +1188,11 @@ class DiscreteSoftCBFShield:
         )
         self._last_rear_min_m = math.inf
         self._last_lateral_singularity = 0.0
+        # R5: NaN distance tests are False, so a non-finite obstacle would silently drop out of the QP.
+        # An obstacle that cannot be placed (position/radius) flags a fail-safe stop in filter();
+        # other non-finite fields are replaced by conservative values and only flagged.
+        self._last_obstacle_unplaceable = False
+        self._last_nonfinite_repaired = False
 
         # Collect non-LiDAR extra obstacles (typically 0..6 items) into compact tuples first
         aodt_static = compute_alpha(self.gamma_static, dt_use) / dt_use
@@ -1167,9 +1207,13 @@ class DiscreteSoftCBFShield:
             for ox, oy, rad in ch1_obstacles:
                 dxw = float(ox) - rx_f
                 dyw = float(oy) - ry_f
+                rad_f = float(rad)
+                if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad_f)):
+                    self._last_obstacle_unplaceable = True
+                    continue
                 xb = cos_th * dxw + sin_th * dyw
                 yb = -sin_th * dxw + cos_th * dyw
-                r_safe = self.r_circle + float(rad) + self.semantic_margin
+                r_safe = self.r_circle + rad_f + self.semantic_margin
                 if math.hypot(xb, yb) - r_safe <= 1.50:
                     extra_obs.append((xb, yb, 0.0, 0.0, r_safe, aodt_static, self.p_delta_static, 0.0, 0))
 
@@ -1182,6 +1226,9 @@ class DiscreteSoftCBFShield:
         if ch2_hazards:
             for item in ch2_hazards:
                 hx_f, hy_f, hr_f = float(item[0]), float(item[1]), float(item[2])
+                if not (math.isfinite(hx_f) and math.isfinite(hy_f) and math.isfinite(hr_f)):
+                    self._last_obstacle_unplaceable = True
+                    continue
                 allow_mq2 = bool(item[3]) if len(item) >= 4 else True
                 is_local_mq2 = bool(item[4]) if len(item) >= 5 else False
                 dxw = hx_f - rx_f
@@ -1238,17 +1285,31 @@ class DiscreteSoftCBFShield:
                 ox, oy, vx, vy, rad, lam_max = self._unpack_dynamic_obstacle(dob)
                 dxw = ox - rx_f
                 dyw = oy - ry_f
+                if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad)):
+                    self._last_obstacle_unplaceable = True
+                    continue
                 xb = cos_th * dxw + sin_th * dyw
                 yb = -sin_th * dxw + cos_th * dyw
                 vxb = cos_th * vx + sin_th * vy
                 vyb = -sin_th * vx + cos_th * vy
+                if not (math.isfinite(vxb) and math.isfinite(vyb)):
+                    # Unknown velocity: assume the worst case, head-on toward the robot at the 1.0 m/s cap.
+                    self._last_nonfinite_repaired = True
+                    d_head = math.hypot(xb, yb)
+                    vxb, vyb = (-xb / d_head, -yb / d_head) if d_head > 1e-9 else (0.0, 0.0)
                 spd_v = math.hypot(vxb, vyb)
                 if spd_v > 1.0:
                     sc_v = 1.0 / spd_v
                     vxb *= sc_v
                     vyb *= sc_v
                     spd_v = 1.0
-                sigma_pad = min(0.14, self.dynamic_cov_sigma_mult * math.sqrt(max(0.0, lam_max)))
+                if math.isfinite(lam_max):
+                    sigma_raw = self.dynamic_cov_sigma_mult * math.sqrt(max(0.0, lam_max))
+                else:
+                    # Unknown position covariance: take the largest (capped) padding.
+                    self._last_nonfinite_repaired = True
+                    sigma_raw = math.inf
+                sigma_pad = min(0.14, sigma_raw)
                 m_pad = self.dynamic_margin_base + sigma_pad
                 r_safe = self.r_circle + rad + m_pad
                 d_o = math.hypot(xb, yb)
@@ -1486,9 +1547,26 @@ class DiscreteSoftCBFShield:
 
         now_sec: caller clock (ROS/sim time, seconds). When given, the per-tick memories (previous
         command for rate/slew bounds, reverse hysteresis, tangential-steer sign) are used only if the
-        previous filter() call was within one control period; otherwise they are ignored as stale.
+        previous filter() call was at most 2.5 control periods (2.5 * dt) earlier; otherwise they are
+        ignored as stale.
+
+        Non-finite inputs fail safe (result.nonfinite_input = True): a NaN/inf command or pose, or an
+        obstacle whose position or radius is NaN/inf, returns a stop (0, 0); a NaN/inf dynamic-obstacle
+        velocity or covariance, or MQ-2 escape waypoint, is replaced by a conservative value.
+        LiDAR NaN/inf ranges are ordinary no-return rays and are filtered as before.
         """
         t0 = time.perf_counter()
+
+        v_in = float(v_nom)
+        w_in = float(w_nom)
+        if not (
+            math.isfinite(v_in)
+            and math.isfinite(w_in)
+            and math.isfinite(float(rx))
+            and math.isfinite(float(ry))
+            and math.isfinite(float(rth))
+        ):
+            return self._fail_safe_stop(t0, v_in, w_in, dt, update_stats, now_sec)
 
         (
             A,
@@ -1516,9 +1594,12 @@ class DiscreteSoftCBFShield:
             safe_escape_wp=safe_escape_wp,
             use_near_latch=update_stats,
         )
+        if self._last_obstacle_unplaceable:
+            return self._fail_safe_stop(t0, v_in, w_in, dt, update_stats, now_sec)
+        nonfinite_repaired = self._last_nonfinite_repaired
 
-        v_eff = float(v_nom)
-        w_eff = float(w_nom)
+        v_eff = v_in
+        w_eff = w_in
         if mq2_escape_active and mq2_escape_target is not None:
             v_eff, w_eff = self._compute_mq2_escape_nominal(
                 rx=float(rx),
@@ -1531,8 +1612,11 @@ class DiscreteSoftCBFShield:
         u_nom_buf[0] = v_eff
         u_nom_buf[1] = w_eff
 
-        # Block unnecessary reverse during verified crossing HOLD/DASH when barriers are not breached
-        # (full reverse remains available whenever min_h_dynamic < 0 or min_h_static < -0.002).
+        # Reverse is blocked (v >= 0) in two cases:
+        #  - a laterally exiting dynamic obstacle (_last_dyn_block_reverse): always, even with a breached
+        #    barrier, because the obstacle passes behind the robot and backing up re-enters its path;
+        #  - prefer_no_reverse (verified crossing HOLD/DASH): only while no barrier is breached
+        #    (min_h_dynamic >= 0 and min_h_static >= -0.002); otherwise full reverse stays available.
         block_rev_step = (
             self._last_dyn_block_reverse
             or (
@@ -1601,6 +1685,7 @@ class DiscreteSoftCBFShield:
                 mq2_escape_target=mq2_escape_target,
                 solve_time_ms=solve_ms,
                 lateral_singularity=sing_max,
+                nonfinite_input=nonfinite_repaired,
             )
 
         u_lo_use = u_lo_step
@@ -1608,19 +1693,7 @@ class DiscreteSoftCBFShield:
         wv_use = self.w_v
         ww_use = self.w_w
 
-        # Per-tick memories are only valid across consecutive control ticks. When the caller supplies
-        # its clock and the previous call is older than ~one control period (the controller ran other
-        # states in between, or time jumped back), drop them so the shield behaves like a fresh one.
-        prev_hist_valid = True
-        if now_sec is not None:
-            t_now = float(now_sec)
-            t_last = self._last_filter_sec
-            max_age = 2.5 * float(self.dt_default if dt is None else dt)
-            if t_last is None or not (0.0 <= t_now - t_last <= max_age):
-                prev_hist_valid = False
-                self._rev_hyst_ticks = 0
-                self._last_tan_sign = 0.0
-            self._last_filter_sec = t_now
+        prev_hist_valid = self._advance_tick_clock(now_sec, dt)
 
         # Fast-path check: keep exact zero intervention inside safe interior when not in hysteresis
         has_nom_viol = False
@@ -1795,9 +1868,75 @@ class DiscreteSoftCBFShield:
             mq2_escape_target=mq2_escape_target,
             solve_time_ms=solve_ms,
             lateral_singularity=sing_max,
+            nonfinite_input=nonfinite_repaired,
         )
 
         if update_stats:
+            self._update_chatter_stats(res)
+        return res
+
+    def _advance_tick_clock(self, now_sec: Optional[float], dt: Optional[float]) -> bool:
+        """
+        Per-tick memories are only valid across consecutive control ticks. When the caller supplies
+        its clock and the previous call is more than 2.5 control periods old (the controller ran other
+        states in between, or time jumped back), drop them so the shield behaves like a fresh one.
+        Returns whether the previous-command memory (_prev_v, _prev_w) may be used this tick.
+        """
+        if now_sec is None:
+            return True
+        t_now = float(now_sec)
+        t_last = self._last_filter_sec
+        self._last_filter_sec = t_now
+        max_age = 2.5 * float(self.dt_default if dt is None else dt)
+        if t_last is None or not (0.0 <= t_now - t_last <= max_age):
+            self._rev_hyst_ticks = 0
+            self._last_tan_sign = 0.0
+            return False
+        return True
+
+    def _fail_safe_stop(
+        self,
+        t0: float,
+        v_nom: float,
+        w_nom: float,
+        dt: Optional[float],
+        update_stats: bool,
+        now_sec: Optional[float],
+    ) -> CBFResult:
+        """
+        R5 fail-safe for a tick whose barriers cannot be evaluated (non-finite command, pose, or
+        obstacle position/radius): command a stop. The recheck box of enforce_post_deadzone_safety()
+        is pinned to zero so a deadzone pass cannot clamp the stop back into motion.
+        """
+        self._last_A = np.empty((0, 2), dtype=np.float64)
+        self._last_b = np.empty((0,), dtype=np.float64)
+        self._last_u_lo = np.zeros(2, dtype=np.float64)
+        self._last_u_hi = np.zeros(2, dtype=np.float64)
+        res = CBFResult(
+            v=0.0,
+            w=0.0,
+            v_nom=v_nom,
+            w_nom=w_nom,
+            intervened=True,
+            intervention_norm=math.hypot(v_nom, w_nom),
+            num_constraints=0,
+            num_active_constraints=0,
+            max_slack=0.0,
+            sum_slack_sq=0.0,
+            min_h_static=math.nan,
+            min_h_dynamic=math.nan,
+            min_h_gas=math.nan,
+            pdas_iters=0,
+            kkt_residual=math.inf,
+            mq2_escape_active=False,
+            mq2_escape_target=None,
+            solve_time_ms=(time.perf_counter() - t0) * 1000.0,
+            nonfinite_input=True,
+        )
+        if update_stats:
+            # A fail-safe tick is a control tick: it ages the memories like any other tick, and the
+            # stop it sends becomes the previous command for the next one.
+            self._advance_tick_clock(now_sec, dt)
             self._update_chatter_stats(res)
         return res
 

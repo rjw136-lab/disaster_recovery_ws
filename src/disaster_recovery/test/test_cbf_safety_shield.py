@@ -1241,3 +1241,210 @@ def test_wrap_angle_returns_promptly_for_huge_and_non_finite_angles():
     assert math.isclose(_wrap_angle(1.5 * math.pi), -0.5 * math.pi, abs_tol=1e-12)
     assert math.isclose(_wrap_angle(-1.5 * math.pi), 0.5 * math.pi, abs_tol=1e-12)
     assert math.isclose(_wrap_angle(0.3), 0.3, abs_tol=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# R5 (#48): non-finite inputs must fail safe instead of silently disabling CBF rows.
+#   - non-finite command / pose / obstacle position or radius -> stop (0, 0), flagged
+#   - non-finite dynamic-obstacle velocity -> head-on approach at the 1.0 m/s speed cap
+#   - non-finite position covariance -> largest sigma padding (0.14 m)
+#   - non-finite MQ-2 escape waypoint -> ignored (LIFO / radial selection instead)
+#   - PDAS / KKT diagnostics must not report a NaN problem as converged
+# ---------------------------------------------------------------------------
+_NAN = float("nan")
+_INF = float("inf")
+_REAR_WALL = np.array([[-0.17, 0.0]], dtype=np.float64)  # sensor frame: 0.17 m behind the lidar
+_NOTHING_NEAR = np.array([[3.0, 0.0]], dtype=np.float64)  # beyond the 1.2 m LiDAR range used by the shield
+
+
+def _tracked(x, y, vx, vy, radius=0.18, P=None):
+    return TrackedObstacle(
+        track_id=1,
+        x=x,
+        y=y,
+        vx=vx,
+        vy=vy,
+        radius=radius,
+        P_4x4=(np.diag([0.01, 0.01, 0.04, 0.04]) if P is None else P),
+        last_update_stamp=0.0,
+        age=10,
+        hits=10,
+        is_confirmed=True,
+    )
+
+
+@pytest.mark.parametrize("update_stats", [True, False])
+@pytest.mark.parametrize("v_nom, w_nom", [(_NAN, 0.0), (0.0, _NAN), (_INF, 0.0), (-0.10, -_INF)])
+def test_nonfinite_command_fails_safe_to_stop(v_nom, w_nom, update_stats):
+    """R5: a NaN/inf command was clipped to a box corner, e.g. full reverse straight into the rear wall."""
+    res = DiscreteSoftCBFShield().filter(
+        v_nom, w_nom, dt=0.1, scan_pts_sensor=_REAR_WALL, update_stats=update_stats
+    )
+    assert (res.v, res.w) == (0.0, 0.0), f"non-finite command not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input and res.intervened
+
+
+@pytest.mark.parametrize(
+    "rx, ry, rth",
+    [(_NAN, 0.0, 0.0), (0.0, _NAN, 0.0), (0.0, 0.0, _NAN), (0.0, 0.0, _INF), (0.0, 0.0, -_INF)],
+)
+def test_nonfinite_pose_fails_safe_to_stop(rx, ry, rth):
+    """R5: a NaN pose dropped every world-frame obstacle (a Ch1 object 0.22 m ahead); +/-inf raised ValueError."""
+    try:
+        res = DiscreteSoftCBFShield().filter(
+            0.2,
+            0.0,
+            rx=rx,
+            ry=ry,
+            rth=rth,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch1_obstacles=[(0.22, 0.0, 0.05)],
+        )
+    except ValueError as exc:
+        pytest.fail(f"non-finite pose raised {exc!r} instead of failing safe")
+    assert (res.v, res.w) == (0.0, 0.0), f"non-finite pose not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input
+
+
+@pytest.mark.parametrize(
+    "obstacle_kwargs",
+    [
+        {"ch1_obstacles": [(_NAN, 0.0, 0.05)]},
+        {"ch1_obstacles": [(0.22, 0.0, _NAN)]},
+        {"ch2_hazards": [(0.50, _NAN, 0.30, False, False)]},
+        {"dynamic_obstacles": [(_NAN, 0.0, -0.5, 0.0, 0.18)]},
+        {"dynamic_obstacles": [_tracked(0.40, 0.0, -0.5, 0.0, radius=_NAN)]},
+    ],
+    ids=["ch1_position", "ch1_radius", "ch2_position", "dynamic_position", "dynamic_radius"],
+)
+def test_obstacle_with_nonfinite_position_or_radius_fails_safe(obstacle_kwargs):
+    """R5: an obstacle that cannot be placed vanished from the QP and the robot kept driving (v=+0.20)."""
+    res = DiscreteSoftCBFShield().filter(0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, **obstacle_kwargs)
+    assert (res.v, res.w) == (0.0, 0.0), f"unplaceable obstacle not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input
+
+
+@pytest.mark.parametrize(
+    "x, y, v_bad, v_ref",
+    [
+        # v_ref: unit vector from the obstacle toward the robot origin times the 1.0 m/s cap (hand-computed)
+        (0.40, 0.00, (_NAN, 0.0), (-1.0, 0.0)),
+        (0.40, 0.00, (-0.5, _NAN), (-1.0, 0.0)),
+        (0.30, 0.20, (_NAN, _NAN), (-0.8320502943378437, -0.5547001962252291)),
+    ],
+)
+def test_dynamic_obstacle_with_nonfinite_velocity_is_treated_as_head_on_at_speed_cap(x, y, v_bad, v_ref):
+    """R5: a NaN velocity made the obstacle's rows NaN, so the robot drove at it (v=+0.20 toward 0.40 m)."""
+    bad = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(x, y, v_bad[0], v_bad[1], 0.18)]
+    )
+    ref = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(x, y, v_ref[0], v_ref[1], 0.18)]
+    )
+    assert ref.v < 0.2 - 1e-3  # precondition: the head-on obstacle does constrain v
+    assert bad.v == pytest.approx(ref.v, abs=1e-9) and bad.w == pytest.approx(ref.w, abs=1e-9), (
+        f"NaN velocity ({bad.v:.4f}, {bad.w:.4f}) != worst-case head-on ({ref.v:.4f}, {ref.w:.4f})"
+    )
+    assert bad.nonfinite_input and not ref.nonfinite_input
+
+
+def test_dynamic_obstacle_with_nonfinite_covariance_uses_largest_margin():
+    """R5: a NaN covariance was read as lam_max = 0, i.e. no uncertainty padding at all."""
+
+    def run(obs):
+        return DiscreteSoftCBFShield().filter(
+            0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[obs]
+        )
+
+    # 0.65 m ahead, closing at 0.3 m/s: free without padding, braked (not saturated) with the 0.14 m cap
+    no_pad = run((0.65, 0.0, -0.3, 0.0, 0.18, 0.0))
+    max_pad = run((0.65, 0.0, -0.3, 0.0, 0.18, 1.0e6))  # sigma padding saturates at 0.14 m
+    assert max_pad.v < no_pad.v - 1e-3  # precondition: the padding changes the command here
+
+    nan_cov = np.diag([0.01, 0.01, 0.04, 0.04])
+    nan_cov[0, 0] = _NAN
+    nan_tuple = run((0.65, 0.0, -0.3, 0.0, 0.18, _NAN))
+    nan_track = run(_tracked(0.65, 0.0, -0.3, 0.0, P=nan_cov))
+    for res in (nan_tuple, nan_track):
+        assert res.v == pytest.approx(max_pad.v, abs=1e-9) and res.w == pytest.approx(max_pad.w, abs=1e-9), (
+            f"NaN covariance ({res.v:.4f}, {res.w:.4f}) != max padding ({max_pad.v:.4f}, {max_pad.w:.4f})"
+        )
+        assert res.nonfinite_input
+
+
+def test_mq2_escape_never_steers_toward_a_nonfinite_waypoint():
+    """R5/F4: a NaN escape or LIFO waypoint produced (0.04, w_max) from a meaningless bearing."""
+    gas_here = [(0.0, 0.0, 0.6, True, True)]  # robot at the center of a locally triggered MQ-2 zone
+
+    def run(lifo, **kw):
+        return DiscreteSoftCBFShield().filter(
+            0.0,
+            0.0,
+            rx=0.0,
+            ry=0.0,
+            rth=0.0,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch2_hazards=gas_here,
+            lifo_waypoints=lifo,
+            **kw,
+        )
+
+    clean = run([(-1.0, 0.0)])
+    assert clean.mq2_escape_active and clean.mq2_escape_target == (-1.0, 0.0)  # precondition
+    bad_esc = run([(-1.0, 0.0)], safe_escape_wp=(_NAN, 0.0))
+    assert bad_esc.mq2_escape_target == (-1.0, 0.0), f"NaN escape waypoint was used: {bad_esc.mq2_escape_target}"
+    assert (bad_esc.v, bad_esc.w) == (clean.v, clean.w)
+    assert bad_esc.nonfinite_input and not clean.nonfinite_input
+
+    # Only a NaN LIFO entry, robot exactly at the gas center (no radial direction): no target at all.
+    bad_lifo = run([(_NAN, 0.0)])
+    assert bad_lifo.mq2_escape_target is None, f"NaN LIFO waypoint was used: {bad_lifo.mq2_escape_target}"
+    assert bad_lifo.nonfinite_input
+
+
+def test_fail_safe_ticks_are_counted_without_poisoning_episode_stats():
+    """R5: one NaN command turned mean_intervention_norm into NaN for the rest of the episode."""
+    shield = DiscreteSoftCBFShield()
+    for v_nom in (0.1, _NAN, 0.1):
+        shield.filter(v_nom, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR)
+    st = shield.get_stats()
+    assert st["total_steps"] == 3.0 and st["nonfinite_input_steps"] == 1.0
+    # The finite ticks pass unchanged in open space; the NaN tick has no defined norm and adds none.
+    assert st["mean_intervention_norm"] == 0.0
+
+
+def test_kkt_residual_never_reports_a_nan_problem_as_converged():
+    """R5: max(0.0, NaN) returned 0.0, so a NaN nominal command looked like an exact KKT point."""
+    lo = np.array([-0.10, -0.65])
+    hi = np.array([0.20, 0.65])
+    u_nan = np.array([_NAN, 0.0])
+    p = np.array([2000.0])
+    cases = {
+        "no rows": (np.empty((0, 2)), np.empty(0), np.empty(0)),
+        "row inactive at the clipped nominal": (np.array([[1.0, 0.0]]), np.array([0.05]), p),
+        "row active at the clipped nominal": (np.array([[-1.0, 0.0]]), np.array([0.05]), p),
+    }
+    for name, (A, b, pd) in cases.items():
+        u_opt, _, kkt, _, _, _ = solve_soft_cbf_qp_pdas(u_nan, A, b, pd, 1.0, 0.05, lo, hi)
+        assert not kkt <= 1e-6, f"{name}: NaN nominal reported as converged (KKT residual {kkt})"
+        # max(lo, nan) == lo used to return the full-reverse box corner; return the stop point instead.
+        assert tuple(u_opt) == (0.0, 0.0), f"{name}: NaN nominal returned {tuple(u_opt)}"
+    kkt_at_bound = compute_kkt_residual(
+        np.array([-0.10, 0.0]), u_nan, np.empty((0, 2)), np.empty(0), np.empty(0), 1.0, 0.05, lo, hi
+    )
+    assert not kkt_at_bound <= 1e-6, f"compute_kkt_residual reported a NaN gradient as converged ({kkt_at_bound})"
+
+
+def test_fail_safe_stop_is_not_undone_by_post_deadzone_recheck():
+    """R5: after a fail-safe stop, the post-deadzone recheck must not clamp (0, 0) into a stale slew box."""
+    shield = DiscreteSoftCBFShield()
+    left_front = np.array([[0.13, 0.10]], dtype=np.float64)  # breached left-front barrier
+    shield.filter(0.0, 0.55, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, now_sec=100.0)
+    shield.filter(0.0, 0.0, dt=0.1, scan_pts_sensor=left_front, now_sec=100.1)
+    assert shield.enforce_post_deadzone_safety(0.0, 0.0, 0.0, 0.0)[1] > 0.0  # precondition: w slew box excludes 0
+
+    res = shield.filter(_NAN, 0.0, dt=0.1, scan_pts_sensor=left_front, now_sec=100.2)
+    assert (res.v, res.w) == (0.0, 0.0), f"NaN command not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert shield.enforce_post_deadzone_safety(0.0, 0.0, res.v, res.w) == (0.0, 0.0)
