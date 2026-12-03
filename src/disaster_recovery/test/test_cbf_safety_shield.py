@@ -115,7 +115,7 @@ def _solve_reference_convex_2d(
                 H += pi * np.outer(ai, ai)
                 rhs += pi * b[i] * ai
             for f0, f1 in box_modes:
-                cand = np.zeros(2, dtype=np.float64)
+                cand: np.ndarray = np.zeros(2, dtype=np.float64)
                 if f0 is None and f1 is None:
                     cand = np.linalg.solve(H, rhs)
                 elif f0 is not None and f1 is None:
@@ -737,7 +737,7 @@ def test_qp_latency_under_025ms():
     # Tight corridor walls + close front-left obstacle forcing active PDAS iterations
     for deg in range(360):
         rad = math.radians(deg)
-        c, s = math.cos(rad), math.sin(rad)
+        s = math.sin(rad)
         r_lat = 0.22 / max(abs(s), 1e-4)
         scan[deg] = min(3.5, r_lat)
     scan[10] = 0.22

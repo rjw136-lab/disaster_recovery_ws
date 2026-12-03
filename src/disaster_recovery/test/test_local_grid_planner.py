@@ -458,7 +458,7 @@ def test_stepB4_axial_sweep_band_blocks_diagonal_subgoal_penetration():
         ly = dx[m] * sa + dy[m] * ca
         return np.column_stack((lx, ly)).astype(np.float32)
 
-    ax, ay, bx, by = 1.50 - 0.933, 2.65, 1.50 + 0.933, 2.65
+    ax, ay, bx = 1.50 - 0.933, 2.65, 1.50 + 0.933
     gauntlet_trk = TrackedObstacle(
         track_id=1,
         x=1.50,
@@ -503,10 +503,14 @@ def test_stepB4_axial_sweep_band_blocks_diagonal_subgoal_penetration():
     c_ix, c_iy = planner.grid.world_to_grid(1.50, 2.65)
     assert float(soft_dyn[c_ix, c_iy]) > 3.70, f"Expected w_band ~3.8 at rail center, got {soft_dyn[c_ix, c_iy]:.3f}"
     k_ix, k_iy = planner.grid.world_to_grid(1.50, 2.65 + 0.44)
-    assert float(soft_dyn[k_ix, k_iy]) > 0.80, f"Expected elevated axial band soft_cost at 0.44 m, got {soft_dyn[k_ix, k_iy]:.3f}"
+    assert float(soft_dyn[k_ix, k_iy]) > 0.80, (
+        f"Expected elevated axial band soft_cost at 0.44 m, got {soft_dyn[k_ix, k_iy]:.3f}"
+    )
     assert planner.grid._last_axial_core_mask is not None and bool(planner.grid._last_axial_core_mask[k_ix, k_iy])
     o_ix, o_iy = planner.grid.world_to_grid(1.50, 2.65 + 0.56)
-    assert float(soft_dyn[o_ix, o_iy]) == 0.0, f"Expected 0 soft_cost outside 0.52 m band, got {soft_dyn[o_ix, o_iy]:.3f}"
+    assert float(soft_dyn[o_ix, o_iy]) == 0.0, (
+        f"Expected 0 soft_cost outside 0.52 m band, got {soft_dyn[o_ix, o_iy]:.3f}"
+    )
 
     def _chord_min_lat_along_rail(
         x0: float, y0: float, x1: float, y1: float, ax: float, ay: float, bx: float
@@ -807,7 +811,3 @@ def test_empty_semantic_lists_identical_to_none_and_zero_overhead():
     assert planner_none.last_path_ij == planner_empty.last_path_ij
     assert np.array_equal(planner_none._astar_cache_maps[0], planner_empty._astar_cache_maps[0])
     assert np.array_equal(planner_none._astar_cache_maps[1], planner_empty._astar_cache_maps[1])
-
-
-
-
