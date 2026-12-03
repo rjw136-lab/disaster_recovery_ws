@@ -33,7 +33,7 @@ Design constraints & mathematical specification:
 from dataclasses import dataclass
 import math
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
@@ -109,7 +109,7 @@ def max_eigenvalue_2x2(cov_2x2: np.ndarray) -> float:
 
 
 def transform_scan_to_base_footprint(
-    scan_ranges: Optional[Sequence[float]] = None,
+    scan_ranges: Optional[Union[Sequence[float], np.ndarray]] = None,
     angle_min: float = 0.0,
     angle_increment: Optional[float] = None,
     scan_pts_sensor: Optional[np.ndarray] = None,
@@ -171,7 +171,8 @@ def transform_scan_to_base_footprint(
         c_arr = cos_lut[valid]
         s_arr = sin_lut[valid]
     else:
-        inc = float(angle_increment) if (angle_increment is not None and angle_increment != 0.0) else (2.0 * math.pi / float(n))
+        inc = (float(angle_increment)
+               if (angle_increment is not None and angle_increment != 0.0) else (2.0 * math.pi / float(n)))
         idx = np.flatnonzero(valid)
         angs = float(angle_min) + idx.astype(np.float64) * inc
         c_arr = np.cos(angs)
@@ -813,7 +814,8 @@ class DiscreteSoftCBFShield:
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> Tuple[np.ndarray, np.ndarray]:
-        inc = float(angle_increment) if (angle_increment is not None and angle_increment != 0.0) else (2.0 * math.pi / float(n_rays))
+        inc = (float(angle_increment)
+               if (angle_increment is not None and angle_increment != 0.0) else (2.0 * math.pi / float(n_rays)))
         key = (int(n_rays), round(float(angle_min), 6), round(inc, 8))
         if self._lut_key != key or self._cos_lut is None or self._sin_lut is None:
             angs = float(angle_min) + np.arange(n_rays, dtype=np.float64) * inc
@@ -1030,7 +1032,7 @@ class DiscreteSoftCBFShield:
         w = result.w
         if self._prev_v is not None:
             self.sum_abs_dv += abs(v - self._prev_v)
-            self.sum_abs_dw += abs(w - self._prev_w)
+            self.sum_abs_dw += abs(w - cast(float, self._prev_w))
         self._prev_v = v
         self._prev_w = w
 
@@ -1099,10 +1101,10 @@ class DiscreteSoftCBFShield:
             self._near_ray_arm_y = np.zeros(n, dtype=np.float64)
             self._near_ray_arm_th = np.zeros(n, dtype=np.float64)
         ttl = self._near_ray_ttl
-        last_r = self._near_ray_last_r
-        arm_x = self._near_ray_arm_x
-        arm_y = self._near_ray_arm_y
-        arm_th = self._near_ray_arm_th
+        last_r = cast(np.ndarray, self._near_ray_last_r)
+        arm_x = cast(np.ndarray, self._near_ray_arm_x)
+        arm_y = cast(np.ndarray, self._near_ray_arm_y)
+        arm_th = cast(np.ndarray, self._near_ray_arm_th)
 
         r_min = self.lidar_min_range_m
         rx_f = float(rx)
@@ -1172,7 +1174,7 @@ class DiscreteSoftCBFShield:
         ry: float = 0.0,
         rth: float = 0.0,
         dt: Optional[float] = None,
-        scan_ranges: Optional[Sequence[float]] = None,
+        scan_ranges: Optional[Union[Sequence[float], np.ndarray]] = None,
         angle_min: float = 0.0,
         angle_increment: Optional[float] = None,
         scan_pts_sensor: Optional[np.ndarray] = None,
@@ -1207,11 +1209,12 @@ class DiscreteSoftCBFShield:
         #    5 Hz scan-pose ego-motion compensation + 0.10 m voxel nearest-16 downsampling
         cos_lut = None
         sin_lut = None
-        ranges_use = scan_ranges
+        ranges_use: Optional[Union[Sequence[float], np.ndarray]] = scan_ranges
         if scan_pts_sensor is None and scan_ranges is not None and len(scan_ranges) > 0:
             cos_lut, sin_lut = self._get_trig_lut(len(scan_ranges), angle_min, angle_increment)
             if use_near_latch:
-                r_arr = scan_ranges if (isinstance(scan_ranges, np.ndarray) and scan_ranges.dtype == np.float64) else np.asarray(scan_ranges, dtype=np.float64)
+                r_arr = (scan_ranges if (isinstance(scan_ranges, np.ndarray) and scan_ranges.dtype == np.float64)
+                         else np.asarray(scan_ranges, dtype=np.float64))
                 ranges_use = self._apply_near_ray_latch(
                     r_arr, rx=rx_f, ry=ry_f, rth=float(rth), cos_lut=cos_lut, sin_lut=sin_lut
                 )
@@ -1288,7 +1291,8 @@ class DiscreteSoftCBFShield:
                     self._last_obstacle_unplaceable = True
                     continue
                 if d_c - r_safe <= 1.50:
-                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb) and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
+                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb)
+                            and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
                         self._last_obstacle_unplaceable = True
                         continue
                     extra_obs.append((xb, yb, 0.0, 0.0, r_safe, aodt_static, self.p_delta_static, 0.0, 0))
@@ -1410,10 +1414,12 @@ class DiscreteSoftCBFShield:
                     self._last_obstacle_unplaceable = True
                     continue
                 if d_o - r_safe <= 2.20:
-                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb) and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
+                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb)
+                            and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
                         self._last_obstacle_unplaceable = True
                         continue
-                    extra_obs.append((xb, yb, vxb, vyb, r_safe, aodt_dyn, self.p_delta_dynamic, self.a_o_max_dynamic, 1))
+                    extra_obs.append(
+                        (xb, yb, vxb, vyb, r_safe, aodt_dyn, self.p_delta_dynamic, self.a_o_max_dynamic, 1))
                     has_dyn = True
                     front_app_i = (xb > l_f_val) and (((xb - l_f_val) * vxb + yb * vyb) < 0.0)
                     dot_app = xb * vxb + yb * vyb
@@ -1633,7 +1639,7 @@ class DiscreteSoftCBFShield:
         ry: float = 0.0,
         rth: float = 0.0,
         dt: Optional[float] = None,
-        scan_ranges: Optional[Sequence[float]] = None,
+        scan_ranges: Optional[Union[Sequence[float], np.ndarray]] = None,
         angle_min: float = 0.0,
         angle_increment: Optional[float] = None,
         scan_pts_sensor: Optional[np.ndarray] = None,
