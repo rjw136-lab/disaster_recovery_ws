@@ -38,7 +38,7 @@ import math
 import time
 import collections
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 try:
     import rclpy
@@ -256,7 +256,8 @@ class SemanticObjectCache:
 
     @classmethod
     def _dedup_group(cls, class_name: str, channel: int) -> str:
-        """Separate Ch2 deduplication by semantic class group so GAS_HAZARD and person/AUDIO_DISTRESS never overwrite each other."""
+        """Separate Ch2 deduplication by semantic class group so GAS_HAZARD and person/AUDIO_DISTRESS never overwrite
+        each other."""
         if int(channel) != 2:
             return "ch1"
         norm = str(class_name or "").strip().lower()
@@ -376,7 +377,8 @@ class SemanticObjectCache:
         Parse and upsert semantic objects from JSON.
         Coordinate policy:
           - frame_id in ('odom', '/odom', ''): coordinates are in raw odom frame and transformed by corr_se2.
-          - Any other frame_id (e.g. 'map'): coordinates are stored verbatim without corr_se2 transform and a warning is logged.
+          - Any other frame_id (e.g. 'map'): coordinates are stored verbatim without corr_se2 transform and a
+            warning is logged.
         """
         if not json_str:
             return 0
@@ -404,7 +406,8 @@ class SemanticObjectCache:
                 logging.getLogger(__name__).warning(msg_warn)
         apply_corr = (corr_se2 is not None) and is_odom_frame
         if apply_corr:
-            cx_c, cy_c, th_c = float(corr_se2[0]), float(corr_se2[1]), float(corr_se2[2])
+            corr_xyth = cast(Tuple[float, float, float], corr_se2)  # apply_corr implies corr_se2 is not None
+            cx_c, cy_c, th_c = float(corr_xyth[0]), float(corr_xyth[1]), float(corr_xyth[2])
             cos_c = math.cos(th_c)
             sin_c = math.sin(th_c)
 
@@ -1174,7 +1177,7 @@ class CrossingLaneScheduler:
             y_min_safe = y_wall_lo + self.min_wall_clearance_m
             y_max_safe = y_wall_hi - self.min_wall_clearance_m
             if y_min_safe > y_max_safe:
-                cands = (0.5 * (y_wall_lo + y_wall_hi),)
+                cands: Tuple[float, ...] = (0.5 * (y_wall_lo + y_wall_hi),)
                 return (cands, opening_info) if return_opening else cands
 
         y_des_span = max(0.32, amp + r_obs + 0.22)
@@ -1232,7 +1235,7 @@ class CrossingLaneScheduler:
             pred_comb = (
                 dynamic_tracker.predict_trajectory(trk, self._taus_full)
                 if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_trajectory")
-                else predict_track_trajectory(trk, self._taus_full)
+                else predict_track_trajectory(trk, cast(Sequence[float], self._taus_full))
             )
             sig_cross = pred_comb.sigmas[:k_steps]
             centers_now = pred_comb.centers[:k_steps]
@@ -1244,7 +1247,7 @@ class CrossingLaneScheduler:
             pred_comb = (
                 dynamic_tracker.predict_trajectory(trk, taus_comb)
                 if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_trajectory")
-                else predict_track_trajectory(trk, taus_comb)
+                else predict_track_trajectory(trk, cast(Sequence[float], taus_comb))
             )
             sig_cross = pred_comb.sigmas[:k_steps]
             centers_now = pred_comb.centers[:k_steps]
@@ -1669,7 +1672,7 @@ class CrossingLaneScheduler:
         at_or_near_hold = x_r >= (x_hold - 0.45)
         if at_or_near_hold and len(evals) >= 2:
             if self._latched_lane_y is not None:
-                pref_eval = min(evals, key=lambda d: abs(d["y_lane"] - self._latched_lane_y))
+                pref_eval = min(evals, key=lambda d: abs(d["y_lane"] - cast(float, self._latched_lane_y)))
             else:
                 pref_eval = min(evals, key=lambda d: abs(d["y_lane"] - y_r))
             pref_feasible = math.isfinite(pref_eval["t_launch"])
@@ -1681,7 +1684,7 @@ class CrossingLaneScheduler:
             if not should_override_infeasible:
                 best_eval = pref_eval
         elif self._latched_lane_y is not None and len(evals) >= 2:
-            prev_eval = min(evals, key=lambda d: abs(d["y_lane"] - self._latched_lane_y))
+            prev_eval = min(evals, key=lambda d: abs(d["y_lane"] - cast(float, self._latched_lane_y)))
             if prev_eval is not best_eval:
                 prev_t = prev_eval["t_launch"]
                 best_t = best_eval["t_launch"]
@@ -2106,10 +2109,11 @@ class RecoveryController(Node):
                         model_path = c
                         break
             # recovery_td3.onnx/.pth is trained with normalization constants (max_v=0.15, max_w=0.60);
-            # keep policy scale fixed to model constants and apply runtime limits (self.v_max, self.w_max) on output clipping.
+            # keep policy scale fixed to model constants and apply runtime limits (self.v_max, self.w_max) on output
+            # clipping.
             self.td3_norm_max_v = 0.15
             self.td3_norm_max_w = 0.60
-            self.td3_policy = TD3LocalAvoidancePolicy(
+            self.td3_policy: Optional[TD3LocalAvoidancePolicy] = TD3LocalAvoidancePolicy(
                 model_path=model_path,
                 max_v=self.td3_norm_max_v,
                 min_v=0.03,
@@ -2123,7 +2127,7 @@ class RecoveryController(Node):
 
         self.context_rl_policy = None
         if self.recovery_strategy in ('proposed', 'proposed_rl'):
-            self.local_planner = ProposedRecoveryPlanner(
+            self.local_planner: Optional[ProposedRecoveryPlanner] = ProposedRecoveryPlanner(
                 size_m=self.local_grid_size_m,
                 resolution_m=self.local_grid_res_m,
                 inflation_radius_m=self.local_grid_inflation_m,
@@ -2158,7 +2162,8 @@ class RecoveryController(Node):
                         )
                         if not is_sem and rl_path:
                             self.get_logger().warn(
-                                f"[PROPOSED_RL] Semantic ONNX not found; falling back gracefully to 1ch {os.path.basename(rl_path)}"
+                                "[PROPOSED_RL] Semantic ONNX not found; falling back gracefully to 1ch "
+                                f"{os.path.basename(rl_path)}"
                             )
                 else:
                     rl_path = resolve_config_asset(self.context_rl_onnx_path, "sim_policy_student.onnx")
@@ -2178,18 +2183,21 @@ class RecoveryController(Node):
                                 f"[PROPOSED_RL SAFETY WARNING] Loaded 4-Ch Phase 4 ONNX ({os.path.basename(rl_path)}) "
                                 f"with enable_cbf_safety_shield={self.enable_cbf_safety_shield}, "
                                 f"enable_dynamic_tracker={self.enable_dynamic_tracker}! "
-                                "Phase 4 4-Ch models omit internal SemanticCorridorSafetyHead and require CBF + DynamicTracker."
+                                "Phase 4 4-Ch models omit internal SemanticCorridorSafetyHead and require CBF + "
+                                "DynamicTracker."
                             )
                         self.get_logger().info(
                             f"[PROPOSED_RL] Context-RL ONNX active: {os.path.basename(rl_path)} "
-                            f"(channels={self.context_rl_policy.patch_channels}, v_min={self.cbf_v_min:+.2f}, semantic={self.use_semantic_rl_policy})"
+                            f"(channels={self.context_rl_policy.patch_channels}, v_min={self.cbf_v_min:+.2f}, "
+                            f"semantic={self.use_semantic_rl_policy})"
                         )
                     except Exception as exc:
                         self.get_logger().warn(f"[PROPOSED_RL] ONNX load failed ({exc}), falling back to A*")
                 else:
                     target_name = (
                         self.semantic_rl_onnx_path.strip()
-                        or (self.phase4_rl_onnx_path.strip() if phase4_active else "sim_policy_student_semantic_v3.onnx")
+                        or (self.phase4_rl_onnx_path.strip() if phase4_active
+                            else "sim_policy_student_semantic_v3.onnx")
                         if self.use_semantic_rl_policy
                         else self.context_rl_onnx_path.strip() or "sim_policy_student.onnx"
                     )
@@ -2276,7 +2284,7 @@ class RecoveryController(Node):
         self.aruco_start_time = None
 
         # Waypoint Logging Stack (LIFO: Last-In, First-Out)
-        self.waypoint_stack = collections.deque()
+        self.waypoint_stack: Deque[Waypoint] = collections.deque()
         self.last_logged_x = 0.0
         self.last_logged_y = 0.0
         self.last_logged_theta = 0.0
@@ -2372,7 +2380,8 @@ class RecoveryController(Node):
         return self.semantic_cache.get_channel_tuples()
 
     def _get_rl_actual_velocity(self) -> Tuple[float, float]:
-        """Return ICP scan-based velocity when enable_lidar_slip_residual is active and non-degenerate, else wheel odom."""
+        """Return ICP scan-based velocity when enable_lidar_slip_residual is active and non-degenerate, else wheel
+        odom."""
         if self.enable_lidar_slip_residual and (not self.icp_degenerate) and self._prev_slip_scan_pts is not None:
             return float(self.scan_vel_v), float(self.scan_vel_w)
         return float(self.actual_v), float(self.actual_w)
@@ -2396,17 +2405,18 @@ class RecoveryController(Node):
         still transition smoothly via `compute_homotopy_blend` when Ch1/Ch2/Ch3 are active under CBF.
         Uses cached `context_rl_policy.last_ch123_peak` to avoid duplicate semantic projections.
         """
+        policy = cast(ContextRLStudentPolicy, self.context_rl_policy)  # the caller checks it is loaded
         act_v_rl, act_w_rl = self._get_rl_actual_velocity()
-        homotopy_enabled = bool(self.enable_cbf_safety_shield) and (self.context_rl_policy.patch_channels >= 3)
+        homotopy_enabled = bool(self.enable_cbf_safety_shield) and (policy.patch_channels >= 3)
         has_ch3 = (
-            self.context_rl_policy.patch_channels >= 4
+            policy.patch_channels >= 4
             and self.latest_dynamic_ch3 is not None
             and float(np.max(np.abs(self.latest_dynamic_ch3))) > 1e-4
         )
         has_sem_or_dyn = bool(sem_obs) or bool(sem_haz) or has_ch3
 
         if alpha_rl > 0.0 or (homotopy_enabled and has_sem_or_dyn):
-            v_rl, w_rl = self.context_rl_policy.predict(
+            v_rl, w_rl = policy.predict(
                 scan_ranges=self.latest_raw_ranges,
                 rx=self.current_x,
                 ry=self.current_y,
@@ -2425,7 +2435,7 @@ class RecoveryController(Node):
                 angle_increment=self.latest_scan_angle_increment,
             )
             if self.enable_cbf_safety_shield:
-                ch123_peak = float(self.context_rl_policy.last_ch123_peak) if homotopy_enabled else 0.0
+                ch123_peak = float(policy.last_ch123_peak) if homotopy_enabled else 0.0
                 return compute_homotopy_blend(
                     v_base=v_base,
                     w_base=w_base,
@@ -2453,7 +2463,7 @@ class RecoveryController(Node):
                 return v_out, w_out, 0.0
             return v_blend, w_blend, 0.0
 
-        self.context_rl_policy.observe(
+        policy.observe(
             scan_ranges=self.latest_raw_ranges,
             rx=self.current_x,
             ry=self.current_y,
@@ -2536,7 +2546,7 @@ class RecoveryController(Node):
 
     def _headon_dynamic_closing_active(
         self,
-        confirmed_tracks: Sequence[object],
+        confirmed_tracks: Sequence[Any],
         v_ref: float = 0.0,
         max_dist_m: float = 0.85,
         min_closing_mps: float = 0.25,
@@ -2777,7 +2787,7 @@ class RecoveryController(Node):
         self._last_planner_mode = "NORMAL"
         self._last_planner_diag_log_sec = 0.0
         self._start_icp_diag_count = 0
-        self.last_icp_stats = None
+        self.last_icp_stats: Optional[Dict[str, float]] = None
         self.icp_degenerate = False
         self.scan_vel_v = 0.0
         self.scan_vel_w = 0.0
@@ -2993,14 +3003,14 @@ class RecoveryController(Node):
 
         # 1. Forward obstacle check
         norm_angles = np.array([normalize_angle(a) for a in angles], dtype=np.float32)
-        fwd_mask = (np.abs(norm_angles) <= self.lidar_fov) & \
-                   (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.lidar_danger_dist) & \
-                   np.isfinite(eff_ranges)
+        fwd_mask = ((np.abs(norm_angles) <= self.lidar_fov) &
+                    (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.lidar_danger_dist) &
+                    np.isfinite(eff_ranges))
         self.obstacle_detected = bool(np.any(fwd_mask))
 
-        td3_mask = (np.abs(norm_angles) <= self.lidar_fov) & \
-                   (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.td3_clearance_dist) & \
-                   np.isfinite(eff_ranges)
+        td3_mask = ((np.abs(norm_angles) <= self.lidar_fov) &
+                    (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.td3_clearance_dist) &
+                    np.isfinite(eff_ranges))
         self.td3_obstacle_detected = bool(np.any(td3_mask))
 
         # 2. Extract 2D Cartesian scan points (downsample step=2 for fast ~180 points)
@@ -3012,7 +3022,8 @@ class RecoveryController(Node):
             r_valid = sub_ranges[valid_mask]
             a_valid = sub_angles[valid_mask]
             cur_pts = np.column_stack((r_valid * np.cos(a_valid), r_valid * np.sin(a_valid))).astype(np.float32)
-            if self.enable_lidar_slip_residual and self._prev_slip_scan_pts is not None and self._prev_slip_scan_stamp is not None and self.latest_scan_stamp_sec is not None:
+            if (self.enable_lidar_slip_residual and self._prev_slip_scan_pts is not None
+                    and self._prev_slip_scan_stamp is not None and self.latest_scan_stamp_sec is not None):
                 dt_scan = self.latest_scan_stamp_sec - self._prev_slip_scan_stamp
                 v_s, w_s, is_deg = estimate_scan_velocity_icp(
                     self._prev_slip_scan_pts,
@@ -3178,7 +3189,8 @@ class RecoveryController(Node):
                 and self.context_rl_policy is not None
                 and self.odom_initialized
                 and self.latest_raw_ranges
-                and self._scan_angles_finite()  # a scan with no bearings collapsed every ray into one bin (#50 review 2)
+                # a scan with no bearings collapsed every ray into one bin (#50 review 2)
+                and self._scan_angles_finite()
             ):
                 sem_obs_w, sem_haz_w = self._get_active_semantic_channels()
                 tx_w = self.start_pose.x if self.start_pose is not None else self.current_x
@@ -3229,7 +3241,8 @@ class RecoveryController(Node):
         if self.state == SystemState.EMERGENCY_STOP:
             self.stop_robot()
             # Discard any waypoints in the stack that are already within reach radius of current position
-            while len(self.waypoint_stack) > 1 and self.waypoint_stack[-1].distance_to(self.current_x, self.current_y) <= self.wp_reach_radius:
+            while (len(self.waypoint_stack) > 1
+                   and self.waypoint_stack[-1].distance_to(self.current_x, self.current_y) <= self.wp_reach_radius):
                 discarded = self.waypoint_stack.pop()
                 self.get_logger().info(f"Skipping already-reached WP ({discarded.x:.2f}, {discarded.y:.2f})")
 
@@ -3255,7 +3268,8 @@ class RecoveryController(Node):
                 if heading_diff > self.heading_tol:
                     self.state = SystemState.BACKTRACKING_ROTATE
                 else:
-                    self.state = SystemState.BACKTRACKING_HYBRID if self.enable_hybrid else SystemState.BACKTRACKING_TRANSLATE
+                    self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
+                                  else SystemState.BACKTRACKING_TRANSLATE)
 
                 self.get_logger().info(
                     f"Selected initial backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
@@ -3668,7 +3682,8 @@ class RecoveryController(Node):
                                     v_cmd = 0.55 * v_astar_ref
                                 if (w_cmd * w_astar_ref < -0.06) and (abs(w_cmd - w_astar_ref) > 0.55):
                                     w_cmd = 0.5 * (w_cmd + w_astar_ref)
-                                # Prevent open-corner RL/A* steering cancellation when no semantic/dynamic hazard is present
+                                # Prevent open-corner RL/A* steering cancellation when no semantic/dynamic hazard is
+                                # present
                                 if abs(w_astar_ref) >= 0.35:
                                     w_dir = 1.0 if w_astar_ref > 0.0 else -1.0
                                     if (w_cmd * w_dir) < 0.55 * abs(w_astar_ref):
@@ -3783,8 +3798,8 @@ class RecoveryController(Node):
         # 3c. Method A has the same need (#50 review 2): with a NaN pose every comparison is false, so ROTATE took the
         # heading as aligned, TRANSLATE the waypoint as reached, and HYBRID's min/max clamps of NaN published
         # (v_max, w_max); a scan with no bearings armed td3_obstacle_detected and sent ROTATE/TRANSLATE into TD3
-        # avoidance, which drives at v >= 0.03 m/s without the CBF; an out-of-range pose crashed the tracker in section 5
-        # (#50 review 3). Stop until the inputs are usable again.
+        # avoidance, which drives at v >= 0.03 m/s without the CBF; an out-of-range pose crashed the tracker in
+        # section 5 (#50 review 3). Stop until the inputs are usable again.
         if self.state in (
             SystemState.BACKTRACKING_ROTATE,
             SystemState.BACKTRACKING_TRANSLATE,
@@ -3810,10 +3825,11 @@ class RecoveryController(Node):
                 ):
                     self.active_target_wp = self.waypoint_stack.pop()
 
+                # ROTATE/TRANSLATE are only entered with a target, and the loop above only swaps in popped waypoints.
                 self.get_logger().warn(
                     f"[HIERARCHICAL RECOVERY] Obstacle detected within {self.td3_clearance_dist}m! "
                     f"Engaging Layer 2: TD3 Local Reactive Avoidance -> Target WP: "
-                    f"({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f})"
+                    f"({cast(Waypoint, self.active_target_wp).x:.2f}, {cast(Waypoint, self.active_target_wp).y:.2f})"
                 )
                 return
             elif self.obstacle_detected:
@@ -3821,7 +3837,8 @@ class RecoveryController(Node):
                 self.previous_state = self.state
                 self.state = SystemState.OBSTACLE_HOLD
                 self.get_logger().warn(
-                    f"[LIDAR SAFETY] Obstacle detected within {self.lidar_danger_dist}m! Pausing backtracking (Baseline C)."
+                    f"[LIDAR SAFETY] Obstacle detected within {self.lidar_danger_dist}m! "
+                    "Pausing backtracking (Baseline C)."
                 )
                 return
 
@@ -3897,7 +3914,8 @@ class RecoveryController(Node):
                 self.last_cmd_v, self.last_cmd_w,
                 max_v=td3_norm_v, max_w=td3_norm_w
             )
-            v_cmd, w_cmd = self.td3_policy.predict(state_vec)
+            # Section 4 enters LOCAL_TD3_AVOIDANCE only while td3_policy is loaded.
+            v_cmd, w_cmd = cast(TD3LocalAvoidancePolicy, self.td3_policy).predict(state_vec)
 
             cmd = Twist()
             cmd.linear.x = max(0.03, min(self.v_max, float(v_cmd)))
@@ -3908,7 +3926,8 @@ class RecoveryController(Node):
             return
 
         # 5. Method A Backtracking Logic: Rotate-then-Translate or Continuous Hybrid
-        if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE, SystemState.BACKTRACKING_HYBRID]:
+        if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
+                          SystemState.BACKTRACKING_HYBRID]:
             self.perform_scan_matching_correction()
             if self.dynamic_tracker is not None:
                 self._update_dynamic_tracker(now.nanoseconds / 1e9)
@@ -3949,7 +3968,9 @@ class RecoveryController(Node):
                 self.stop_robot()
                 if self.enable_hybrid:
                     self.state = SystemState.BACKTRACKING_HYBRID
-                    self.get_logger().info("Heading aligned. Transitioning to BACKTRACKING_HYBRID (Continuous Pure Pursuit + Residual RL).")
+                    self.get_logger().info(
+                        "Heading aligned. Transitioning to BACKTRACKING_HYBRID "
+                        "(Continuous Pure Pursuit + Residual RL).")
                 else:
                     self.state = SystemState.BACKTRACKING_TRANSLATE
                     self.get_logger().info("Heading aligned. Transitioning to BACKTRACKING_TRANSLATE.")
@@ -3998,7 +4019,8 @@ class RecoveryController(Node):
             if dist_to_origin <= self.wp_reach_radius:
                 self.stop_robot()
                 self.get_logger().info(
-                    f">>> [HYBRID RECOVERY] Base camp origin reached (dist={dist_to_origin*100.0:.1f}cm <= {self.wp_reach_radius*100.0:.1f}cm). MISSION_COMPLETE! <<<"
+                    f">>> [HYBRID RECOVERY] Base camp origin reached (dist={dist_to_origin*100.0:.1f}cm <= "
+                    f"{self.wp_reach_radius*100.0:.1f}cm). MISSION_COMPLETE! <<<"
                 )
                 self.state = SystemState.MISSION_COMPLETE
                 return
@@ -4107,7 +4129,8 @@ class RecoveryController(Node):
         elif self.state == SystemState.HANDOVER_TO_ARUCO:
             self.stop_robot()
             if not self.use_aruco_docking:
-                self.get_logger().info("ArUco docking disabled (use_aruco_docking=False). MISSION_COMPLETE at base camp.")
+                self.get_logger().info(
+                    "ArUco docking disabled (use_aruco_docking=False). MISSION_COMPLETE at base camp.")
                 self.state = SystemState.MISSION_COMPLETE
                 return
 
@@ -4124,7 +4147,8 @@ class RecoveryController(Node):
                 elapsed = (now - self.aruco_start_time).nanoseconds / 1e9
                 if elapsed > self.aruco_timeout:
                     self.get_logger().warn(
-                        f"[RECOVERY TIMEOUT] ArUco docking exceeded backup timeout ({elapsed:.1f}s > {self.aruco_timeout}s). "
+                        "[RECOVERY TIMEOUT] ArUco docking exceeded backup timeout "
+                        f"({elapsed:.1f}s > {self.aruco_timeout}s). "
                         "Marking MISSION_COMPLETE at current location."
                     )
                     self.cancel_aruco_docking()
@@ -4350,7 +4374,8 @@ class RecoveryController(Node):
                     new_corr_th = self.corr_th
                 else:
                     y_blend = (1.0 - alpha) * self.current_y + alpha * y_meas
-                    th_blend = normalize_angle(self.current_theta + alpha * normalize_angle(th_meas - self.current_theta))
+                    th_blend = normalize_angle(
+                        self.current_theta + alpha * normalize_angle(th_meas - self.current_theta))
                     new_corr_th = normalize_angle(th_blend - self.raw_odom_theta)
 
                 # Guard against cumulative false-ICP debris/wall-slip runaway (robot-frame displacement & yaw)
@@ -4366,7 +4391,8 @@ class RecoveryController(Node):
                 c_c = math.cos(new_corr_th)
                 s_c = math.sin(new_corr_th)
                 new_corr_x = x_blend - (self.raw_odom_x * c_c - self.raw_odom_y * s_c)
-                new_corr_y = self.corr_y if block_corr_y else (y_blend - (self.raw_odom_x * s_c + self.raw_odom_y * c_c))
+                new_corr_y = (self.corr_y if block_corr_y
+                              else (y_blend - (self.raw_odom_x * s_c + self.raw_odom_y * c_c)))
 
                 self.corr_x = new_corr_x
                 self.corr_y = new_corr_y
@@ -4408,7 +4434,8 @@ class RecoveryController(Node):
                         f"[LIDAR SCAN MATCH #{self.scan_match_count}] Drift Compensated: "
                         f"Pose=({self.current_x:.2f}, {self.current_y:.2f}, {math.degrees(self.current_theta):.1f}°) | "
                         f"Offset=({self.corr_x:.3f}, {self.corr_y:.3f}, {math.degrees(self.corr_th):.1f}°) | "
-                        f"spk={spike_ratio:.3f} inl={icp_inlier_ratio:.2f} merr={icp_mean_err:.3f} corrupt={int(is_scan_corrupted)}"
+                        f"spk={spike_ratio:.3f} inl={icp_inlier_ratio:.2f} merr={icp_mean_err:.3f} "
+                        f"corrupt={int(is_scan_corrupted)}"
                     )
 
     def check_proximity_or_next_waypoint(self):
@@ -4444,15 +4471,19 @@ class RecoveryController(Node):
             if heading_diff > self.heading_tol:
                 self.state = SystemState.BACKTRACKING_ROTATE
             else:
-                self.state = SystemState.BACKTRACKING_HYBRID if self.enable_hybrid else SystemState.BACKTRACKING_TRANSLATE
+                self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
+                              else SystemState.BACKTRACKING_TRANSLATE)
         else:
-            if not self.use_aruco_docking and self.start_pose and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y) > self.wp_reach_radius:
+            if (not self.use_aruco_docking and self.start_pose
+                    and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                    > self.wp_reach_radius):
                 self.active_target_wp = self.start_pose
                 self.state = SystemState.BACKTRACKING_ROTATE
             else:
                 self.get_logger().info("All backtracked waypoints exhausted. Mission complete.")
                 self.stop_robot()
-                self.state = SystemState.MISSION_COMPLETE if not self.use_aruco_docking else SystemState.HANDOVER_TO_ARUCO
+                self.state = (SystemState.MISSION_COMPLETE if not self.use_aruco_docking
+                              else SystemState.HANDOVER_TO_ARUCO)
 
     def select_next_waypoint(self):
         if len(self.waypoint_stack) > 0:
@@ -4464,14 +4495,18 @@ class RecoveryController(Node):
             if heading_diff > self.heading_tol:
                 self.state = SystemState.BACKTRACKING_ROTATE
             else:
-                self.state = SystemState.BACKTRACKING_HYBRID if self.enable_hybrid else SystemState.BACKTRACKING_TRANSLATE
+                self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
+                              else SystemState.BACKTRACKING_TRANSLATE)
         else:
-            if not self.use_aruco_docking and self.start_pose and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y) > self.wp_reach_radius:
+            if (not self.use_aruco_docking and self.start_pose
+                    and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                    > self.wp_reach_radius):
                 self.active_target_wp = self.start_pose
                 self.state = SystemState.BACKTRACKING_ROTATE
             else:
                 self.stop_robot()
-                self.state = SystemState.MISSION_COMPLETE if not self.use_aruco_docking else SystemState.HANDOVER_TO_ARUCO
+                self.state = (SystemState.MISSION_COMPLETE if not self.use_aruco_docking
+                              else SystemState.HANDOVER_TO_ARUCO)
 
     def trigger_emergency_transition(self):
         self.stop_robot()
