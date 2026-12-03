@@ -96,9 +96,6 @@ class RecoveryController(Node):
         self._create_ros_interfaces()
 
     def _declare_parameters(self):
-        # -------------------------------------------------------------------------
-        # ROS 2 Parameters Configuration
-        # -------------------------------------------------------------------------
         self.declare_parameter('heartbeat_timeout_sec', 3.0)
         self.declare_parameter('gas_threshold', 0.40)
         self.declare_parameter('gas_stale_timeout_sec', 2.0)
@@ -171,7 +168,6 @@ class RecoveryController(Node):
         self.declare_parameter('enable_spatiotemporal_dynamic_control', True)
 
     def _read_parameters(self):
-        # Retrieve parameters
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
         self.gas_threshold = self.get_parameter('gas_threshold').value
         self.gas_stale_timeout = self.get_parameter('gas_stale_timeout_sec').value
@@ -274,9 +270,6 @@ class RecoveryController(Node):
         )
 
     def _init_control_state(self):
-        # -------------------------------------------------------------------------
-        # Internal State Variables
-        # -------------------------------------------------------------------------
         self.state = SystemState.INIT
         self.previous_state = SystemState.INIT
 
@@ -511,7 +504,6 @@ class RecoveryController(Node):
         self.aruco_docking_complete = False
 
     def _create_ros_interfaces(self):
-        # QoS Profiles
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
@@ -523,9 +515,6 @@ class RecoveryController(Node):
             depth=10
         )
 
-        # -------------------------------------------------------------------------
-        # Subscribers
-        # -------------------------------------------------------------------------
         self.sub_odom = self.create_subscription(
             Odometry, '/odom', self.cb_odometry, sensor_qos
         )
@@ -551,15 +540,11 @@ class RecoveryController(Node):
             String, '/semantic_map/cached_objects', self.cb_semantic_cached_objects, reliable_qos
         )
 
-        # -------------------------------------------------------------------------
-        # Publishers
-        # -------------------------------------------------------------------------
         self.pub_cmd_vel = self.create_publisher(Twist, '/cmd_vel', 10)
         self.pub_blackbox_trigger = self.create_publisher(Bool, '/blackbox/trigger', 10)
         self.pub_dock_trigger = self.create_publisher(Bool, '/aruco/dock_trigger', 10)
         self.pub_system_status = self.create_publisher(String, '/recovery/status', 10)
 
-        # Main Control Loop Timer synchronized with cbf_inner_loop_hz
         control_period_s = 1.0 / max(1.0, float(self.cbf_inner_loop_hz))
         self.timer = self.create_timer(control_period_s, self.control_loop)
 
@@ -2263,7 +2248,6 @@ class RecoveryController(Node):
             if self.start_pose:
                 dist_to_origin = self.start_pose.distance_to(self.current_x, self.current_y)
 
-            # Terminal arrival: if within reach radius of base camp (<= wp_reach_radius), mission complete!
             if dist_to_origin <= self.wp_reach_radius:
                 self.stop_robot()
                 self.get_logger().info(
@@ -2273,7 +2257,6 @@ class RecoveryController(Node):
                 self.state = SystemState.MISSION_COMPLETE
                 return
 
-            # Check ArUco visual docking handover
             if self.use_aruco_docking and dist_to_origin <= self.docking_dist_th:
                 self.stop_robot()
                 self.get_logger().info(
