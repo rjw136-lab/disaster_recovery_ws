@@ -1,0 +1,1068 @@
+#!/usr/bin/env python3
+"""Replay harness for the S2 hot-path refactor (#52): cbf_safety_shield, dynamic_tracker and local_grid_planner.
+
+``capture`` runs the closed-loop proposed scenarios of ``verify_rc_refactor.py`` (and, with --pytest, a test run) and
+stores every call of the TARGETS below as a pickle of ``(self, args, kwargs)`` taken just before the call. Calls a
+target makes through ``self`` pass the same wrapper, so they are stored too. ``replay`` feeds the stored calls to a
+copy of the code. Per call it records a digest of the return value (or exception) together with the state of
+``self`` and of the arguments afterwards, and the median time of repeated runs. ``compare`` requires every digest of
+two base and two candidate replays to equal a reference replay, and the candidate's time per target to stay within a
+limit of the base's.
+
+capture, replay, lines, coverage and pytest run inside the ROS 2 Humble container (the scenarios need rclpy, and
+digests are only comparable under one numpy); compare, astdiff and splitcheck run anywhere. SRC is a package source
+root, as for verify_rc_refactor.py: the directory that holds ``disaster_recovery/`` and ``config/``.
+
+  capture --src SRC --out DIR [--scenario N ...] [--pytest TESTS]  store the targets' calls (DIR/index.json, *.pkl)
+  replay --src SRC --capture DIR --out FILE [--repeat 7] [--cov F] digest and median time of every stored call
+  compare --ref REF --base B1 B2 --cand C1 C2 [--prev P1 P2 --gain-target T]
+                                                                  digests equal REF; time limit, noise, gain
+  lines --src SRC --capture DIR --target T [--top 15]             share of a target's time per source line
+  coverage --src SRC --tests DIR --out FILE [--floor FILE]        lines of the S2 files the scenarios and tests run
+  astdiff --base SRC --cand SRC [--expect-changed K ...] [--allow-missing K ...] [--show]
+                                                                  S2 definitions compared modulo annotations, casts
+  splitcheck --base SRC --cand SRC                                split-off methods hold their parent's statements
+  pytest --src SRC [--slow-clock F] [--cov-out FILE] -- ARGS      pytest with SRC's S2 modules
+
+Scenarios and replays freeze time.perf_counter, as ``verify_rc_refactor.py trace`` does, so the planner's A* budgets
+never cut a search short. Test runs slow the clock down instead (--slow-clock): a wait for a deadline still ends, but
+the slowdown of a line tracer does not trip the latency asserts or the budgets.
+
+Run this file as a script: Python then puts scripts/host first on sys.path, and the S1 tool imports as a module.
+Commands that run package code re-execute themselves with PYTHONHASHSEED=0 when started without it.
+"""
+import argparse
+import ast
+import collections
+import difflib
+import functools
+import gc
+import hashlib
+import importlib
+import json
+import linecache
+import os
+import pickle
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import types
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+
+import numpy as np
+
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # imported as a module rather than run as a script
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import verify_rc_refactor as rc_tool
+
+S2_MODULES = ("cbf_safety_shield", "dynamic_tracker", "local_grid_planner")
+S2_FILES = tuple(name + ".py" for name in S2_MODULES)
+# (module, class, method): the entry points the controller calls and the heavy methods below them.
+TARGETS: Tuple[Tuple[str, str, str], ...] = (
+    ("cbf_safety_shield", "DiscreteSoftCBFShield", "filter"),
+    ("cbf_safety_shield", "DiscreteSoftCBFShield", "build_constraints"),
+    ("cbf_safety_shield", "DiscreteSoftCBFShield", "enforce_post_deadzone_safety"),
+    ("dynamic_tracker", "DynamicObstacleTracker", "update"),
+    ("dynamic_tracker", "DynamicObstacleTracker", "_kf_step_and_associate"),
+    ("dynamic_tracker", "DynamicObstacleTracker", "_update_background_grids"),
+    ("dynamic_tracker", "DynamicObstacleTracker", "sync_icp_correction"),
+    ("local_grid_planner", "ProposedRecoveryPlanner", "step"),
+    ("local_grid_planner", "ProposedRecoveryPlanner", "observe"),
+    ("local_grid_planner", "ProposedRecoveryPlanner", "sync_icp_correction"),
+    ("local_grid_planner", "ProposedRecoveryPlanner", "_plan_topological_astar"),
+    ("local_grid_planner", "RollingLocalGrid", "update_scan"),
+    ("local_grid_planner", "RollingLocalGrid", "build_cost_maps"),
+)
+TARGET_KEYS = tuple(".".join(target) for target in TARGETS)
+CAPTURE_SCENARIOS = ("proposed_dynamic", "proposed_nonfinite", "proposed_gas", "proposed_rl")
+PYTEST_SOURCE = "pytest"
+PYTEST_ARGS = ("-p", "no:anyio", "-p", "no:cacheprovider", "-q")
+_PERF_NS = time.perf_counter_ns  # the real clock, kept before anything slows it down
+_MISSING = object()
+_SLOTS: Dict[type, Tuple[str, ...]] = {}  # slot names per class, for _digest
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------------------------------------------------
+def _load_json(path: str) -> Any:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_json(path: str, data: Any) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"))
+
+
+def _ensure_hashseed() -> None:
+    """Re-execute with PYTHONHASHSEED=0, the seed of the captured run, so that set orders of strings match."""
+    if os.environ.get("PYTHONHASHSEED") != "0":
+        sys.stdout.flush()
+        env = dict(os.environ, PYTHONHASHSEED="0")
+        os.execve(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:], env)
+
+
+def _run_tool(args: List[str], domain: int, quiet: bool) -> int:
+    """Run this script in a child process with the fixed hash seed and its own ROS domain."""
+    env = dict(os.environ, PYTHONHASHSEED="0", ROS_DOMAIN_ID=str(domain), ROS_LOCALHOST_ONLY="1")
+    cmd = [sys.executable, os.path.abspath(__file__)] + args
+    sys.stdout.flush()
+    if not quiet:
+        return subprocess.run(cmd, env=env, check=False).returncode
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        print(f"child {args[0]} failed ({proc.returncode}):\n{proc.stdout[-2000:]}\n{proc.stderr[-4000:]}")
+    return proc.returncode
+
+
+def _import_s2(src: str) -> Dict[str, types.ModuleType]:
+    sys.path.insert(0, src)
+    mods = {name: importlib.import_module("disaster_recovery." + name) for name in S2_MODULES}
+    _check_s2(src, mods)
+    return mods
+
+
+def _check_s2(src: str, mods: Dict[str, types.ModuleType]) -> None:
+    """The S2 modules in sys.modules must still be the copies under SRC (a test could have imported others)."""
+    root = os.path.realpath(src) + os.sep
+    for name, mod in mods.items():
+        path = os.path.realpath(str(mod.__file__))
+        if sys.modules.get("disaster_recovery." + name) is not mod or not path.startswith(root):
+            raise SystemExit(f"disaster_recovery.{name} is not the copy under {src} (imported {path})")
+
+
+def _module_files(mods: Dict[str, types.ModuleType]) -> Set[str]:
+    files: Set[str] = set()
+    for mod in mods.values():
+        path = str(mod.__file__)
+        files.update((path, os.path.realpath(path)))
+    return files
+
+
+def _trace_lines(files: Set[str], hits: Dict[str, Set[int]]) -> None:
+    """Record every executed line of ``files`` (by base name) with sys.settrace; other frames run untraced."""
+
+    def _local(frame: types.FrameType, event: str, _arg: Any) -> Any:
+        if event == "line":
+            hits.setdefault(os.path.basename(frame.f_code.co_filename), set()).add(frame.f_lineno)
+        return _local
+
+    def _global(frame: types.FrameType, _event: str, _arg: Any) -> Any:
+        return _local if frame.f_code.co_filename in files else None
+
+    sys.settrace(_global)
+
+
+def _slow_down_clock(factor: float) -> None:
+    """Make time.perf_counter(_ns) run ``factor`` times slower than the real clock."""
+    real, real_ns = time.perf_counter, time.perf_counter_ns
+    t0, ns0 = real(), real_ns()
+
+    def _slow() -> float:
+        return t0 + (real() - t0) / factor
+
+    def _slow_ns() -> int:
+        return ns0 + int((real_ns() - ns0) / factor)
+
+    setattr(time, "perf_counter", _slow)
+    setattr(time, "perf_counter_ns", _slow_ns)
+
+
+def _coverage_report(src: str, hits: Dict[str, Set[int]]) -> Dict[str, Any]:
+    """Executable lines of the function and method bodies of the S2 files (as in verify_rc_refactor.py coverage)."""
+    files: Dict[str, Any] = {}
+    functions: Dict[str, List[int]] = {}
+    for fn in S2_FILES:
+        path = os.path.join(src, "disaster_recovery", fn)
+        with open(path, "r", encoding="utf-8") as f:
+            source = f.read()
+        exe = rc_tool._executable_lines(source, path)
+        hit = hits.get(fn, set())
+        lines: Set[int] = set()
+        for qual, lo, hi in rc_tool._function_spans(source):
+            body = {ln for ln in exe if lo <= ln <= hi}
+            lines |= body
+            functions[f"{fn}:{qual}"] = [len(body & hit), len(body)]
+        files[fn] = {"executable": len(lines), "covered": len(lines & hit), "missed": sorted(lines - hit)}
+    return {"src": os.path.realpath(src), "files": files, "functions": functions,
+            "lines": {fn: sorted(hit) for fn, hit in sorted(hits.items())}}
+
+
+def _print_coverage(report: Dict[str, Any]) -> None:
+    for fn, row in report["files"].items():
+        share = 100.0 * row["covered"] / max(1, row["executable"])
+        print(f"== {fn}: {row['covered']}/{row['executable']} executable lines of function bodies run "
+              f"({share:.1f} %), {len(row['missed'])} missed")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Digest
+# --------------------------------------------------------------------------------------------------------------------
+def _qualname(obj: Any) -> str:
+    return f"{getattr(obj, '__module__', '?')}.{getattr(obj, '__qualname__', type(obj).__qualname__)}"
+
+
+def _put_sized(put: Callable[[bytes], None], tag: bytes, data: bytes) -> None:
+    put(tag + str(len(data)).encode() + b":")
+    put(data)
+
+
+def _slot_names(cls: type) -> Tuple[str, ...]:
+    cached = _SLOTS.get(cls)
+    if cached is None:
+        names: Set[str] = set()
+        for klass in cls.__mro__:
+            slots = klass.__dict__.get("__slots__", ())
+            for name in [slots] if isinstance(slots, str) else list(slots):
+                if name in ("__dict__", "__weakref__"):
+                    continue
+                if name.startswith("__") and not name.endswith("__"):
+                    name = f"_{klass.__name__.lstrip('_')}{name}"  # private names are mangled
+                names.add(name)
+        cached = _SLOTS[cls] = tuple(sorted(names))
+    return cached
+
+
+def _feed_items(put: Callable[[bytes], None], items: Sequence[Any], memo: Dict[int, int]) -> None:
+    put(str(len(items)).encode() + b";")
+    for item in items:
+        _feed(put, item, memo)
+
+
+def _feed_set(put: Callable[[bytes], None], tag: bytes, items: Any) -> None:
+    digests = sorted(_digest(item) for item in items)
+    put(tag + str(len(digests)).encode() + b";" + "".join(digests).encode())
+
+
+def _builtin_value(obj: Any) -> Any:
+    """The plain value of an instance of a subclass of int, float or str (an IntEnum member, ...), else _MISSING."""
+    if isinstance(obj, int):
+        return int.__index__(obj)
+    if isinstance(obj, float):
+        return float.__float__(obj)
+    if isinstance(obj, str):
+        return str.__str__(obj)
+    return _MISSING
+
+
+def _feed_object(put: Callable[[bytes], None], obj: Any, memo: Dict[int, int]) -> None:
+    _put_sized(put, b"o", _qualname(type(obj)).encode())
+    value = _builtin_value(obj)
+    if value is not _MISSING:
+        _feed(put, value, memo)
+    state = getattr(obj, "__dict__", None)
+    slots = _slot_names(type(obj))
+    if not isinstance(state, dict) and not slots:
+        _put_sized(put, b"r", repr(obj).encode("utf-8", "surrogatepass"))
+        return
+    if isinstance(state, dict):
+        put(b"v" + str(len(state)).encode() + b";")
+        for name in sorted(state):
+            _feed(put, name, memo)
+            _feed(put, state[name], memo)
+    for name in slots:
+        value = getattr(obj, name, _MISSING)
+        _feed(put, name, memo)
+        if value is _MISSING:
+            put(b"U")
+        else:
+            _feed(put, value, memo)
+
+
+def _feed_mutable(put: Callable[[bytes], None], obj: Any, memo: Dict[int, int]) -> None:
+    kind = type(obj)
+    if isinstance(obj, np.ndarray):
+        put(b"a" + obj.dtype.str.encode() + repr(obj.shape).encode() + b";")
+        if obj.dtype.hasobject:
+            _feed_items(put, obj.ravel().tolist(), memo)
+        else:
+            _put_sized(put, b"", np.ascontiguousarray(obj).tobytes())
+    elif isinstance(obj, list):
+        _put_sized(put, b"[", _qualname(kind).encode())
+        _feed_items(put, obj, memo)
+    elif isinstance(obj, collections.deque):
+        _put_sized(put, b"d", f"{_qualname(kind)}/{obj.maxlen}".encode())
+        _feed_items(put, obj, memo)
+    elif isinstance(obj, dict):
+        _put_sized(put, b"{", _qualname(kind).encode())
+        if isinstance(obj, collections.defaultdict):
+            _feed(put, obj.default_factory, memo)
+        put(str(len(obj)).encode() + b";")
+        for key, value in obj.items():
+            _feed(put, key, memo)
+            _feed(put, value, memo)
+    elif isinstance(obj, set):
+        _feed_set(put, b"S", obj)
+    elif isinstance(obj, bytearray):
+        _put_sized(put, b"Y", bytes(obj))
+    elif isinstance(obj, types.MethodType):
+        _put_sized(put, b"m", _qualname(obj.__func__).encode())
+        _feed(put, obj.__self__, memo)
+    else:
+        _feed_object(put, obj, memo)
+
+
+def _feed(put: Callable[[bytes], None], obj: Any, memo: Dict[int, int]) -> None:
+    """Feed a type-tagged encoding of ``obj``. Mutable objects are numbered on first sight; a later sight of the
+    same object (shared or cyclic) feeds only its number, so aliasing is part of the digest."""
+    kind = type(obj)
+    if obj is None:
+        put(b"N")
+    elif kind is bool:
+        put(b"T" if obj else b"F")
+    elif kind is int:
+        _put_sized(put, b"i", str(obj).encode())
+    elif kind is float:
+        put(b"f" + struct.pack("<d", obj))  # every bit, NaN sign and payload included
+    elif kind is str:
+        _put_sized(put, b"s", obj.encode("utf-8", "surrogatepass"))
+    elif kind is bytes:
+        _put_sized(put, b"y", obj)
+    elif isinstance(obj, np.generic):
+        _put_sized(put, b"g" + obj.dtype.str.encode() + b"/", obj.tobytes())
+    elif isinstance(obj, (types.FunctionType, types.BuiltinFunctionType, type)):
+        _put_sized(put, b"q", _qualname(obj).encode())
+    elif isinstance(obj, types.ModuleType):
+        _put_sized(put, b"M", obj.__name__.encode())
+    elif isinstance(obj, tuple):
+        _put_sized(put, b"(", _qualname(kind).encode())
+        _feed_items(put, obj, memo)
+    elif isinstance(obj, frozenset):
+        _feed_set(put, b"z", obj)
+    elif id(obj) in memo:
+        put(b"R" + str(memo[id(obj)]).encode() + b";")
+    else:
+        memo[id(obj)] = len(memo)
+        _feed_mutable(put, obj, memo)
+
+
+def _digest(obj: Any) -> str:
+    """sha256 of a type-tagged encoding of ``obj``: floats and arrays bit for bit, objects by sorted attributes."""
+    h = hashlib.sha256()
+    _feed(h.update, obj, {})
+    return h.hexdigest()
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# capture
+# --------------------------------------------------------------------------------------------------------------------
+class _Recorder:
+    """Appends ``(target, nodeid, pickle((self, args, kwargs)))`` to a pickle stream before every target call.
+
+    Scenarios keep every call. A test run keeps, per (test, target), calls 1-3 and then every ``every``-th, at most
+    ``limit`` of them (0: no limit). It is also a pytest plugin: the hooks below name the running test.
+    """
+
+    def __init__(self, out: BinaryIO, every: int, limit: int) -> None:
+        self.out = out
+        self.every = max(1, every)
+        self.limit = limit
+        self.nodeid = ""
+        self.per_test: Dict[Tuple[str, str], int] = {}
+        self.kept_per_test: Dict[Tuple[str, str], int] = {}
+        self.seen: Dict[str, int] = {}
+        self.calls: Dict[str, int] = {}
+        self.skipped: Dict[str, int] = {}
+
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        self.nodeid = nodeid
+
+    def pytest_runtest_logfinish(self, nodeid: str) -> None:
+        self.nodeid = ""
+
+    def record(self, target: str, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> None:
+        key = (self.nodeid, target)
+        n = self.per_test.get(key, 0) + 1
+        self.per_test[key] = n
+        self.seen[target] = self.seen.get(target, 0) + 1
+        if n > 3 and n % self.every != 0:
+            return
+        if self.limit and self.kept_per_test.get(key, 0) >= self.limit:
+            return
+        try:
+            blob = pickle.dumps((args[0], args[1:], kwargs), protocol=5)
+        except Exception:  # an instance with a patched-in lambda, a local class, ...
+            self.skipped[target] = self.skipped.get(target, 0) + 1
+            return
+        self.kept_per_test[key] = self.kept_per_test.get(key, 0) + 1
+        self.calls[target] = self.calls.get(target, 0) + 1
+        pickle.dump((target, self.nodeid, blob), self.out, protocol=5)
+
+
+def _recording(target: str, func: Callable[..., Any], rec: _Recorder) -> Callable[..., Any]:
+    @functools.wraps(func)
+    def _wrapper(*args: Any, **kwargs: Any) -> Any:
+        rec.record(target, args, kwargs)
+        return func(*args, **kwargs)
+
+    return _wrapper
+
+
+def _install_recorder(mods: Dict[str, types.ModuleType], rec: _Recorder) -> None:
+    """Replace each target on its class, so that calls through ``self`` inside the package are recorded too."""
+    for module_name, cls_name, method in TARGETS:
+        cls = getattr(mods[module_name], cls_name)
+        func = cls.__dict__.get(method)
+        if not isinstance(func, types.FunctionType):
+            raise SystemExit(f"{module_name}.{cls_name}.{method} is not a plain method")
+        setattr(cls, method, _recording(f"{module_name}.{cls_name}.{method}", func, rec))
+
+
+def _run_pytest(src: str, mods: Dict[str, types.ModuleType], args: List[str], slow_clock: float,
+                plugins: List[object], hits: Optional[Dict[str, Set[int]]]) -> int:
+    import pytest
+
+    if slow_clock > 1.0:
+        _slow_down_clock(slow_clock)  # after importing pytest, which keeps the real clock for its own timing
+    if hits is not None:
+        _trace_lines(_module_files(mods), hits)
+    try:
+        code = int(pytest.main(args, plugins=plugins))
+    finally:
+        sys.settrace(None)
+    _check_s2(src, mods)
+    return code
+
+
+def _capture_child(src: str, source: str, out: str, summary: str, tests: Optional[str], every: int, limit: int,
+                   slow_clock: float) -> None:
+    mods = _import_s2(src)
+    result: Dict[str, Any] = {}
+    with open(out, "wb") as stream:
+        if source == PYTEST_SOURCE:
+            rec = _Recorder(stream, every, limit)
+            _install_recorder(mods, rec)
+            result["pytest_exit"] = _run_pytest(src, mods, [str(tests)] + list(PYTEST_ARGS), slow_clock, [rec], None)
+        else:
+            rec = _Recorder(stream, 1, 0)
+            _install_recorder(mods, rec)
+            res = rc_tool._run_child(src, source, "trace")
+            result.update(ticks_run=res["ticks_run"], error=res["error"], rl_loaded=res["rl_loaded"])
+    _check_s2(src, mods)
+    result.update(calls=rec.calls, skipped=rec.skipped, seen=rec.seen)
+    _write_json(summary, result)
+
+
+def cmd_capture(src: str, out: str, scenarios: Optional[List[str]], tests: Optional[str], every: int, limit: int,
+                slow_clock: float, domain: int) -> int:
+    names = scenarios or list(CAPTURE_SCENARIOS)
+    unknown = [n for n in names if n not in rc_tool.SCENARIOS]
+    if unknown:
+        print(f"unknown scenario(s): {unknown}; choose from {list(rc_tool.SCENARIOS)}")
+        return 1
+    os.makedirs(out, exist_ok=True)
+    tests_dir = None
+    if tests:
+        tests_dir = os.path.realpath(tests if os.path.isdir(tests) else os.path.dirname(tests))
+    index: Dict[str, Any] = {"src": os.path.realpath(src), "python": sys.version.split()[0], "numpy": np.__version__,
+                             "tests": tests_dir, "sources": {}}
+    jobs: List[Tuple[str, List[str]]] = [(name, []) for name in names]
+    if tests:
+        jobs.append((PYTEST_SOURCE, ["--tests", tests, "--every", str(every), "--max", str(limit),
+                                     "--slow-clock", str(slow_clock)]))
+    status = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for source, extra in jobs:
+            t0 = time.time()
+            summary = os.path.join(tmp, source + ".json")
+            code = _run_tool(["_capture_child", "--src", src, "--source", source, "--out",
+                              os.path.join(out, source + ".pkl"), "--summary", summary] + extra,
+                             domain, quiet=source != PYTEST_SOURCE)
+            if code != 0 or not os.path.exists(summary):
+                print(f"{source}: capture failed")
+                return 1
+            res = _load_json(summary)
+            entry = dict(res, file=source + ".pkl", bytes=os.path.getsize(os.path.join(out, source + ".pkl")))
+            index["sources"][source] = entry
+            skipped = sum(res["skipped"].values())
+            print(f"{source}: {sum(res['calls'].values())} calls stored, {skipped} not picklable, "
+                  f"{entry['bytes'] / 1e6:.0f} MB, {time.time() - t0:.0f} s"
+                  + (f", pytest exit {res['pytest_exit']}" if source == PYTEST_SOURCE else
+                     f", {res['ticks_run']} ticks, error={res['error']}, rl_loaded={res['rl_loaded']}"), flush=True)
+            if skipped and source != PYTEST_SOURCE:
+                print(f"{source}: SCENARIO CALLS NOT PICKLABLE {res['skipped']}")
+                status = 1
+    _write_json(os.path.join(out, "index.json"), index)
+    print(f"{'target':<70}" + "".join(f"{s[:16]:>17}" for s in index["sources"]))
+    for key in TARGET_KEYS:
+        counts = [src_info["calls"].get(key, 0) for src_info in index["sources"].values()]
+        print(f"{key:<70}" + "".join(f"{c:>17}" for c in counts))
+        if not any(c for s, c in zip(index["sources"], counts) if s != PYTEST_SOURCE):
+            print(f"   note: {key} is never called in the scenarios captured")
+    print(f"index written to {os.path.join(out, 'index.json')}")
+    return status
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# replay
+# --------------------------------------------------------------------------------------------------------------------
+def _read_stream(path: str) -> Iterator[Tuple[str, str, bytes]]:
+    with open(path, "rb") as f:
+        while True:
+            try:
+                target, nodeid, blob = pickle.load(f)
+            except EOFError:
+                return
+            yield target, nodeid, blob
+
+
+def _sources(index: Dict[str, Any], capture: str) -> Iterator[Tuple[str, str]]:
+    for source, info in index["sources"].items():
+        yield source, os.path.join(capture, info["file"])
+
+
+def _call(target: str, blob: bytes) -> Tuple[Any, Any, Tuple[Any, ...], Dict[str, Any], int]:
+    """Run one stored call on fresh objects: (outcome, self, args, kwargs, nanoseconds), gc off while it runs."""
+    obj, args, kwargs = pickle.loads(blob)
+    method = getattr(obj, target.rsplit(".", 1)[1])
+    gc.disable()
+    t0 = _PERF_NS()
+    try:
+        outcome: Any = ("ret", method(*args, **kwargs))
+    except Exception as exc:
+        outcome = ("exc", _qualname(type(exc)), exc.args)
+    elapsed = _PERF_NS() - t0
+    gc.enable()
+    return outcome, obj, args, kwargs, elapsed
+
+
+def cmd_replay(src: str, capture: str, out: str, repeat: int, cov: Optional[str]) -> int:
+    index = _load_json(os.path.join(capture, "index.json"))
+    mods = _import_s2(src)
+    if index.get("tests"):
+        sys.path.append(index["tests"])  # classes the tests define, for unpickling
+    files = _module_files(mods)
+    hits: Dict[str, Set[int]] = {}
+    records: List[List[Any]] = []
+    for source, path in _sources(index, capture):
+        timed = source != PYTEST_SOURCE
+        counters: Dict[str, int] = {}
+        t_start = time.time()
+        for target, nodeid, blob in _read_stream(path):
+            i = counters.get(target, 0)
+            counters[target] = i + 1
+            setattr(time, "perf_counter", rc_tool._frozen_perf_counter)
+            outcome, obj, args, kwargs, elapsed = _call(target, blob)
+            digest = _digest((outcome, obj, args, kwargs))
+            del outcome, obj, args, kwargs
+            times = [elapsed]
+            for _ in range(repeat - 1 if timed else 0):
+                times.append(_call(target, blob)[4])
+            if cov is not None:
+                obj, args, kwargs = pickle.loads(blob)
+                method = getattr(obj, target.rsplit(".", 1)[1])
+                _trace_lines(files, hits)
+                try:
+                    method(*args, **kwargs)
+                except Exception:
+                    pass
+                finally:
+                    sys.settrace(None)
+            records.append([source, target, i, nodeid, digest, statistics.median(times) if timed else None])
+        print(f"{source}: {sum(counters.values())} calls replayed in {time.time() - t_start:.0f} s", flush=True)
+    _check_s2(src, mods)
+    _write_json(out, {"src": os.path.realpath(src), "capture": os.path.realpath(capture), "numpy": np.__version__,
+                      "repeat": repeat, "records": records})
+    print(f"{len(records)} records written to {out}")
+    if cov is not None:
+        report = _coverage_report(src, hits)
+        _write_json(cov, report)
+        _print_coverage(report)
+        print(f"replay coverage written to {cov}")
+    return 0
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# compare
+# --------------------------------------------------------------------------------------------------------------------
+RecordKey = Tuple[str, str, int]
+
+
+def _load_replay(path: str) -> Dict[RecordKey, Tuple[str, Optional[float]]]:
+    return {(source, target, int(i)): (digest, median)
+            for source, target, i, _nodeid, digest, median in _load_json(path)["records"]}
+
+
+def _target_times(recs: Dict[RecordKey, Tuple[str, Optional[float]]]) -> Dict[str, float]:
+    """t(T): over the scenario sources, the median of the sum of the per-call medians of target T."""
+    sums: Dict[str, Dict[str, float]] = {}
+    for (source, target, _i), (_digest_hex, median) in recs.items():
+        if median is not None:
+            by_source = sums.setdefault(target, {})
+            by_source[source] = by_source.get(source, 0.0) + median
+    return {target: float(statistics.median(by_source.values())) for target, by_source in sums.items()}
+
+
+def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[str]], gain_target: Optional[str],
+                limit_pct: float, gain_pct: float, noise_pct: float) -> int:
+    if gain_target is not None and not prev:
+        print("--gain-target needs --prev P1 P2")
+        return 1
+    ref_recs = _load_replay(ref)
+    paths = {"B1": base[0], "B2": base[1], "C1": cand[0], "C2": cand[1]}
+    if prev:
+        paths.update(P1=prev[0], P2=prev[1])
+    runs = {label: _load_replay(path) for label, path in paths.items()}
+    status = 0
+    for label, recs in runs.items():
+        bad = sorted(key for key in set(ref_recs) | set(recs)
+                     if key not in ref_recs or key not in recs or ref_recs[key][0] != recs[key][0])
+        if not bad:
+            print(f"{label}: {len(recs)}/{len(ref_recs)} digests identical to the reference")
+            continue
+        status = 1
+        print(f"{label}: {len(bad)} of {len(ref_recs)} calls DIFFER from the reference; the first {min(5, len(bad))}:")
+        for key in bad[:5]:
+            print(f"   {key[0]} {key[1]} #{key[2]}: ref {ref_recs.get(key, ('-',))[0][:16]} "
+                  f"{label} {runs[label].get(key, ('-',))[0][:16]}")
+    t = {label: _target_times(recs) for label, recs in runs.items()}
+    header = f"{'target':<70} {'base us':>10} {'cand us':>10} {'delta %':>8}"
+    print(header + (f" {'prev us':>10} {'gain %':>7}" if prev else ""))
+    noise = 0.0
+    for target in TARGET_KEYS:
+        if target not in t["B1"]:
+            continue
+        tb = 0.5 * (t["B1"][target] + t["B2"][target])
+        tc = 0.5 * (t["C1"][target] + t["C2"][target])
+        delta = tc / tb - 1.0
+        noise = max(noise, abs(t["B1"][target] / t["B2"][target] - 1.0))
+        row = f"{target:<70} {tb / 1e3:>10.1f} {tc / 1e3:>10.1f} {100.0 * delta:>+8.2f}"
+        if prev:
+            tp = 0.5 * (t["P1"][target] + t["P2"][target])
+            row += f" {tp / 1e3:>10.1f} {100.0 * (1.0 - tc / tp):>+7.2f}"
+        if delta > limit_pct / 100.0:
+            status = 1
+            row += f"  REGRESSION > {limit_pct} %"
+        print(row)
+    print(f"noise max |tB1/tB2 - 1| = {100.0 * noise:.2f} % (limit {noise_pct} %)")
+    if noise > noise_pct / 100.0:
+        status = 1
+        print("NOISE ABOVE LIMIT")
+    if gain_target is not None:
+        if gain_target not in t["P1"]:
+            print(f"gain target {gain_target} has no timed calls")
+            return 1
+        tp = 0.5 * (t["P1"][gain_target] + t["P2"][gain_target])
+        tc = 0.5 * (t["C1"][gain_target] + t["C2"][gain_target])
+        gain = 1.0 - tc / tp
+        print(f"gain of {gain_target} over prev: {100.0 * gain:+.2f} % (needs >= {gain_pct} %)")
+        if gain < gain_pct / 100.0:
+            status = 1
+            print("GAIN BELOW TARGET")
+    print("compare: PASS" if status == 0 else "compare: FAIL")
+    return status
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# lines
+# --------------------------------------------------------------------------------------------------------------------
+class _LineTimer:
+    """Exclusive time per executed line of the traced files: each interval goes to the line that was running."""
+
+    def __init__(self, files: Set[str], totals: Dict[Tuple[str, int], int]) -> None:
+        self.files = files
+        self.totals = totals
+        self.stack: List[List[Any]] = []  # [path, line, start] per traced frame
+
+    def _charge(self, now: int) -> None:
+        if self.stack:
+            top = self.stack[-1]
+            key = (top[0], top[1])
+            self.totals[key] = self.totals.get(key, 0) + now - top[2]
+            top[2] = now
+
+    def global_trace(self, frame: types.FrameType, _event: str, _arg: Any) -> Any:
+        if frame.f_code.co_filename not in self.files:
+            return None
+        now = _PERF_NS()
+        self._charge(now)
+        self.stack.append([frame.f_code.co_filename, frame.f_lineno, now])
+        return self.local_trace
+
+    def local_trace(self, frame: types.FrameType, event: str, _arg: Any) -> Any:
+        now = _PERF_NS()
+        if event == "line":
+            self._charge(now)
+            self.stack[-1][1] = frame.f_lineno
+        elif event == "return":
+            self._charge(now)
+            self.stack.pop()
+            if self.stack:
+                self.stack[-1][2] = now
+        return self.local_trace
+
+
+def cmd_lines(src: str, capture: str, target: str, top: int) -> int:
+    if target not in TARGET_KEYS:
+        print(f"unknown target {target}; choose from {list(TARGET_KEYS)}")
+        return 1
+    index = _load_json(os.path.join(capture, "index.json"))
+    mods = _import_s2(src)
+    setattr(time, "perf_counter", rc_tool._frozen_perf_counter)
+    totals: Dict[Tuple[str, int], int] = {}
+    n_calls = 0
+    for source, path in _sources(index, capture):
+        if source == PYTEST_SOURCE:
+            continue
+        for rec_target, _nodeid, blob in _read_stream(path):
+            if rec_target != target:
+                continue
+            obj, args, kwargs = pickle.loads(blob)
+            method = getattr(obj, target.rsplit(".", 1)[1])
+            timer = _LineTimer(_module_files(mods), totals)
+            sys.settrace(timer.global_trace)
+            try:
+                method(*args, **kwargs)
+            except Exception:
+                pass
+            finally:
+                sys.settrace(None)
+            n_calls += 1
+    total = max(1, sum(totals.values()))
+    print(f"{target}: {n_calls} scenario calls replayed under a line tracer. Shares only: the absolute times include "
+          "the tracer's overhead.")
+    for (path, line), ns in sorted(totals.items(), key=lambda item: -item[1])[:top]:
+        text = linecache.getline(path, line).strip()
+        print(f"{100.0 * ns / total:6.2f} %  {os.path.basename(path)}:{line:<5} {text[:100]}")
+    return 0
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# coverage and pytest
+# --------------------------------------------------------------------------------------------------------------------
+def _cov_child(src: str, name: str, out: str) -> None:
+    setattr(time, "perf_counter", rc_tool._frozen_perf_counter)
+    mods = _import_s2(src)
+    hits: Dict[str, Set[int]] = {}
+    _trace_lines(_module_files(mods), hits)
+    try:
+        res = rc_tool._run_child(src, name, "bench")
+    finally:
+        sys.settrace(None)
+    _check_s2(src, mods)
+    _write_json(out, {"ticks_run": res["ticks_run"], "error": res["error"],
+                      "lines": {fn: sorted(lines) for fn, lines in hits.items()}})
+
+
+def _pytest_child(src: str, slow_clock: float, cov_out: Optional[str], result: str, args: List[str]) -> None:
+    mods = _import_s2(src)
+    hits: Optional[Dict[str, Set[int]]] = {} if cov_out else None
+    code = _run_pytest(src, mods, args, slow_clock, [], hits)
+    if cov_out and hits is not None:
+        _write_json(cov_out, dict(_coverage_report(src, hits), pytest_args=args, pytest_exit=code,
+                                  slow_clock=slow_clock))
+    _write_json(result, {"pytest_exit": code})
+
+
+def _spawn_pytest(src: str, slow_clock: float, domain: int, cov_out: Optional[str], args: List[str]) -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        result = os.path.join(tmp, "result.json")
+        extra = ["--cov-out", cov_out] if cov_out else []
+        _run_tool(["_pytest_child", "--src", src, "--slow-clock", str(slow_clock), "--result", result] + extra
+                  + ["--"] + args, domain, quiet=False)
+        if not os.path.exists(result):
+            raise SystemExit("the pytest child did not finish")
+        return int(_load_json(result)["pytest_exit"])
+
+
+def cmd_pytest(src: str, slow_clock: Optional[float], domain: int, cov_out: Optional[str], args: List[str]) -> int:
+    factor = slow_clock if slow_clock is not None else (50.0 if cov_out else 1.0)
+    code = _spawn_pytest(src, factor, domain, cov_out, args or [os.path.join(src, "test")] + list(PYTEST_ARGS))
+    if cov_out:
+        _print_coverage(_load_json(cov_out))
+    print(f"pytest exit {code} (S2 modules from {src}, clock slowed x{factor:g})")
+    return code
+
+
+def cmd_coverage(src: str, tests: str, out: str, floor: Optional[str], domain: int) -> int:
+    hits: Dict[str, Set[int]] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in rc_tool.SCENARIOS:
+            path = os.path.join(tmp, name + ".json")
+            if _run_tool(["_cov_child", "--src", src, "--scenario", name, "--out", path], domain, quiet=True) != 0:
+                return 1
+            res = _load_json(path)
+            for fn, lines in res["lines"].items():
+                hits.setdefault(fn, set()).update(lines)
+            print(f"{name}: {res['ticks_run']} ticks, error={res['error']}", flush=True)
+        path = os.path.join(tmp, "pytest.json")
+        code = _spawn_pytest(src, 50.0, domain, path, [tests] + list(PYTEST_ARGS))
+        for fn, lines in _load_json(path)["lines"].items():
+            hits.setdefault(fn, set()).update(lines)
+        print(f"pytest exit {code}")
+    report = _coverage_report(src, hits)
+    report["pytest_exit"] = code
+    _write_json(out, report)
+    _print_coverage(report)
+    print(f"coverage written to {out}")
+    if floor is None:
+        return 0
+    status = 0
+    for fn, row in _load_json(floor)["files"].items():
+        missed, allowed = len(report["files"][fn]["missed"]), len(row["missed"])
+        verdict = "ok" if missed <= allowed else "ABOVE FLOOR"
+        status = status if missed <= allowed else 1
+        print(f"floor {fn}: {missed} missed lines, floor {allowed}: {verdict}")
+    return status
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# astdiff and splitcheck
+# --------------------------------------------------------------------------------------------------------------------
+def _normalized(src: str, fn: str) -> ast.Module:
+    with open(os.path.join(src, "disaster_recovery", fn), "r", encoding="utf-8") as f:
+        tree = rc_tool._Normalizer().visit(ast.parse(f.read()))
+    if not isinstance(tree, ast.Module):
+        raise SystemExit(f"cannot normalise {fn}")
+    return ast.fix_missing_locations(tree)  # the normaliser's new Assign nodes, for ast.unparse
+
+
+def _dump_text(nodes: Sequence[ast.AST]) -> Tuple[str, str]:
+    return "[" + ", ".join(ast.dump(n) for n in nodes) + "]", "\n".join(ast.unparse(n) for n in nodes)
+
+
+def _class_definitions(fn: str, node: ast.ClassDef, qual: str, defs: Dict[str, Tuple[str, str]]) -> None:
+    rest: List[ast.stmt] = []
+    for child in node.body:
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _put_definition(defs, f"{fn}:{qual}.{child.name}", _dump_text([child]))
+        elif isinstance(child, ast.ClassDef):
+            _class_definitions(fn, child, f"{qual}.{child.name}", defs)
+        else:
+            rest.append(child)
+    parts = [_dump_text(node.bases), _dump_text(node.keywords), _dump_text(node.decorator_list), _dump_text(rest)]
+    head = "class " + node.name
+    _put_definition(defs, f"{fn}:{qual}", (head + "|".join(p[0] for p in parts),
+                                           head + "\n" + "\n".join(p[1] for p in parts)))
+
+
+def _put_definition(defs: Dict[str, Tuple[str, str]], key: str, value: Tuple[str, str]) -> None:
+    if key in defs:
+        raise SystemExit(f"{key} is defined twice")
+    defs[key] = value
+
+
+def _definitions(src: str) -> Dict[str, Tuple[str, str]]:
+    """Normalised (dump, text) keyed <file>:<module> (statements outside def and class; typing imports are dropped
+    by the normaliser), <file>:<Class> (bases, decorators, statements outside methods) and <file>:<qualname>."""
+    defs: Dict[str, Tuple[str, str]] = {}
+    for fn in S2_FILES:
+        module_stmts: List[ast.stmt] = []
+        for node in _normalized(src, fn).body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _put_definition(defs, f"{fn}:{node.name}", _dump_text([node]))
+            elif isinstance(node, ast.ClassDef):
+                _class_definitions(fn, node, node.name, defs)
+            else:
+                module_stmts.append(node)
+        _put_definition(defs, f"{fn}:<module>", _dump_text(module_stmts))
+    return defs
+
+
+def cmd_astdiff(base: str, cand: str, expect_changed: List[str], allow_missing: List[str], show: bool) -> int:
+    defs_a, defs_b = _definitions(base), _definitions(cand)
+    common = sorted(set(defs_a) & set(defs_b))
+    changed = [key for key in common if defs_a[key][0] != defs_b[key][0]]
+    missing = sorted(set(defs_a) - set(defs_b))
+    added = sorted(set(defs_b) - set(defs_a))
+    status = 0
+    print(f"{len(common) - len(changed)} definitions identical after normalisation")
+    for key in changed:
+        expected = key in expect_changed
+        status = status if expected else 1
+        print(f"CHANGED  {key}" + ("  (expected)" if expected else "  UNEXPECTED"))
+        if show:
+            for line in difflib.unified_diff(defs_a[key][1].splitlines(), defs_b[key][1].splitlines(), "base", "cand",
+                                             n=1, lineterm=""):
+                print(f"    {line}")
+    for key in missing:
+        allowed = key in allow_missing
+        status = status if allowed else 1
+        print(f"MISSING  {key}" + ("  (allowed)" if allowed else "  UNEXPECTED"))
+    for key in added:
+        print(f"NEW      {key}")
+    for key in expect_changed:
+        if key not in changed:
+            print(f"note: {key} was expected to change but did not")
+    print(f"astdiff: {len(changed)} changed, {len(missing)} missing, {len(added)} new: "
+          + ("PASS" if status == 0 else "FAIL"))
+    return status
+
+
+def _methods(tree: ast.Module) -> Dict[str, Dict[str, ast.FunctionDef]]:
+    return {node.name: {m.name: m for m in node.body if isinstance(m, ast.FunctionDef)}
+            for node in tree.body if isinstance(node, ast.ClassDef)}
+
+
+def _calls_self(node: ast.AST, name: str) -> bool:
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == name
+               and isinstance(n.func.value, ast.Name) and n.func.value.id == "self" for n in ast.walk(node))
+
+
+def _contains(have: List[str], want: List[str]) -> bool:
+    return any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1))
+
+
+def _locate(piece: ast.FunctionDef, parent: ast.FunctionDef) -> Optional[str]:
+    """Where the piece's statements (docstring dropped) run contiguously in PREV's parent: its top-level body, or the
+    body or else-branch of one of its top-level ifs. A trailing return that PREV lacks is tried without."""
+    stmts = list(piece.body)
+    first = stmts[0] if stmts else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        stmts = stmts[1:]
+    wants = [[ast.dump(s) for s in stmts]]
+    if len(stmts) > 1 and isinstance(stmts[-1], ast.Return):
+        wants.append(wants[0][:-1])
+    places: List[Tuple[str, List[ast.stmt]]] = [("top", parent.body)]
+    for stmt in parent.body:
+        if isinstance(stmt, ast.If):
+            places += [(f"if@{stmt.lineno}", stmt.body), (f"else@{stmt.lineno}", stmt.orelse)]
+    for want in wants:
+        for label, seq in places:
+            if want and _contains([ast.dump(s) for s in seq], want):
+                return label
+    return None
+
+
+def cmd_splitcheck(base: str, cand: str) -> int:
+    status = 0
+    pieces = 0
+    for fn in S2_FILES:
+        prev_classes, cand_classes = _methods(_normalized(base, fn)), _methods(_normalized(cand, fn))
+        for cls_name, cand_methods in cand_classes.items():
+            prev_methods = prev_classes.get(cls_name, {})
+            for piece in (name for name in cand_methods if name not in prev_methods):
+                pieces += 1
+                parents = [name for name, node in cand_methods.items()
+                           if name in prev_methods and _calls_self(node, piece)]
+                if len(parents) != 1:
+                    status = 1
+                    print(f"FAIL {fn}:{cls_name}.{piece}: called through self by {len(parents)} existing methods "
+                          f"{parents}, not exactly one")
+                    continue
+                where = _locate(cand_methods[piece], prev_methods[parents[0]])
+                if where is None:
+                    status = 1
+                    print(f"FAIL {fn}:{cls_name}.{piece}: its statements are not a contiguous run of "
+                          f"{cls_name}.{parents[0]} in base")
+                else:
+                    print(f"OK {cls_name}.{piece} <- {cls_name}.{parents[0]} [{where}]")
+    print(f"splitcheck: {pieces} new methods: " + ("PASS" if status == 0 else "FAIL"))
+    return status
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# main
+# --------------------------------------------------------------------------------------------------------------------
+def _after_dashes(args: List[str]) -> List[str]:
+    return args[1:] if args[:1] == ["--"] else args
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("capture")
+    p.add_argument("--src", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--scenario", action="extend", nargs="+", help=f"default: {' '.join(CAPTURE_SCENARIOS)}")
+    p.add_argument("--pytest", help="also capture a test run of this test folder or file")
+    p.add_argument("--pytest-every", type=int, default=10)
+    p.add_argument("--pytest-max", type=int, default=12, help="calls kept per test and target; 0: no limit")
+    p.add_argument("--slow-clock", type=float, default=50.0)
+    p.add_argument("--domain", type=int, default=88)
+    p = sub.add_parser("replay")
+    p.add_argument("--src", required=True)
+    p.add_argument("--capture", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--repeat", type=int, default=7)
+    p.add_argument("--cov", help="also write the lines of the S2 files the replayed calls run")
+    p = sub.add_parser("compare")
+    p.add_argument("--ref", required=True)
+    p.add_argument("--base", nargs=2, required=True)
+    p.add_argument("--cand", nargs=2, required=True)
+    p.add_argument("--prev", nargs=2)
+    p.add_argument("--gain-target")
+    p.add_argument("--limit-pct", type=float, default=3.0)
+    p.add_argument("--gain-pct", type=float, default=5.0)
+    p.add_argument("--noise-pct", type=float, default=1.5)
+    p = sub.add_parser("lines")
+    p.add_argument("--src", required=True)
+    p.add_argument("--capture", required=True)
+    p.add_argument("--target", required=True)
+    p.add_argument("--top", type=int, default=15)
+    p = sub.add_parser("coverage")
+    p.add_argument("--src", required=True)
+    p.add_argument("--tests", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--floor", help="a coverage file; fail if a file misses more lines than it does")
+    p.add_argument("--domain", type=int, default=90)
+    p = sub.add_parser("astdiff")
+    p.add_argument("--base", required=True)
+    p.add_argument("--cand", required=True)
+    p.add_argument("--expect-changed", action="extend", nargs="*", default=[])
+    p.add_argument("--allow-missing", action="extend", nargs="*", default=[])
+    p.add_argument("--show", action="store_true", help="print a diff of every changed definition")
+    p = sub.add_parser("splitcheck")
+    p.add_argument("--base", required=True)
+    p.add_argument("--cand", required=True)
+    p = sub.add_parser("pytest")
+    p.add_argument("--src", required=True)
+    p.add_argument("--slow-clock", type=float, help="default: 50 with --cov-out, else 1 (the real clock)")
+    p.add_argument("--domain", type=int, default=88)
+    p.add_argument("--cov-out")
+    p.add_argument("pytest_args", nargs=argparse.REMAINDER)
+    p = sub.add_parser("_capture_child")
+    p.add_argument("--src", required=True)
+    p.add_argument("--source", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--summary", required=True)
+    p.add_argument("--tests")
+    p.add_argument("--every", type=int, default=10)
+    p.add_argument("--max", type=int, default=12)
+    p.add_argument("--slow-clock", type=float, default=50.0)
+    p = sub.add_parser("_cov_child")
+    p.add_argument("--src", required=True)
+    p.add_argument("--scenario", required=True)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("_pytest_child")
+    p.add_argument("--src", required=True)
+    p.add_argument("--slow-clock", type=float, required=True)
+    p.add_argument("--result", required=True)
+    p.add_argument("--cov-out")
+    p.add_argument("pytest_args", nargs=argparse.REMAINDER)
+    a = parser.parse_args(argv)
+    if a.cmd in ("capture", "replay", "lines", "coverage", "pytest"):
+        _ensure_hashseed()
+    if a.cmd in ("compare", "astdiff", "splitcheck"):
+        if a.cmd == "compare":
+            return cmd_compare(a.ref, a.base, a.cand, a.prev, a.gain_target, a.limit_pct, a.gain_pct, a.noise_pct)
+        if a.cmd == "astdiff":
+            return cmd_astdiff(os.path.abspath(a.base), os.path.abspath(a.cand), a.expect_changed, a.allow_missing,
+                               a.show)
+        return cmd_splitcheck(os.path.abspath(a.base), os.path.abspath(a.cand))
+    src = os.path.abspath(a.src)
+    if a.cmd == "capture":
+        return cmd_capture(src, a.out, a.scenario, a.pytest, a.pytest_every, a.pytest_max, a.slow_clock, a.domain)
+    if a.cmd == "replay":
+        return cmd_replay(src, a.capture, a.out, a.repeat, a.cov)
+    if a.cmd == "lines":
+        return cmd_lines(src, a.capture, a.target, a.top)
+    if a.cmd == "coverage":
+        return cmd_coverage(src, a.tests, a.out, a.floor, a.domain)
+    if a.cmd == "pytest":
+        return cmd_pytest(src, a.slow_clock, a.domain, a.cov_out, _after_dashes(a.pytest_args))
+    if a.cmd == "_capture_child":
+        _capture_child(src, a.source, a.out, a.summary, a.tests, a.every, a.max, a.slow_clock)
+    elif a.cmd == "_cov_child":
+        _cov_child(src, a.scenario, a.out)
+    else:
+        _pytest_child(src, a.slow_clock, a.cov_out, a.result, _after_dashes(a.pytest_args))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
