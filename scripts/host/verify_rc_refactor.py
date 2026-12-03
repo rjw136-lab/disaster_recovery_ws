@@ -81,7 +81,8 @@ FAULTS = (
 )
 PROPOSED = {"recovery_strategy": "proposed", "enable_cbf_safety_shield": True, "enable_dynamic_tracker": True}
 # x0, y0, vx, vy, r, t_start, t_end. CROSSING_MOVER crosses the proposed shortcut home about 0.7 m ahead of the robot
-# at 25.5 s; BLOCKER stands on the Method A return leg along y = 0.
+# at 25.5 s; BLOCKER stands on the Method A return leg along y = 0. With TD3 off, Method A reaches it at 39.7 s and
+# waits in OBSTACLE_HOLD until it vanishes at 40 s.
 CROSSING_MOVER = (1.555, -0.75, -0.171, 0.246, 0.15, 20.5, 30.5)
 BLOCKER = (0.75, 0.0, 0.0, 0.0, 0.12, 26.0, 40.0)
 SEMANTIC_PAYLOAD = {"frame_id": "odom", "objects": [
@@ -94,6 +95,9 @@ SCENARIOS: Dict[str, Dict[str, Any]] = {
     "baseline_translate_aruco": {
         "params": {"recovery_strategy": "baseline", "enable_hybrid_tracking": False, "use_aruco_docking": True},
         "mover": BLOCKER, "dock_after_s": 2.0, "restore_s": 64.0},
+    "baseline_obstacle_hold": {
+        "params": {"recovery_strategy": "baseline", "enable_hybrid_tracking": False, "enable_td3_avoidance": False},
+        "mover": BLOCKER, "restore_s": 62.0},
     "proposed_dynamic": {"params": PROPOSED, "mover": CROSSING_MOVER, "semantic": True, "restore_s": 62.0},
     "proposed_nonfinite": {"params": PROPOSED, "faults": True, "restore_s": 60.5},
     "proposed_gas": {"params": PROPOSED, "gas": (1.45, 0.75), "restore_s": None, "reset_s": 66.0},
@@ -859,51 +863,60 @@ PROTECTED = re.compile(
     re.IGNORECASE)
 
 
-def _comment_items(path: str) -> List[str]:
-    """Comment blocks (consecutive comment lines joined) and docstrings of one file, whitespace-normalised."""
+def _comment_items(path: str) -> List[List[str]]:
+    """Comment blocks (runs of consecutive comment lines) and docstrings of one file, as whitespace-normalised lines."""
     with open(path, "r", encoding="utf-8") as f:
         source = f.read()
-    items: List[str] = []
+    items: List[List[str]] = []
     block: List[str] = []
     last_row = -2
     for tok in tokenize.generate_tokens(io.StringIO(source).readline):
         if tok.type == tokenize.COMMENT:
             text = tok.string.lstrip("#").strip()
             if tok.start[0] != last_row + 1 and block:
-                items.append(" ".join(block))
+                items.append(block)
                 block = []
             block.append(text)
             last_row = tok.start[0]
     if block:
-        items.append(" ".join(block))
+        items.append(block)
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             doc = ast.get_docstring(node, clean=True)
             if doc:
-                items.append(doc)
-    return [" ".join(item.split()) for item in items if item.strip()]
+                items.append(doc.splitlines())
+    lines = ([" ".join(line.split()) for line in item] for item in items)
+    return [[line for line in item if line] for item in lines if any(item)]
 
 
-def _package_items(src: str) -> Dict[str, List[str]]:
+def _package_items(src: str) -> Dict[str, List[List[str]]]:
     pkg = os.path.join(src, "disaster_recovery")
     return {fn: _comment_items(os.path.join(pkg, fn)) for fn in sorted(os.listdir(pkg)) if fn.endswith(".py")}
 
 
 def cmd_comments(base: str, cand: str) -> int:
     base_items = _package_items(base)
-    cand_corpus = " ".join(item for items in _package_items(cand).values() for item in items)
+    cand_corpus = " ".join(" ".join(item) for items in _package_items(cand).values() for item in items)
     missing_protected: List[Tuple[str, str]] = []
     removed: List[Tuple[str, str]] = []
+    split: List[Tuple[str, str]] = []
     for fn, items in base_items.items():
         for item in items:
-            if item in cand_corpus:
+            text = " ".join(item)
+            if text in cand_corpus:
                 continue
-            (missing_protected if PROTECTED.search(item) else removed).append((fn, item))
-    for fn, item in removed:
-        print(f"removed  {fn}: {item[:160]}")
-    for fn, item in missing_protected:
-        print(f"PROTECTED MISSING  {fn}: {item[:200]}")
-    print(f"{len(removed)} unprotected comment(s) removed, {len(missing_protected)} protected comment(s) missing")
+            if all(line in cand_corpus for line in item):
+                split.append((fn, text))  # broken into separate blocks, every line kept word for word
+                continue
+            (missing_protected if PROTECTED.search(text) else removed).append((fn, text))
+    for fn, text in split:
+        print(f"split    {fn}: {text[:160]}")
+    for fn, text in removed:
+        print(f"removed  {fn}: {text[:160]}")
+    for fn, text in missing_protected:
+        print(f"PROTECTED MISSING  {fn}: {text[:200]}")
+    print(f"{len(removed)} unprotected comment(s) removed, {len(missing_protected)} protected comment(s) missing, "
+          f"{len(split)} split with every line kept")
     return 1 if missing_protected else 0
 
 
