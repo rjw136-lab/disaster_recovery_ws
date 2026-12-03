@@ -945,13 +945,7 @@ class RecoveryController(Node):
         if clear_stack:
             self.waypoint_stack.clear()
             if self.odom_initialized and self._pose_usable():
-                pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
-                self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, pts_copy)
-                self.start_scan_pts = pts_copy
-                self.waypoint_stack.append(self.start_pose)
-                self.last_logged_x = self.current_x
-                self.last_logged_y = self.current_y
-                self.last_logged_theta = self.current_theta
+                self._register_start_pose()
             else:
                 # No usable pose to anchor the return on. A link restored while /odom was NaN anchored start_pose at
                 # (nan, y): on the next emergency Method A HYBRID published (0.2, 0.65) toward it every tick and
@@ -1018,6 +1012,17 @@ class RecoveryController(Node):
         self.latest_dynamic_tracks = []
         self.latest_dynamic_ch3 = None
 
+    def _register_start_pose(self) -> None:
+        """Anchor the return at the current pose: start_pose, with a copy of the latest scan, goes onto the waypoint
+        stack, and the breadcrumbs start from it. Both callers run it on an empty stack, so start_pose is its bottom."""
+        pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
+        self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, pts_copy)
+        self.start_scan_pts = pts_copy
+        self.waypoint_stack.append(self.start_pose)
+        self.last_logged_x = self.current_x
+        self.last_logged_y = self.current_y
+        self.last_logged_theta = self.current_theta
+
     def cb_reset_episode(self, msg: Bool):
         """Reset inter-trial odometry correction, waypoint stack, and local planner cleanly."""
         if not msg.data:
@@ -1062,15 +1067,8 @@ class RecoveryController(Node):
             if not self._pose_usable():
                 self.get_logger().warn("Ignoring non-finite or out-of-range initial odometry message.")
                 return
-            pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
-            self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, scan_pts=pts_copy)
-            self.start_scan_pts = pts_copy
-            self.last_logged_x = self.current_x
-            self.last_logged_y = self.current_y
-            self.last_logged_theta = self.current_theta
+            self._register_start_pose()
             self.odom_initialized = True
-            # Always ensure initial start pose is at the bottom of the stack
-            self.waypoint_stack.append(self.start_pose)
             self.get_logger().info(f"Start Pose Anchor Registered at ({self.current_x:.3f}, {self.current_y:.3f})")
 
         # In NORMAL_TELEOP state, log waypoints according to delta thresholds. Never an unusable pose: inf passed the
@@ -1392,7 +1390,7 @@ class RecoveryController(Node):
                     self._link_restored_timer = now
                 elif (now - self._link_restored_timer).nanoseconds / 1e9 > 1.2:
                     dist_home_now = (
-                        math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                        self.start_pose.distance_to(self.current_x, self.current_y)
                         if self.start_pose is not None
                         else 0.0
                     )
@@ -1517,16 +1515,7 @@ class RecoveryController(Node):
                     )
                     return True
                 self.active_target_wp = self.waypoint_stack[-1]
-                dx = self.active_target_wp.x - self.current_x
-                dy = self.active_target_wp.y - self.current_y
-                target_heading = math.atan2(dy, dx)
-                heading_diff = abs(normalize_angle(target_heading - self.current_theta))
-
-                if heading_diff > self.heading_tol:
-                    self.state = SystemState.BACKTRACKING_ROTATE
-                else:
-                    self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
-                                  else SystemState.BACKTRACKING_TRANSLATE)
+                self._choose_backtracking_state(self.active_target_wp)
 
                 self.get_logger().info(
                     f"Selected initial backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
@@ -1629,7 +1618,7 @@ class RecoveryController(Node):
                 if cross_sched is not None and cross_sched.active:
                     cross_sched.reset()
                 dist_to_origin = (
-                    math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                    self.start_pose.distance_to(self.current_x, self.current_y)
                     if self.start_pose is not None
                     else 0.0
                 )
@@ -2272,7 +2261,7 @@ class RecoveryController(Node):
             # 1. Base Camp Arrival & Proximity Check
             dist_to_origin = 999.0
             if self.start_pose:
-                dist_to_origin = math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                dist_to_origin = self.start_pose.distance_to(self.current_x, self.current_y)
 
             # Terminal arrival: if within reach radius of base camp (<= wp_reach_radius), mission complete!
             if dist_to_origin <= self.wp_reach_radius:
@@ -2431,7 +2420,7 @@ class RecoveryController(Node):
         ref_pts = ref_wp.scan_pts
         is_start_match = False
         if self.start_pose and self.start_scan_pts is not None:
-            dist_orig = math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+            dist_orig = self.start_pose.distance_to(self.current_x, self.current_y)
             if dist_orig <= max(self.docking_dist_th, 0.80):
                 ref_wp = self.start_pose
                 ref_pts = self.start_scan_pts
@@ -2441,7 +2430,7 @@ class RecoveryController(Node):
             self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
             return
 
-        dist_to_wp = math.hypot(ref_wp.x - self.current_x, ref_wp.y - self.current_y)
+        dist_to_wp = ref_wp.distance_to(self.current_x, self.current_y)
         max_match_d = max(self.scan_match_max_dist, 0.80) if is_start_match else self.scan_match_max_dist
         if dist_to_wp > max_match_d:
             self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
@@ -2700,7 +2689,7 @@ class RecoveryController(Node):
     def check_proximity_or_next_waypoint(self):
         """Check if robot is within origin, or fetch next backtrack waypoint."""
         if self.start_pose:
-            dist_to_origin = math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+            dist_to_origin = self.start_pose.distance_to(self.current_x, self.current_y)
             if self.use_aruco_docking and dist_to_origin <= self.docking_dist_th:
                 self.get_logger().info(
                     f"Robot arrived within docking perimeter ({dist_to_origin:.2f}m <= {self.docking_dist_th}m). "
@@ -2717,55 +2706,48 @@ class RecoveryController(Node):
                 self.state = SystemState.MISSION_COMPLETE
                 return
 
-        if len(self.waypoint_stack) > 0:
-            self.active_target_wp = self.waypoint_stack.pop()
-            self.get_logger().info(
-                f"Next backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
-                f"Remaining stack size: {len(self.waypoint_stack)}"
-            )
-            dx = self.active_target_wp.x - self.current_x
-            dy = self.active_target_wp.y - self.current_y
-            target_heading = math.atan2(dy, dx)
-            heading_diff = abs(normalize_angle(target_heading - self.current_theta))
-            if heading_diff > self.heading_tol:
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
-                              else SystemState.BACKTRACKING_TRANSLATE)
-        else:
-            if (not self.use_aruco_docking and self.start_pose
-                    and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
-                    > self.wp_reach_radius):
-                self.active_target_wp = self.start_pose
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.get_logger().info("All backtracked waypoints exhausted. Mission complete.")
-                self.stop_robot()
-                self.state = (SystemState.MISSION_COMPLETE if not self.use_aruco_docking
-                              else SystemState.HANDOVER_TO_ARUCO)
+        self._advance_waypoint(announce=True)
 
     def select_next_waypoint(self):
+        self._advance_waypoint(announce=False)
+
+    def _advance_waypoint(self, announce: bool) -> None:
+        """Pop the next backtrack waypoint and head for it. With the stack empty, head for start_pose while it is
+        farther than wp_reach_radius (only without ArUco docking), otherwise stop and finish."""
         if len(self.waypoint_stack) > 0:
             self.active_target_wp = self.waypoint_stack.pop()
-            dx = self.active_target_wp.x - self.current_x
-            dy = self.active_target_wp.y - self.current_y
-            target_heading = math.atan2(dy, dx)
-            heading_diff = abs(normalize_angle(target_heading - self.current_theta))
-            if heading_diff > self.heading_tol:
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
-                              else SystemState.BACKTRACKING_TRANSLATE)
+            if announce:
+                self.get_logger().info(
+                    f"Next backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
+                    f"Remaining stack size: {len(self.waypoint_stack)}"
+                )
+            self._choose_backtracking_state(self.active_target_wp)
+        elif (
+            not self.use_aruco_docking
+            and self.start_pose
+            and self.start_pose.distance_to(self.current_x, self.current_y) > self.wp_reach_radius
+        ):
+            self.active_target_wp = self.start_pose
+            self.state = SystemState.BACKTRACKING_ROTATE
         else:
-            if (not self.use_aruco_docking and self.start_pose
-                    and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
-                    > self.wp_reach_radius):
-                self.active_target_wp = self.start_pose
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.stop_robot()
-                self.state = (SystemState.MISSION_COMPLETE if not self.use_aruco_docking
-                              else SystemState.HANDOVER_TO_ARUCO)
+            if announce:
+                self.get_logger().info("All backtracked waypoints exhausted. Mission complete.")
+            self.stop_robot()
+            self.state = (SystemState.MISSION_COMPLETE if not self.use_aruco_docking
+                          else SystemState.HANDOVER_TO_ARUCO)
+
+    def _choose_backtracking_state(self, target: Waypoint) -> None:
+        """BACKTRACKING_ROTATE while the heading to target is off by more than heading_tol, otherwise HYBRID, or
+        TRANSLATE without hybrid tracking."""
+        dx = target.x - self.current_x
+        dy = target.y - self.current_y
+        target_heading = math.atan2(dy, dx)
+        heading_diff = abs(normalize_angle(target_heading - self.current_theta))
+        if heading_diff > self.heading_tol:
+            self.state = SystemState.BACKTRACKING_ROTATE
+        else:
+            self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
+                          else SystemState.BACKTRACKING_TRANSLATE)
 
     def trigger_emergency_transition(self):
         self.stop_robot()
