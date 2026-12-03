@@ -6,8 +6,11 @@ stores every call of the TARGETS below as a pickle of ``(self, args, kwargs)`` t
 target makes through ``self`` pass the same wrapper, so they are stored too. ``replay`` feeds the stored calls to a
 copy of the code. Per call it records a digest of the return value (or exception) together with the state of
 ``self`` and of the arguments afterwards, and the median time of repeated runs. ``compare`` requires every digest of
-two base and two candidate replays to equal a reference replay, and the candidate's time per target to stay within a
-limit of the base's.
+the base and candidate replays (two or more of each; the gate runs three) to equal a reference replay, and the median
+over the candidate replays of the time per target to stay within a limit of the median over the base replays. Its
+noise is per replay: the median over the targets of the replay's time over its side's. On a shared machine a whole
+replay runs 1-2 % faster or slower than the next one of the same code, which more repetitions of each call cannot
+remove (#52, Task 4); the median over three replays can, and the noise names a replay the machine moved too far.
 
 capture, replay, lines, coverage and pytest run inside the ROS 2 Humble container (the scenarios need rclpy, and
 digests are only comparable under one numpy); compare, astdiff and splitcheck run anywhere. SRC is a package source
@@ -15,7 +18,7 @@ root, as for verify_rc_refactor.py: the directory that holds ``disaster_recovery
 
   capture --src SRC --out DIR [--scenario N ...] [--pytest TESTS]  store the targets' calls (DIR/index.json, *.pkl)
   replay --src SRC --capture DIR --out FILE [--repeat 7] [--cov F] digest and median time of every stored call
-  compare --ref REF --base B1 B2 --cand C1 C2 [--prev P1 P2 --gain-target T]
+  compare --ref REF --base B1 B2 [B3 ...] --cand C1 C2 [C3 ...] [--prev P1 P2 [P3 ...] --gain-target T]
                                                                   digests equal REF; time limit, noise, gain
   lines --src SRC --capture DIR --target T [--top 15]             share of a target's time per source line
   coverage --src SRC --tests DIR --out FILE [--floor FILE]        lines of the S2 files the scenarios and tests run
@@ -597,15 +600,31 @@ def _target_times(recs: Dict[RecordKey, Tuple[str, Optional[float]]]) -> Dict[st
     return {target: float(statistics.median(by_source.values())) for target, by_source in sums.items()}
 
 
+def _side_times(times: List[Dict[str, float]]) -> Dict[str, float]:
+    """t(T) of a side: the median over its replays, for the targets every one of them timed."""
+    targets = set(times[0]).intersection(*times[1:])
+    return {target: float(statistics.median(run[target] for run in times)) for target in targets}
+
+
+def _run_factor(run: Dict[str, float], side: Dict[str, float]) -> float:
+    """The median over the targets of t_run / t_side: above 1 when the whole replay ran slower than its side. One
+    target alone, slower in one replay only, does not move it."""
+    ratios = [run[target] / side[target] for target in side]
+    return float(statistics.median(ratios)) if ratios else 1.0
+
+
 def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[str]], gain_target: Optional[str],
                 limit_pct: float, gain_pct: float, noise_pct: float) -> int:
+    sides = {"B": base, "C": cand, "P": prev or []}
+    if len(base) < 2 or len(cand) < 2 or (prev is not None and len(prev) < 2):
+        print("--base, --cand and --prev take two replays at least each")
+        return 1
     if gain_target is not None and not prev:
-        print("--gain-target needs --prev P1 P2")
+        print("--gain-target needs --prev P1 P2 ...")
         return 1
     ref_recs = _load_replay(ref)
-    paths = {"B1": base[0], "B2": base[1], "C1": cand[0], "C2": cand[1]}
-    if prev:
-        paths.update(P1=prev[0], P2=prev[1])
+    members = {side: [f"{side}{k}" for k in range(1, len(files) + 1)] for side, files in sides.items() if files}
+    paths = {f"{side}{k}": path for side, files in sides.items() for k, path in enumerate(files, 1)}
     runs = {label: _load_replay(path) for label, path in paths.items()}
     status = 0
     for label, recs in runs.items():
@@ -620,34 +639,35 @@ def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[
             print(f"   {key[0]} {key[1]} #{key[2]}: ref {ref_recs.get(key, ('-',))[0][:16]} "
                   f"{label} {runs[label].get(key, ('-',))[0][:16]}")
     t = {label: _target_times(recs) for label, recs in runs.items()}
+    side_t = {side: _side_times([t[label] for label in labels]) for side, labels in members.items()}
     header = f"{'target':<70} {'base us':>10} {'cand us':>10} {'delta %':>8}"
     print(header + (f" {'prev us':>10} {'gain %':>7}" if prev else ""))
-    noise = 0.0
     for target in TARGET_KEYS:
-        if target not in t["B1"]:
+        if any(target not in times for times in side_t.values()):
             continue
-        tb = 0.5 * (t["B1"][target] + t["B2"][target])
-        tc = 0.5 * (t["C1"][target] + t["C2"][target])
+        tb, tc = side_t["B"][target], side_t["C"][target]
         delta = tc / tb - 1.0
-        noise = max(noise, abs(t["B1"][target] / t["B2"][target] - 1.0))
         row = f"{target:<70} {tb / 1e3:>10.1f} {tc / 1e3:>10.1f} {100.0 * delta:>+8.2f}"
         if prev:
-            tp = 0.5 * (t["P1"][target] + t["P2"][target])
+            tp = side_t["P"][target]
             row += f" {tp / 1e3:>10.1f} {100.0 * (1.0 - tc / tp):>+7.2f}"
         if delta > limit_pct / 100.0:
             status = 1
             row += f"  REGRESSION > {limit_pct} %"
         print(row)
-    print(f"noise max |tB1/tB2 - 1| = {100.0 * noise:.2f} % (limit {noise_pct} %)")
+    factors = {label: _run_factor(t[label], side_t[side]) for side, labels in members.items() for label in labels}
+    print("run factor - 1 (median over the targets of t_run / t_side - 1): "
+          + ", ".join(f"{label} {100.0 * (factor - 1.0):+.2f} %" for label, factor in factors.items()))
+    noise = max(abs(factor - 1.0) for factor in factors.values())
+    print(f"noise max |run factor - 1| = {100.0 * noise:.2f} % (limit {noise_pct} %)")
     if noise > noise_pct / 100.0:
         status = 1
         print("NOISE ABOVE LIMIT")
     if gain_target is not None:
-        if gain_target not in t["P1"]:
+        if gain_target not in side_t["P"] or gain_target not in side_t["C"]:
             print(f"gain target {gain_target} has no timed calls")
             return 1
-        tp = 0.5 * (t["P1"][gain_target] + t["P2"][gain_target])
-        tc = 0.5 * (t["C1"][gain_target] + t["C2"][gain_target])
+        tp, tc = side_t["P"][gain_target], side_t["C"][gain_target]
         gain = 1.0 - tc / tp
         print(f"gain of {gain_target} over prev: {100.0 * gain:+.2f} % (needs >= {gain_pct} %)")
         if gain < gain_pct / 100.0:
@@ -982,9 +1002,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--cov", help="also write the lines of the S2 files the replayed calls run")
     p = sub.add_parser("compare")
     p.add_argument("--ref", required=True)
-    p.add_argument("--base", nargs=2, required=True)
-    p.add_argument("--cand", nargs=2, required=True)
-    p.add_argument("--prev", nargs=2)
+    p.add_argument("--base", nargs="+", required=True)
+    p.add_argument("--cand", nargs="+", required=True)
+    p.add_argument("--prev", nargs="+")
     p.add_argument("--gain-target")
     p.add_argument("--limit-pct", type=float, default=3.0)
     p.add_argument("--gain-pct", type=float, default=5.0)
