@@ -67,6 +67,7 @@ from disaster_recovery.cbf_safety_shield import DiscreteSoftCBFShield
 from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
 from disaster_recovery.recovery_math import (
     normalize_angle,
+    normalize_angles,
     apply_motor_deadzone,
     compute_rl_blend_weight,
     quaternion_to_yaw,
@@ -1193,7 +1194,7 @@ class RecoveryController(Node):
         )
 
         # 1. Forward obstacle check
-        norm_angles = np.array([normalize_angle(a) for a in angles], dtype=np.float32)
+        norm_angles = normalize_angles(angles).astype(np.float32)
         fwd_mask = ((np.abs(norm_angles) <= self.lidar_fov) &
                     (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.lidar_danger_dist) &
                     np.isfinite(eff_ranges))

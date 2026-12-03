@@ -2,6 +2,8 @@
 import math
 from typing import Optional
 
+import numpy as np
+
 
 def normalize_angle(angle: float) -> float:
     """Normalize angle to [-pi, pi]; NaN for a non-finite angle."""
@@ -16,6 +18,28 @@ def normalize_angle(angle: float) -> float:
     if -math.pi <= wrapped <= math.pi:
         return wrapped
     return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def normalize_angles(angles: np.ndarray) -> np.ndarray:
+    """normalize_angle for every element of a float64 array, with the same bits as calling it element by element.
+
+    The single wrap is the same IEEE subtraction in numpy; the rare angle that needs atan2 still goes through
+    math.atan2, because numpy's sin/cos/arctan2 may differ from libm in the last bit.
+    """
+    out = np.array(angles, dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        outside = np.flatnonzero(~((out >= -math.pi) & (out <= math.pi)))
+        if outside.size == 0:
+            return out
+        vals = out[outside]
+        finite = np.isfinite(vals)
+        wrapped = np.where(vals > 0.0, vals - 2.0 * math.pi, vals + 2.0 * math.pi)
+        one_wrap = finite & (wrapped >= -math.pi) & (wrapped <= math.pi)
+    res = np.where(one_wrap, wrapped, math.nan)
+    for j in np.flatnonzero(finite & ~one_wrap):
+        res[j] = math.atan2(math.sin(vals[j]), math.cos(vals[j]))
+    out[outside] = res
+    return out
 
 
 def apply_motor_deadzone(
