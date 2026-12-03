@@ -31,6 +31,10 @@ import numpy as np
 PATCH_SIZE = 12
 PATCH_SPAN_M = 1.8
 CH3_MAX_R_INFL = 0.28
+# A scan taken farther than this from the odometry origin cannot be placed on the grid: its float32/int32 cell indices
+# lose whole cells past a few hundred km and went out of range from 1e9 m (IndexError; past 1e307 m _recenter_grid
+# raised OverflowError). update() treats such a scan like one with a NaN pose (#50 review 3).
+_MAX_PLACEABLE_POSE_ABS_M = 1.0e5
 
 
 def _build_ego_grid_xy() -> Tuple[np.ndarray, np.ndarray]:
@@ -1882,9 +1886,24 @@ class DynamicObstacleTracker:
         self.last_did_update = True
         self.scan_update_count += 1
 
-        self._recenter_grid(rx, ry)
+        # abs(NaN/inf) <= limit is False, so this also rejects a NaN/inf position.
+        pose_placeable = (
+            abs(float(rx)) <= _MAX_PLACEABLE_POSE_ABS_M
+            and abs(float(ry)) <= _MAX_PLACEABLE_POSE_ABS_M
+            and math.isfinite(float(rth))
+        )
+        if pose_placeable:
+            self._recenter_grid(rx, ry)
 
-        if raw_ranges is None or len(raw_ranges) < 3:
+        # A scan with no pose or no bearings cannot be placed in the world. NaN/inf angle metadata indexed the grid
+        # with int(NaN) (IndexError) and the trig cache compared NaN as "unchanged" (#50 review); a NaN/inf pose (the
+        # controller keeps the pose a scan arrived at, NaN while /odom was) raised ValueError/OverflowError in
+        # _recenter_grid, or IndexError for a NaN heading (#50 review 2), and so did a pose off the grid's index range
+        # (#50 review 3). Treat such a scan as a missed scan, like an empty one.
+        angles_finite = math.isfinite(float(angle_min)) and (
+            angle_increment is None or math.isfinite(float(angle_increment))
+        )
+        if raw_ranges is None or len(raw_ranges) < 3 or not (pose_placeable and angles_finite):
             self._kf_step_and_associate(
                 [], dt, stamp_f, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
             )

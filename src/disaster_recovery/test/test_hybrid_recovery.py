@@ -293,8 +293,27 @@ def _rl_context_wrap_angle(a):
     return _wrap_angle(a)
 
 
+def _local_grid_normalize_angle(a):
+    from disaster_recovery.local_grid_planner import _normalize_angle
+
+    return _normalize_angle(a)
+
+
+def _cbf_wrap_angle(a):
+    from disaster_recovery.cbf_safety_shield import _wrap_angle
+
+    return _wrap_angle(a)
+
+
 @pytest.mark.parametrize(
-    "wrap", [normalize_angle, _rl_context_wrap_angle], ids=["controller_normalize_angle", "rl_context_wrap_angle"]
+    "wrap",
+    [normalize_angle, _rl_context_wrap_angle, _local_grid_normalize_angle, _cbf_wrap_angle],
+    ids=[
+        "controller_normalize_angle",
+        "rl_context_wrap_angle",
+        "local_grid_normalize_angle",
+        "cbf_wrap_angle",
+    ],
 )
 def test_angle_wrap_is_bounded_and_keeps_single_wrap_results(wrap):
     """N1 (#49): the while-loop wraps never returned for +/-inf and took O(|angle|) steps on huge values,

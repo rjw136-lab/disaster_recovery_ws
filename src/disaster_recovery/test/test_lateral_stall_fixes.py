@@ -28,6 +28,7 @@ from disaster_recovery.cbf_safety_shield import (
     DiscreteSoftCBFShield,
     transform_scan_to_base_footprint,
 )
+from disaster_recovery.dynamic_tracker import DynamicObstacleTracker
 from disaster_recovery.local_grid_planner import (
     ProposedRecoveryPlanner,
     RollingLocalGrid,
@@ -815,18 +816,487 @@ def test_fail_safe_tick_after_control_gap_does_not_revive_stale_memories(
     the pre-gap memories, not just refresh the clock and make them look one tick old."""
     nan = float("nan")
     ref = DiscreteSoftCBFShield()  # same fail-safe tick, no pre-gap history
-    _filter_once(ref, nan, 0.0, probe_pts, now_sec=105.0, dyn=probe_dyn)
+    fs_ref = _filter_once(ref, nan, 0.0, probe_pts, now_sec=105.0, dyn=probe_dyn)
+    assert (fs_ref.v, fs_ref.w) == (0.0, 0.0) and fs_ref.nonfinite_input
     want = _filter_once(ref, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.1, dyn=probe_dyn)
 
     shield = DiscreteSoftCBFShield()
     _filter_once(shield, hist_cmd[0], hist_cmd[1], hist_pts, now_sec=100.0, dyn=hist_dyn)
-    _filter_once(shield, nan, 0.0, probe_pts, now_sec=105.0, dyn=probe_dyn)
+    fs = _filter_once(shield, nan, 0.0, probe_pts, now_sec=105.0, dyn=probe_dyn)
+    assert (fs.v, fs.w) == (0.0, 0.0) and fs.nonfinite_input
     got = _filter_once(shield, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.1, dyn=probe_dyn)
 
     assert abs(got.v - want.v) < 1e-9 and abs(got.w - want.w) < 1e-9, (
         f"pre-gap memory revived by the fail-safe tick: got=({got.v:.4f}, {got.w:.4f}) "
         f"want=({want.v:.4f}, {want.w:.4f})"
     )
+
+
+@pytest.mark.parametrize(
+    "hist_cmd, hist_pts, hist_dyn, probe_cmd, probe_pts, probe_dyn",
+    [
+        ((0.0, 0.0), _FRONT_WALL, None, (0.15, 0.0), _SIDE_NEAR, None),
+        ((0.15, 0.0), _OPEN, _DYN_PASSED_RIGHT, (0.15, 0.0), _OPEN, _DYN_HEAD_ON),
+    ],
+    ids=["reverse_hysteresis", "tangential_sign"],
+)
+def test_consecutive_fail_safe_ticks_clear_hysteresis_and_tangential_sign(
+    hist_cmd, hist_pts, hist_dyn, probe_cmd, probe_pts, probe_dyn
+):
+    """#50: consecutive fail-safe stops kept refreshing _last_filter_sec without clearing
+    _rev_hyst_ticks or _last_tan_sign, reviving seconds-old memories once finite input resumed."""
+    nan = float("nan")
+    ref = DiscreteSoftCBFShield()
+    _filter_once(ref, nan, 0.0, _OPEN, now_sec=105.0)
+    want = _filter_once(ref, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.1, dyn=probe_dyn)
+
+    shield = DiscreteSoftCBFShield()
+    _filter_once(shield, hist_cmd[0], hist_cmd[1], hist_pts, now_sec=100.0, dyn=hist_dyn)
+    for k in range(1, 51):
+        fs = _filter_once(shield, nan, 0.0, _OPEN, now_sec=100.0 + 0.1 * k)
+        assert (fs.v, fs.w) == (0.0, 0.0) and fs.nonfinite_input
+    got = _filter_once(shield, probe_cmd[0], probe_cmd[1], probe_pts, now_sec=105.1, dyn=probe_dyn)
+
+    assert abs(got.v - want.v) < 1e-9 and abs(got.w - want.w) < 1e-9, (
+        f"consecutive fail-safe ticks froze stale memory: got=({got.v:.4f}, {got.w:.4f}) "
+        f"want=({want.v:.4f}, {want.w:.4f})"
+    )
+
+
+def test_tick_history_expiry_boundary_and_backward_clock_jump():
+    """#50: verify 2.5*dt boundary (0.24 s kept vs 0.26 s expired) and backward clock jump."""
+    fresh = _filter_once(DiscreteSoftCBFShield(), 0.15, 0.0, _SIDE_NEAR)
+    assert fresh.v > 0.10  # precondition: fresh shield drives forward
+
+    kept = DiscreteSoftCBFShield()
+    _filter_once(kept, 0.0, 0.0, _FRONT_WALL, now_sec=100.0)
+    res_kept = _filter_once(kept, 0.15, 0.0, _SIDE_NEAR, now_sec=100.24)
+    assert abs(res_kept.v) <= 1e-6, f"0.24 s <= 0.25 s should keep hysteresis, got v={res_kept.v:.4f}"
+
+    expired = DiscreteSoftCBFShield()
+    _filter_once(expired, 0.0, 0.0, _FRONT_WALL, now_sec=100.0)
+    res_exp = _filter_once(expired, 0.15, 0.0, _SIDE_NEAR, now_sec=100.26)
+    assert abs(res_exp.v - fresh.v) < 1e-9, f"0.26 s > 0.25 s should expire hysteresis, got v={res_exp.v:.4f}"
+
+    back = DiscreteSoftCBFShield()
+    _filter_once(back, 0.0, 0.0, _FRONT_WALL, now_sec=100.0)
+    res_back = _filter_once(back, 0.15, 0.0, _SIDE_NEAR, now_sec=99.9)
+    assert abs(res_back.v - fresh.v) < 1e-9, f"backward clock jump should expire hysteresis, got v={res_back.v:.4f}"
+
+
+class _FakeRosTime:
+    """rclpy Time stand-in: control_loop() only subtracts times and reads nanoseconds."""
+
+    def __init__(self, ns):
+        self.nanoseconds = int(ns)
+
+    def __sub__(self, other):
+        return _FakeRosTime(self.nanoseconds - other.nanoseconds)
+
+
+_SCAN_INC = 2.0 * math.pi / 360.0
+
+
+def _make_proposed_backtracking_ctrl():
+    """RecoveryController backtracking on the proposed_rl path with the Phase 4 DynamicObstacleTracker enabled,
+    as robot_onboard_real.launch.py wires it (enable_dynamic_tracker follows enable_phase4, default true)."""
+    c = RecoveryController.__new__(RecoveryController)
+    c.state = SystemState.BACKTRACKING_HYBRID
+    c.fault_reason = "HEARTBEAT_TIMEOUT"
+    c.recovery_strategy = "proposed_rl"
+    c.odom_initialized = True
+    c.heartbeat_received_once = True
+    c.last_heartbeat_time = _FakeRosTime(0)
+    c.get_clock = lambda: SimpleNamespace(now=lambda: _FakeRosTime(100.0 * 1e9))
+    c.get_logger = lambda: SimpleNamespace(
+        info=lambda *a, **k: None, warn=lambda *a, **k: None, error=lambda *a, **k: None
+    )
+    c.pub_system_status = SimpleNamespace(publish=lambda m: None)
+    c.cmds = []
+    c.pub_cmd_vel = SimpleNamespace(publish=lambda m: c.cmds.append((m.linear.x, m.angular.z)))
+    c.current_x, c.current_y, c.current_theta = 2.0, 0.0, math.pi
+    c.raw_odom_x, c.raw_odom_y, c.raw_odom_theta = 2.0, 0.0, math.pi
+    c.corr_x, c.corr_y, c.corr_th = 0.0, 0.0, 0.0
+    c.actual_v, c.actual_w = 0.0, 0.0
+    c.last_cmd_v, c.last_cmd_w = 0.1, 0.0
+    c.v_max, c.w_max = 0.20, 0.65
+    c.cbf_v_min = -0.10
+    c.enable_cbf_safety_shield = True
+    c.min_effective_linear_vel = 0.025
+    c.min_effective_angular_vel = 0.08
+    c.wp_reach_radius = 0.20
+    c.docking_dist_th = 0.50
+    c.use_aruco_docking = False
+    c.kp_lin, c.kp_ang = 0.5, 1.2
+    c.current_gas_level = 0.0
+    c.gas_threshold = 0.8
+    c.clear_stack_on_link_restore = False
+    c.reset_corr_on_episode = False
+    c.enable_semantic_astar_cost = False
+    c.enable_spatiotemporal_dynamic_control = False
+    c.crossing_scheduler = None
+    c.dynamic_tracker = DynamicObstacleTracker()  # real Phase 4 wiring, not None (#50 review)
+    c.local_grid_res_m = 0.05
+    c.context_rl_policy = None
+    c.cbf_inner_loop_hz = 10.0
+    c.cbf_shield = DiscreteSoftCBFShield()
+    c.latest_cbf_result = None
+    c.semantic_cache = SemanticObjectCache()
+    c.start_pose = Waypoint(0.0, 0.0, 0.0)
+    c.waypoint_stack = collections.deque([c.start_pose, Waypoint(1.0, 0.0, 0.0)])
+    c.active_target_wp = c.waypoint_stack[-1]
+    c.latest_raw_ranges = [2.0] * 360
+    c.latest_scan_angle_min = 0.0
+    c.latest_scan_angle_increment = 2.0 * math.pi / 360.0
+    c.latest_scan_pts = np.array(
+        [[2.0 * math.cos(a), 2.0 * math.sin(a)] for a in np.linspace(0, 2 * math.pi, 180, endpoint=False)],
+        dtype=np.float32,
+    )
+    c.latest_scan_pose = (2.0, 0.0, math.pi)
+    c.latest_scan_stamp_sec = 100.0
+    c.latest_scan_spike_ratio = 0.0
+    c.latest_dynamic_tracks = []
+    c.latest_dynamic_ch3 = None
+    c.local_planner = ProposedRecoveryPlanner()
+    c._icp_section_ms_total = 0.0
+    c._icp_section_ms_max = 0.0
+    c._icp_section_count = 0
+    c._icp_section_last_log = 0.0
+    c._icp_run_count = 0
+    c._icp_skip_count = 0
+    c.perform_scan_matching_correction = lambda: None
+    c.stop_robot = lambda: c.cmds.append((0.0, 0.0))
+    c.smoke_lidar_noise_prob = 0.0
+    c.enable_lidar_despike = False
+    c._scan_tick_seq = 0
+    c.lidar_min_dist = 0.12
+    c.lidar_fov = 0.6
+    c.lidar_danger_dist = 0.25
+    c.td3_clearance_dist = 0.40
+    c.enable_lidar_slip_residual = False
+    c.start_scan_pts = None
+    return c
+
+
+def _corrupt_angle_scan(angle_min=math.nan, angle_increment=_SCAN_INC, sec=101):
+    """A /scan with a wall 0.17 m ahead whose angle metadata may be non-finite."""
+    return SimpleNamespace(
+        ranges=[0.17] + [2.0] * 359,
+        angle_min=angle_min,
+        angle_increment=angle_increment,
+        header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=0)),
+    )
+
+
+def test_controller_control_loop_fails_safe_on_nonfinite_pose():
+    """#50: in RecoveryController.control_loop(), a NaN/inf pose used to crash local_planner.step()
+    before publishing (0, 0)."""
+    # 1. NaN x pose from /odom must publish (0, 0) without crashing local_planner.step()
+    c_nan = _make_proposed_backtracking_ctrl()
+    c_nan.current_x = float("nan")
+    c_nan.control_loop()
+    assert c_nan.cmds == [(0.0, 0.0)], f"NaN pose did not publish stop: {c_nan.cmds}"
+    assert c_nan.latest_cbf_result is not None and c_nan.latest_cbf_result.nonfinite_input
+
+    # 2. inf heading must publish (0, 0) without crashing local_planner.step()
+    c_inf = _make_proposed_backtracking_ctrl()
+    c_inf.current_theta = float("inf")
+    c_inf.control_loop()
+    assert c_inf.cmds == [(0.0, 0.0)], f"inf heading did not publish stop: {c_inf.cmds}"
+    assert c_inf.latest_cbf_result is not None and c_inf.latest_cbf_result.nonfinite_input
+
+
+@pytest.mark.parametrize(
+    "angle_min, angle_increment",
+    [(math.nan, _SCAN_INC), (math.inf, _SCAN_INC), (0.0, math.nan), (0.0, -math.inf)],
+    ids=["angle_min_nan", "angle_min_inf", "increment_nan", "increment_-inf"],
+)
+def test_controller_control_loop_fails_safe_on_nonfinite_scan_angle(angle_min, angle_increment):
+    """#50: a /scan whose angle metadata is NaN/inf, with a wall 0.17 m ahead, must end in (0, 0).
+    #50 review: with the real Phase 4 tracker (the first version of this test used dynamic_tracker=None) the corrupt
+    scan raised IndexError in DynamicObstacleTracker.update() before the shield ran, killing the node.
+    #50 review 2: the tick still ran local_planner.step() on the scan's raw ranges, whose rolling grid assumed bearings
+    from 0 rad and carved open rays through walls it had already mapped.
+    Since review 2 this branch stops before _update_dynamic_tracker(), so this test no longer reaches the tracker
+    (#50 review 3). NORMAL_TELEOP still hands the tracker such a scan, but only test_dynamic_tracker.py
+    (test_scan_with_nonfinite_angle_metadata_is_skipped_without_crashing, test_unplaceable_scan_coasts_tracks_like_a_
+    missed_scan) checks what it does with it: once warm, its trig cache compares NaN as unchanged and reuses the last
+    bearings, so dropping the tracker's own check fails no controller-level test."""
+    c = _make_proposed_backtracking_ctrl()
+    step_calls = []
+    real_step = c.local_planner.step
+
+    def spy_step(**kw):
+        step_calls.append(kw)
+        return real_step(**kw)
+
+    c.local_planner.step = spy_step
+    c.cb_scan(_corrupt_angle_scan(angle_min, angle_increment))
+    assert c.latest_scan_pts is None and c.obstacle_detected  # no Cartesian points from a scan with no bearings
+    c.control_loop()
+    assert c.cmds == [(0.0, 0.0)], f"non-finite scan angle did not publish stop: {c.cmds}"
+    assert c.latest_cbf_result is not None and c.latest_cbf_result.nonfinite_input
+    assert step_calls == [], "local_planner.step() ingested a scan with non-finite angle metadata"
+
+
+@pytest.mark.parametrize("bad_x", [math.nan, 1.0e9], ids=["nan", "1e9"])
+def test_controller_survives_scan_taken_while_odometry_was_unusable(bad_x):
+    """#50 review 2: cb_scan() stores the pose at which each scan arrived. A scan that came while /odom was NaN kept a
+    NaN latest_scan_pose; on the next tick after /odom recovered the pose guards passed, _update_dynamic_tracker() handed
+    that pose to DynamicObstacleTracker.update(), and _recenter_grid() raised ValueError, killing the node.
+    #50 review 3: a finite /odom x of 1e9 m did the same through the tracker's grid indices (IndexError)."""
+    c = _make_proposed_backtracking_ctrl()
+    c.current_x = bad_x
+    c.cb_scan(
+        SimpleNamespace(
+            ranges=[2.0] * 360,
+            angle_min=0.0,
+            angle_increment=_SCAN_INC,
+            header=SimpleNamespace(stamp=SimpleNamespace(sec=101, nanosec=0)),
+        )
+    )
+    sx = c.latest_scan_pose[0]
+    assert sx == bad_x or (math.isnan(sx) and math.isnan(bad_x))  # precondition: the scan kept the bad pose
+    c.current_x = 2.0  # /odom recovers before the next scan
+    c.control_loop()
+    assert len(c.cmds) == 1 and all(math.isfinite(u) for u in c.cmds[0]), f"no finite command: {c.cmds}"
+    assert c.dynamic_tracker.last_did_update  # consumed once, as a missed scan
+
+
+def _make_teleop_ctrl():
+    """NORMAL_TELEOP controller with the RL warm-up on and a recording stand-in for ContextRLStudentPolicy."""
+    c = _make_proposed_backtracking_ctrl()
+    c.state = SystemState.NORMAL_TELEOP
+    c.last_heartbeat_time = _FakeRosTime(100.0 * 1e9)
+    c.heartbeat_timeout = 1.0e9
+    c.last_gas_time = None
+    c.gas_stale_timeout = 1.0e9
+    c.enable_teleop_rl_warmup = True
+    c.rl_observe_calls = []
+    c.context_rl_policy = SimpleNamespace(observe=lambda **kw: c.rl_observe_calls.append(kw))
+    c._get_active_semantic_channels = lambda: (None, None)
+    c._get_rl_actual_velocity = lambda: (0.0, 0.0)
+    return c
+
+
+def test_teleop_rl_warmup_skips_a_scan_with_nonfinite_angle_metadata():
+    """#50 review 2: in NORMAL_TELEOP the RL warm-up fed a scan with NaN/inf angle metadata to
+    ContextRLStudentPolicy.observe(). With angle_min NaN every ray fell into one bin, and on a cold start that collapsed
+    frame filled all 16 history frames the policy reads once recovery starts."""
+    c = _make_teleop_ctrl()
+    c.control_loop()
+    assert len(c.rl_observe_calls) == 1  # precondition: a valid scan is observed
+    c.cb_scan(_corrupt_angle_scan())
+    c.control_loop()
+    assert len(c.rl_observe_calls) == 1, "a scan with non-finite angle metadata was fed to the RL warm-up"
+
+
+def test_teleop_tick_with_nonfinite_pose_skips_tracker_planner_and_rl():
+    """#50: in NORMAL_TELEOP a NaN/inf pose reached the tracker, the rolling-grid observe and the RL warm-up
+    (#50 review 2 found that reverting the guard failed no test)."""
+    c = _make_teleop_ctrl()
+    tracker_calls, grid_calls = [], []
+    c._update_dynamic_tracker = lambda now_sec: tracker_calls.append(now_sec)
+    c.local_planner.observe = lambda *a, **k: grid_calls.append(a)
+    c.current_theta = math.nan
+    c.control_loop()
+    assert tracker_calls == [] and grid_calls == [] and c.rl_observe_calls == []
+    assert c.state == SystemState.NORMAL_TELEOP and c.cmds == []
+
+
+def test_nonfinite_odometry_twist_reads_as_zero():
+    """#50 review 3: cb_odometry() stored a NaN/inf twist as actual_v/actual_w. The pose was finite, so every guard
+    passed and the RL warm-up fed act_v = NaN to ContextRLStudentPolicy.observe(); one such frame made the ONNX policy
+    output (nan, nan) until it left the 16-frame history. The ICP velocity prior read the same two values.
+    #50 review 4: the review-3 fix held the last finite value instead. The other readers (the tracker's turn-rate
+    gate, the dynamic-hold and legacy alpha gates, the head-on closing speed) had treated NaN like 0, so a held turn
+    rate of 0.35 rad/s or more kept them switched for as long as the twist stayed NaN. A NaN/inf component reads 0.0."""
+    c = _make_teleop_ctrl()
+    del c._get_rl_actual_velocity  # the controller's own: wheel odometry while the ICP slip residual is off
+    c.log_dist_th, c.log_angle_th = 0.3, 0.5
+    c.last_logged_x, c.last_logged_y, c.last_logged_theta = 2.0, 0.0, math.pi
+    for v, w in ((0.12, -0.3), (math.nan, math.inf), (-math.inf, math.nan)):
+        c.cb_odometry(_odom_msg(2.0, yaw=math.pi, v=v, w=w))
+        c.control_loop()
+    acts = [(kw["act_v"], kw["act_w"]) for kw in c.rl_observe_calls]
+    assert acts == [(0.12, -0.3), (0.0, 0.0), (0.0, 0.0)], f"RL warm-up observed {acts}"
+
+
+@pytest.mark.parametrize("bad_x", [1.0e9, 1.0e308], ids=["1e9", "1e308"])
+@pytest.mark.parametrize("path", ["teleop", "proposed", "method_a"])
+def test_controller_stops_on_a_finite_but_out_of_range_pose(path, bad_x):
+    """#50 review 3: a finite but absurd /odom pose passed every guard. In NORMAL_TELEOP, on the proposed path and in
+    Method A the tick reached DynamicObstacleTracker.update(), whose float32/int32 cell indices went out of range
+    (IndexError from 1e9 m, OverflowError in _recenter_grid past 1e307 m), killing the node; the rolling planner
+    failed the same way from 1e18 m. Such a pose must be handled like a NaN one."""
+    if path == "teleop":
+        c = _make_teleop_ctrl()
+    elif path == "proposed":
+        c = _make_proposed_backtracking_ctrl()
+    else:
+        c = _make_method_a_ctrl(SystemState.BACKTRACKING_HYBRID, td3=False)
+    state0 = c.state
+    c.current_x = bad_x
+    c.latest_scan_pose = (bad_x, 0.0, math.pi)  # the scan arrived at that pose too
+    c.control_loop()
+    assert c.state == state0, f"{path}: moved {state0} to {c.state}"
+    if path == "teleop":
+        assert c.rl_observe_calls == [] and c.cmds == []
+    else:
+        assert c.cmds == [(0.0, 0.0)], f"{path}: published {c.cmds}"
+
+
+class _FakeTD3:
+    """TD3LocalAvoidancePolicy stand-in: always steers forward-left, as the trained policy does near a wall."""
+
+    def predict(self, state_vec):
+        return 0.15, 0.2
+
+
+def _make_method_a_ctrl(state, td3):
+    """RecoveryController on the Method A (baseline) backtracking path, optionally with TD3 local avoidance."""
+    c = _make_proposed_backtracking_ctrl()
+    c.recovery_strategy = "method_a"
+    c.state = state
+    # OBSTACLE_HOLD is entered from ROTATE/TRANSLATE and resumes into it once the obstacle clears.
+    c.previous_state = SystemState.BACKTRACKING_ROTATE if state == SystemState.OBSTACLE_HOLD else state
+    c.enable_td3_avoidance = td3
+    c.td3_policy = _FakeTD3() if td3 else None
+    c.td3_avoid_step = 0
+    c.td3_max_avoid_steps = 60
+    c.heading_tol = 0.15
+    c.enable_hybrid = True
+    c.lookahead_dist = 0.5
+    c.obstacle_detected = False
+    c.td3_obstacle_detected = False
+    c.wp_advances = []
+    c.check_proximity_or_next_waypoint = lambda: c.wp_advances.append(c.state)
+    c.select_next_waypoint = lambda: c.wp_advances.append(c.state)
+    return c
+
+
+@pytest.mark.parametrize("fault", ["nan_pose", "corrupt_scan_angle"])
+@pytest.mark.parametrize(
+    "state, td3",
+    [
+        (SystemState.BACKTRACKING_ROTATE, False),
+        (SystemState.BACKTRACKING_ROTATE, True),
+        (SystemState.BACKTRACKING_TRANSLATE, False),
+        (SystemState.BACKTRACKING_TRANSLATE, True),
+        (SystemState.BACKTRACKING_HYBRID, False),
+        (SystemState.BACKTRACKING_HYBRID, True),
+        (SystemState.LOCAL_TD3_AVOIDANCE, True),
+        (SystemState.OBSTACLE_HOLD, False),
+    ],
+    ids=["rotate", "rotate_td3", "translate", "translate_td3", "hybrid", "hybrid_td3", "td3_avoidance", "obstacle_hold"],
+)
+def test_method_a_backtracking_stops_on_nonfinite_pose_or_scan_angle(state, td3, fault):
+    """#50 review 2: Method A had no finite-input guard. With a NaN pose every comparison is false: ROTATE took the
+    heading as aligned and handed over to HYBRID, which published (v_max, w_max) = (0.2, 0.65) through min/max clamps
+    of NaN, and TRANSLATE took the waypoint as reached. A scan with NaN/inf angle metadata set td3_obstacle_detected,
+    which sent ROTATE/TRANSLATE into TD3 avoidance at v >= 0.03 m/s, while HYBRID kept driving at 0.2 m/s. Every tick
+    must publish (0, 0) and leave the state machine and the waypoint stack alone until the inputs are finite.
+    #50 review 3: OBSTACLE_HOLD sat in the guard untested (dropping it failed nothing); with a NaN pose and the
+    obstacle gone it resumed ROTATE."""
+    c = _make_method_a_ctrl(state, td3)
+    if fault == "nan_pose":
+        c.current_x = math.nan
+        c.latest_scan_pose = (math.nan, 0.0, math.pi)
+    else:
+        c.cb_scan(_corrupt_angle_scan())
+    n_wp = len(c.waypoint_stack)
+    for _ in range(3):
+        c.control_loop()
+    assert c.cmds == [(0.0, 0.0)] * 3, f"{fault} in {state}: published {c.cmds}"
+    assert c.state == state, f"{fault} moved {state} to {c.state}"
+    assert c.wp_advances == [] and len(c.waypoint_stack) == n_wp, f"{fault} advanced the waypoint stack"
+
+
+@pytest.mark.parametrize("enable_hybrid", [True, False], ids=["hybrid", "rotate_translate"])
+def test_emergency_stop_waits_for_a_usable_pose_before_choosing_how_to_backtrack(enable_hybrid):
+    """#50 review 3: EMERGENCY_STOP starts with BACKTRACKING_ROTATE when the robot faces away from the first waypoint.
+    With a NaN pose heading_diff was NaN, the test false, and it went straight to HYBRID or TRANSLATE whatever the
+    heading. It must stay stopped in EMERGENCY_STOP until the pose is usable, then choose."""
+    c = _make_method_a_ctrl(SystemState.EMERGENCY_STOP, td3=False)
+    c.enable_hybrid = enable_hybrid
+    c.current_theta = 0.0  # at (2, 0) facing +x, away from the waypoint at (1, 0)
+    c.current_x = math.nan
+    for _ in range(2):
+        c.control_loop()
+    assert c.state == SystemState.EMERGENCY_STOP and c.cmds == [(0.0, 0.0)] * 2, f"{c.state}: {c.cmds}"
+    c.current_x = 2.0  # /odom recovers
+    c.control_loop()
+    assert c.state == SystemState.BACKTRACKING_ROTATE
+
+
+def test_emergency_stop_with_an_empty_stack_hands_over_to_aruco_whatever_the_pose():
+    """#50 review 4: the review-3 wait applies only when a waypoint must be aimed at. With an empty stack the handover
+    to ArUco docking uses no pose and must not wait for /odom (no test held the guard below the empty-stack check)."""
+    c = _make_method_a_ctrl(SystemState.EMERGENCY_STOP, td3=False)
+    c.waypoint_stack.clear()
+    c.current_x = math.nan
+    c.control_loop()
+    assert c.state == SystemState.HANDOVER_TO_ARUCO, c.state
+
+
+@pytest.mark.parametrize("bad_x", [math.nan, 1.0e9], ids=["nan", "1e9"])
+def test_link_restore_never_anchors_the_return_on_an_unusable_pose(bad_x):
+    """#50 review 4: a link restored at MISSION_COMPLETE clears the stack and re-anchors start_pose at the current
+    pose. With /odom NaN at that moment the anchor was (nan, 0) and last_logged_x NaN, so no breadcrumb was ever
+    logged again, and on the next emergency Method A HYBRID published (0.2, 0.65) every tick toward the NaN target
+    while proposed_rl raised ValueError in local_planner.step(). Every #50 guard checks the pose, not the target.
+    The anchor must wait for the next usable /odom."""
+    c = _make_method_a_ctrl(SystemState.MISSION_COMPLETE, td3=False)
+    c.heartbeat_timeout, c.last_gas_time, c.gas_stale_timeout = 1.0e9, None, 1.0e9
+    c.enable_teleop_rl_warmup = False
+    c.log_dist_th, c.log_angle_th = 0.3, 0.5
+    c.last_heartbeat_time = _FakeRosTime(100.0 * 1e9)  # link back ...
+    c._link_restored_timer = _FakeRosTime(98.0 * 1e9)  # ... for 2 s (> 1.2 s)
+    c.current_x = bad_x
+    c.control_loop()
+    assert c.state == SystemState.NORMAL_TELEOP  # precondition: restored, stack cleared
+    assert c.start_pose is None and len(c.waypoint_stack) == 0, f"anchored at {c.start_pose.x}"
+    c.cb_odometry(_odom_msg(2.0, yaw=math.pi))  # /odom recovers: the anchor is set there
+    assert (c.start_pose.x, c.start_pose.y) == (2.0, 0.0) and len(c.waypoint_stack) == 1
+    c.cb_odometry(_odom_msg(1.5, yaw=math.pi))  # 0.5 m on: an ordinary breadcrumb
+    assert len(c.waypoint_stack) == 2
+
+
+def _odom_msg(x, y=0.0, yaw=0.0, v=0.0, w=0.0):
+    return SimpleNamespace(
+        pose=SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=y, z=0.0),
+                orientation=SimpleNamespace(x=0.0, y=0.0, z=math.sin(0.5 * yaw), w=math.cos(0.5 * yaw)),
+            )
+        ),
+        twist=SimpleNamespace(twist=SimpleNamespace(linear=SimpleNamespace(x=v), angular=SimpleNamespace(z=w))),
+    )
+
+
+def test_odometry_never_records_a_nonfinite_start_anchor_or_breadcrumb():
+    """#50: a NaN first /odom message became start_pose, the return target (#50 review 2 found no test for the guard).
+    #50 review 2: after start-up an inf /odom x in NORMAL_TELEOP passed the breadcrumb distance test (hypot = inf) and
+    pushed (inf, nan) onto the LIFO stack for good."""
+    c = _make_proposed_backtracking_ctrl()
+    c.state = SystemState.INIT
+    c.odom_initialized = False
+    c.start_pose = None
+    c.waypoint_stack = collections.deque()
+    c.latest_scan_pts = None
+    c.log_dist_th, c.log_angle_th = 0.3, 0.5
+    c.cb_odometry(_odom_msg(math.nan))
+    assert not c.odom_initialized and c.start_pose is None and len(c.waypoint_stack) == 0
+    c.cb_odometry(_odom_msg(1.0))
+    assert c.odom_initialized and (c.start_pose.x, c.start_pose.y) == (1.0, 0.0)
+
+    c.state = SystemState.NORMAL_TELEOP
+    n0 = len(c.waypoint_stack)
+    for bad_x in (math.inf, math.nan):
+        c.cb_odometry(_odom_msg(bad_x))
+    assert len(c.waypoint_stack) == n0, f"non-finite breadcrumb logged: {[(w.x, w.y) for w in c.waypoint_stack]}"
+    c.cb_odometry(_odom_msg(1.5))  # /odom recovers 0.5 m on: an ordinary breadcrumb
+    assert len(c.waypoint_stack) == n0 + 1 and c.waypoint_stack[-1].x == pytest.approx(1.5)
 
 
 def test_controller_forwards_ros_time_so_stale_shield_history_expires():

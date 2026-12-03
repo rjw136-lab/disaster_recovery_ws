@@ -22,11 +22,15 @@ from disaster_recovery.dynamic_tracker import predict_track_trajectory
 
 
 def _normalize_angle(angle: float) -> float:
-    while angle > math.pi:
-        angle -= 2.0 * math.pi
-    while angle < -math.pi:
-        angle += 2.0 * math.pi
-    return angle
+    """Normalize angle to [-pi, pi] in O(1); NaN for non-finite input."""
+    if -math.pi <= angle <= math.pi:
+        return angle
+    if not math.isfinite(angle):
+        return math.nan
+    wrapped = angle - 2.0 * math.pi if angle > 0.0 else angle + 2.0 * math.pi
+    if -math.pi <= wrapped <= math.pi:
+        return wrapped
+    return math.atan2(math.sin(angle), math.cos(angle))
 
 
 def _build_disk_offsets(radius_cells: int) -> List[Tuple[int, int, float]]:

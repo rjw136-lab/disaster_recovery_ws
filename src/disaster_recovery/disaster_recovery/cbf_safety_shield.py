@@ -62,11 +62,16 @@ DEFAULT_W_W = 0.05
 
 DEFAULT_SLIP_MARGIN_MPS = 0.005
 DEFAULT_A_O_MAX_DYNAMIC = 0.40
+DEFAULT_DYNAMIC_MAX_SPEED_MPS = 1.0
 
 DEFAULT_LIDAR_VOXEL_M = 0.10
 DEFAULT_LIDAR_MAX_POINTS = 16
 DEFAULT_LIDAR_MIN_RANGE_M = 0.12
 DEFAULT_LIDAR_MAX_RANGE_M = 1.20
+
+# The MQ-2 escape nominal has no bearing toward a target this close to the robot and returns (0, 0); the target
+# selection must therefore never pick one (#50 review 2).
+_MQ2_TARGET_DEADBAND_M = 1e-4
 
 
 def _wrap_angle(angle: float) -> float:
@@ -76,6 +81,10 @@ def _wrap_angle(angle: float) -> float:
         return a
     if not math.isfinite(a):
         return math.nan
+    # One wrap keeps the former loop's a -/+ 2*pi arithmetic bit for bit; larger angles use atan2.
+    wrapped = a - 2.0 * math.pi if a > 0.0 else a + 2.0 * math.pi
+    if -math.pi <= wrapped <= math.pi:
+        return wrapped
     # sin/cos reduce with exact pi; remainder by float(2*pi) drifts for huge |a|.
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -609,6 +618,7 @@ class DiscreteSoftCBFShield:
         w_w: float = DEFAULT_W_W,
         slip_margin_mps: float = DEFAULT_SLIP_MARGIN_MPS,
         a_o_max_dynamic: float = DEFAULT_A_O_MAX_DYNAMIC,
+        dynamic_max_speed_mps: float = DEFAULT_DYNAMIC_MAX_SPEED_MPS,
         dynamic_graze_buffer_m: float = 0.06,
         lidar_voxel_m: float = DEFAULT_LIDAR_VOXEL_M,
         lidar_max_points: int = DEFAULT_LIDAR_MAX_POINTS,
@@ -644,6 +654,13 @@ class DiscreteSoftCBFShield:
         self.v_min = float(v_min)
         self.v_max = float(v_max)
         self.w_max = float(w_max)
+        if not (math.isfinite(self.v_min) and math.isfinite(self.v_max) and self.v_min <= 0.0 <= self.v_max):
+            # The box must contain the stop command: with v_min > 0 the QP drives on into a breached wall.
+            raise ValueError(
+                f"v_min and v_max must be finite with v_min <= 0 <= v_max, got ({self.v_min!r}, {self.v_max!r})"
+            )
+        if not (math.isfinite(self.w_max) and self.w_max > 0.0):
+            raise ValueError(f"w_max must be positive and finite, got {self.w_max!r}")
         self._u_lo = np.array([self.v_min, -self.w_max], dtype=np.float64)
         self._u_hi = np.array([self.v_max, self.w_max], dtype=np.float64)
         self._u_lo_buf = self._u_lo.copy()
@@ -654,10 +671,25 @@ class DiscreteSoftCBFShield:
         self.gamma_dynamic = float(gamma_dynamic)
         self.gamma_static = float(gamma_static)
         self.gamma_gas = float(gamma_gas)
+        for name, val in (
+            ("gamma_dynamic", self.gamma_dynamic),
+            ("gamma_static", self.gamma_static),
+            ("gamma_gas", self.gamma_gas),
+        ):
+            if not (math.isfinite(val) and val >= 0.0):
+                raise ValueError(f"{name} must be non-negative and finite, got {val!r}")
 
         self.p_delta_dynamic = float(p_delta_dynamic)
         self.p_delta_static = float(p_delta_static)
         self.p_delta_gas = float(p_delta_gas)
+        for name, val in (
+            ("p_delta_dynamic", self.p_delta_dynamic),
+            ("p_delta_static", self.p_delta_static),
+            ("p_delta_gas", self.p_delta_gas),
+        ):
+            if not (math.isfinite(val) and val > 0.0):
+                # A zero slack penalty makes every CBF row free to violate (v = v_nom into a wall).
+                raise ValueError(f"{name} must be positive and finite, got {val!r}")
         # Compensates front (l_f=0.020) vs rear (l_r=0.060) 3:1 steering-leverage asymmetry
         # so equal side-wall grazing never lets rear swing steer the nose into a narrow doorway wall
         self.front_circle_priority = max(1.0, float(front_circle_priority))
@@ -671,6 +703,11 @@ class DiscreteSoftCBFShield:
                 raise ValueError(f"{name} must be a positive finite QP weight, got {weight!r}")
         self.slip_margin_mps = float(slip_margin_mps)
         self.a_o_max_dynamic = float(a_o_max_dynamic)
+        self.dynamic_max_speed_mps = float(dynamic_max_speed_mps)
+        if not (math.isfinite(self.dynamic_max_speed_mps) and self.dynamic_max_speed_mps > 0.0):
+            raise ValueError(
+                f"dynamic_max_speed_mps must be positive and finite, got {self.dynamic_max_speed_mps!r}"
+            )
         self.dynamic_graze_buffer_m = float(dynamic_graze_buffer_m)
 
         self.lidar_voxel_m = float(lidar_voxel_m)
@@ -679,6 +716,8 @@ class DiscreteSoftCBFShield:
         self.lidar_max_range_m = float(lidar_max_range_m)
         self.enable_mq2_lifo_escape = bool(enable_mq2_lifo_escape)
         self.dt_default = float(dt_default)
+        if not (math.isfinite(self.dt_default) and self.dt_default > 0.0):
+            raise ValueError(f"dt_default must be positive and finite, got {self.dt_default!r}")
         self.max_pdas_iters = int(max_pdas_iters)
         self.kkt_tol = float(kkt_tol)
         self.chatter_deadband_mps = float(chatter_deadband_mps)
@@ -787,22 +826,37 @@ class DiscreteSoftCBFShield:
         self,
         rx: float,
         ry: float,
+        rth: float,
         violated_ch2_world: Sequence[Tuple[float, float, float]],
         lifo_waypoints: Optional[Sequence[Any]],
         safe_escape_wp: Optional[Tuple[float, float]],
-    ) -> Optional[Tuple[float, float]]:
+    ) -> Tuple[float, float]:
         """
         Select the most recent LIFO waypoint outside all violated Ch2 gas zones whose
         robot->waypoint segment neither heads into nor cuts a chord through any violated
         gas zone. Falls back to a radial outward escape target (never a chord-cutting WP)
-        if no safe non-chord LIFO waypoint exists.
+        if no safe non-chord LIFO waypoint exists, and to a target straight ahead when the
+        robot sits on a gas center with no usable LIFO waypoint, so there is always a target.
+        A waypoint that is non-finite or within _MQ2_TARGET_DEADBAND_M of the robot is never
+        returned: it gives the escape nominal no bearing. A caller's safe_escape_wp is also
+        skipped when it lies inside a violated gas zone.
+
+        The radial and straight-ahead fallbacks do not consult the LiDAR: a wall across that
+        bearing stops the robot there (the CBF rows still hold) and the escape stalls inside the
+        zone, as it did before #50.
         """
         if safe_escape_wp is not None:
             ex, ey = float(safe_escape_wp[0]), float(safe_escape_wp[1])
-            if math.isfinite(ex) and math.isfinite(ey):
+            if not (math.isfinite(ex) and math.isfinite(ey)):
+                # A NaN/inf waypoint has no bearing: fall back to the LIFO / radial selection below.
+                self._last_nonfinite_repaired = True
+            elif math.hypot(ex - rx, ey - ry) > _MQ2_TARGET_DEADBAND_M and all(
+                math.hypot(ex - hx, ey - hy) >= hr for hx, hy, hr in violated_ch2_world
+            ):
                 return ex, ey
-            # A NaN/inf waypoint has no bearing: fall back to the LIFO / radial selection below.
-            self._last_nonfinite_repaired = True
+            # A waypoint on the robot (no bearing: the nominal returned (0, 0) every tick) or inside a violated gas
+            # zone (e.g. the gas center itself, which the escape kept circling back to) is no escape either
+            # (#50 review 2).
 
         def _is_segment_safe(wx: float, wy: float) -> bool:
             vx = wx - rx
@@ -861,7 +915,9 @@ class DiscreteSoftCBFShield:
                 if seg_ok and dist_wp > 0.05 and min_clr > best_safe_clr:
                     best_safe_clr = min_clr
                     best_safe_wp = (wx, wy)
-                if min_clr > best_any_clr:
+                # A breadcrumb or start_pose on the robot (the gas center is the robot's own position when the MQ-2
+                # trips) would win here with no bearing and shadow the straight-ahead fallback (#50 review 2).
+                if min_clr > best_any_clr and dist_wp > _MQ2_TARGET_DEADBAND_M:
                     best_any_clr = min_clr
                     best_any_wp = (wx, wy)
 
@@ -883,11 +939,16 @@ class DiscreteSoftCBFShield:
                 out_x += dx_o / d_o
                 out_y += dy_o / d_o
         out_norm = math.hypot(out_x, out_y)
+        step_d = max(0.35, max_r_safe + 0.25)
         if out_norm > 1e-4:
-            step_d = max(0.35, max_r_safe + 0.25)
             return (rx + (out_x / out_norm) * step_d, ry + (out_y / out_norm) * step_d)
 
-        return best_any_wp
+        if best_any_wp is not None:
+            return best_any_wp
+        # On a gas center with no usable LIFO waypoint there is no radial direction, but every bearing leads out of
+        # the zone: go straight ahead, and the radial fallback takes over once off the center. Returning no target
+        # froze the robot in the gas (#50 review).
+        return (rx + math.cos(rth) * step_d, ry + math.sin(rth) * step_d)
 
     def _compute_mq2_escape_nominal(
         self,
@@ -900,7 +961,7 @@ class DiscreteSoftCBFShield:
         dx = float(target_xy[0]) - rx
         dy = float(target_xy[1]) - ry
         dist = math.hypot(dx, dy)
-        if dist < 1e-4:
+        if dist < _MQ2_TARGET_DEADBAND_M:
             return 0.0, 0.0
         alpha = _wrap_angle(math.atan2(dy, dx) - rth)
         w_esc = max(-self.w_max, min(self.w_max, 1.60 * alpha))
@@ -1222,7 +1283,14 @@ class DiscreteSoftCBFShield:
                 xb = cos_th * dxw + sin_th * dyw
                 yb = -sin_th * dxw + cos_th * dyw
                 r_safe = self.r_circle + rad_f + self.semantic_margin
-                if math.hypot(xb, yb) - r_safe <= 1.50:
+                d_c = math.hypot(xb, yb)
+                if not (math.isfinite(d_c) and math.isfinite(r_safe * r_safe)):
+                    self._last_obstacle_unplaceable = True
+                    continue
+                if d_c - r_safe <= 1.50:
+                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb) and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
+                        self._last_obstacle_unplaceable = True
+                        continue
                     extra_obs.append((xb, yb, 0.0, 0.0, r_safe, aodt_static, self.p_delta_static, 0.0, 0))
 
         # 3. Ch2 gas/survivor zones + MQ-2 inside (deep interior / local MQ-2) LIFO escape branch
@@ -1246,9 +1314,17 @@ class DiscreteSoftCBFShield:
                 xb = cos_th * dxw + sin_th * dyw
                 yb = -sin_th * dxw + cos_th * dyw
                 r_safe = self.r_circle + hr_f + self.semantic_margin
-                d2_f = (self.l_f - xb) ** 2 + yb * yb
-                d2_r = (-self.l_r - xb) ** 2 + yb * yb
-                h_min_i = min(d2_f, d2_r) - r_safe * r_safe
+                # Products, not ** 2: float ** raises OverflowError instead of returning inf, so the overflow guard
+                # below never ran and a zone ~1.3e154 m away killed the node (#50 review 3).
+                ex_f = self.l_f - xb
+                ex_r = -self.l_r - xb
+                d2_f = ex_f * ex_f + yb * yb
+                d2_r = ex_r * ex_r + yb * yb
+                rs2 = r_safe * r_safe
+                if not (math.isfinite(d2_f) and math.isfinite(d2_r) and math.isfinite(rs2)):
+                    self._last_obstacle_unplaceable = True
+                    continue
+                h_min_i = min(d2_f, d2_r) - rs2
                 if h_min_i < min_h_gas:
                     min_h_gas = h_min_i
 
@@ -1275,6 +1351,7 @@ class DiscreteSoftCBFShield:
                 mq2_escape_target = self._select_safe_lifo_waypoint(
                     rx=rx_f,
                     ry=ry_f,
+                    rth=float(rth),
                     violated_ch2_world=violated_ch2_world,
                     lifo_waypoints=lifo_waypoints,
                     safe_escape_wp=safe_escape_wp,
@@ -1302,17 +1379,23 @@ class DiscreteSoftCBFShield:
                 yb = -sin_th * dxw + cos_th * dyw
                 vxb = cos_th * vx + sin_th * vy
                 vyb = -sin_th * vx + cos_th * vy
-                if not (math.isfinite(vxb) and math.isfinite(vyb)):
-                    # Unknown velocity: assume the worst case, head-on toward the robot at the 1.0 m/s cap.
+                v_cap = self.dynamic_max_speed_mps
+                spd_v = math.hypot(vxb, vyb) if (math.isfinite(vxb) and math.isfinite(vyb)) else math.nan
+                if not math.isfinite(spd_v):
+                    # Unknown or overflowing velocity: assume worst case, head-on toward the robot at v_cap.
                     self._last_nonfinite_repaired = True
                     d_head = math.hypot(xb, yb)
-                    vxb, vyb = (-xb / d_head, -yb / d_head) if d_head > 1e-9 else (0.0, 0.0)
-                spd_v = math.hypot(vxb, vyb)
-                if spd_v > 1.0:
-                    sc_v = 1.0 / spd_v
+                    if d_head > 1e-9 and math.isfinite(d_head):
+                        vxb = (-xb / d_head) * v_cap
+                        vyb = (-yb / d_head) * v_cap
+                        spd_v = v_cap
+                    else:
+                        vxb, vyb, spd_v = 0.0, 0.0, 0.0
+                elif spd_v > v_cap:
+                    sc_v = v_cap / spd_v
                     vxb *= sc_v
                     vyb *= sc_v
-                    spd_v = 1.0
+                    spd_v = v_cap
                 if math.isfinite(lam_max):
                     sigma_raw = self.dynamic_cov_sigma_mult * math.sqrt(max(0.0, lam_max))
                 else:
@@ -1323,7 +1406,13 @@ class DiscreteSoftCBFShield:
                 m_pad = self.dynamic_margin_base + sigma_pad
                 r_safe = self.r_circle + rad + m_pad
                 d_o = math.hypot(xb, yb)
+                if not (math.isfinite(d_o) and math.isfinite(r_safe * r_safe)):
+                    self._last_obstacle_unplaceable = True
+                    continue
                 if d_o - r_safe <= 2.20:
+                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb) and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
+                        self._last_obstacle_unplaceable = True
+                        continue
                     extra_obs.append((xb, yb, vxb, vyb, r_safe, aodt_dyn, self.p_delta_dynamic, self.a_o_max_dynamic, 1))
                     has_dyn = True
                     front_app_i = (xb > l_f_val) and (((xb - l_f_val) * vxb + yb * vyb) < 0.0)
@@ -1447,9 +1536,11 @@ class DiscreteSoftCBFShield:
                     v_rel_cap = (
                         self.v_max + abs(s_k) * self.w_max + self.a_o_max_dynamic * dt_use
                     )
+                    # Empirical m^2/s minimum dynamic margin (unit reference d_0 = 1.0 m, #43 / #49 R9).
+                    eps_dyn_floor_m2ps = v_rel_cap * dt_use + self.dynamic_graze_buffer_m
                     eps_dt_slip[dyn_start:] = np.maximum(
                         eps_dt_slip[dyn_start:],
-                        v_rel_cap * dt_use + self.dynamic_graze_buffer_m,
+                        eps_dyn_floor_m2ps,
                     )
                 b_vec[sl] = aodt_arr * h - 2.0 * (dx * vxb_arr + neg_yb * vyb_arr) - eps_dt_slip
             else:
@@ -1565,10 +1656,13 @@ class DiscreteSoftCBFShield:
         previous filter() call was at most 2.5 control periods (2.5 * dt) earlier; otherwise they are
         ignored as stale.
 
-        Non-finite inputs fail safe (result.nonfinite_input = True): a NaN/inf command or pose, or an
-        obstacle whose position or radius is NaN/inf, returns a stop (0, 0); a NaN/inf dynamic-obstacle
-        velocity or covariance, or MQ-2 escape waypoint, is replaced by a conservative value.
-        LiDAR NaN/inf ranges are ordinary no-return rays and are filtered as before.
+        Non-finite inputs fail safe (result.nonfinite_input = True): a NaN/inf command, pose, dt
+        (or dt <= 0), scan angle_min/angle_increment, or an obstacle whose position/radius is
+        non-finite (or overflows squared distance), returns a stop (0, 0); a NaN/inf/overflowing
+        dynamic-obstacle velocity or non-finite covariance is replaced by a conservative value, and a
+        NaN/inf MQ-2 escape or LIFO waypoint is skipped (the escape then takes another LIFO waypoint,
+        the radial target or the straight-ahead target, so it always has one). LiDAR NaN/inf ranges
+        are ordinary no-return rays and are filtered as before.
 
         ch2_hazards: world-frame (x, y, r, is_gas, is_local_mq2) entries. is_gas lets the MQ-2 LIFO
         escape replace the zone's Ch2 row deep inside it; is_local_mq2 marks an onboard MQ-2 trigger.
@@ -1578,14 +1672,24 @@ class DiscreteSoftCBFShield:
 
         v_in = float(v_nom)
         w_in = float(w_nom)
+        dt_val = self.dt_default if dt is None else float(dt)
         if not (
             math.isfinite(v_in)
             and math.isfinite(w_in)
             and math.isfinite(float(rx))
             and math.isfinite(float(ry))
             and math.isfinite(float(rth))
+            and math.isfinite(dt_val)
+            and dt_val > 0.0
         ):
-            return self._fail_safe_stop(t0, v_in, w_in, dt, update_stats, now_sec)
+            return self._fail_safe_stop(
+                t0, v_in, w_in, (dt_val if (math.isfinite(dt_val) and dt_val > 0.0) else None), update_stats, now_sec
+            )
+        if scan_pts_sensor is None and scan_ranges is not None and len(scan_ranges) > 0:
+            if not math.isfinite(float(angle_min)) or (
+                angle_increment is not None and not math.isfinite(float(angle_increment))
+            ):
+                return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
 
         (
             A,
@@ -1600,7 +1704,7 @@ class DiscreteSoftCBFShield:
             rx=rx,
             ry=ry,
             rth=rth,
-            dt=dt,
+            dt=dt_val,
             scan_ranges=scan_ranges,
             angle_min=angle_min,
             angle_increment=angle_increment,
@@ -1614,7 +1718,7 @@ class DiscreteSoftCBFShield:
             use_near_latch=update_stats,
         )
         if self._last_obstacle_unplaceable:
-            return self._fail_safe_stop(t0, v_in, w_in, dt, update_stats, now_sec)
+            return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
         nonfinite_repaired = self._last_nonfinite_repaired
 
         v_eff = v_in
@@ -1953,9 +2057,11 @@ class DiscreteSoftCBFShield:
             nonfinite_input=True,
         )
         if update_stats:
-            # A fail-safe tick is a control tick: it ages the memories like any other tick, and the
-            # stop it sends becomes the previous command for the next one.
+            # A fail-safe tick is a control tick: advance the clock, drop directional/hysteresis
+            # memories (consecutive stops must not keep pre-stop memories alive), and record stop.
             self._advance_tick_clock(now_sec, dt)
+            self._rev_hyst_ticks = 0
+            self._last_tan_sign = 0.0
             self._update_chatter_stats(res)
         return res
 
@@ -1975,6 +2081,8 @@ class DiscreteSoftCBFShield:
         w_c = float(w_cbf)
         v_out = float(v_dz)
         w_out = float(w_dz)
+        if not (math.isfinite(v_out) and math.isfinite(w_out) and math.isfinite(v_c) and math.isfinite(w_c)):
+            return 0.0, 0.0
 
         u_lo = self._last_u_lo if self._last_u_lo is not None else self._u_lo
         u_hi = self._last_u_hi if self._last_u_hi is not None else self._u_hi

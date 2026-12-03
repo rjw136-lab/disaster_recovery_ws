@@ -82,6 +82,12 @@ class SystemState:
     MISSION_COMPLETE = 'MISSION_COMPLETE'
 
 
+# Odometry farther than this from its origin is handled like a NaN pose. No TurtleBot run comes near it, but the
+# tracker's and the rolling planner's float32/int32 grid indices went out of range from 1e9 m and 1e18 m (IndexError;
+# OverflowError past 1e307 m), killing the node (#50 review 3).
+_POSE_ABS_LIMIT_M = 1.0e5
+
+
 class Waypoint:
     def __init__(self, x: float, y: float, theta: float, scan_pts=None):
         self.x = x
@@ -126,6 +132,9 @@ def apply_motor_deadzone(
     """
     v_out = float(v_cmd)
     w_out = float(w_cmd)
+
+    if not (math.isfinite(v_out) and math.isfinite(w_out)):
+        return 0.0, 0.0
 
     if abs(v_out) <= 1e-4 and abs(w_out) <= 1e-4:
         return 0.0, 0.0
@@ -2717,17 +2726,23 @@ class RecoveryController(Node):
 
         if clear_stack:
             self.waypoint_stack.clear()
-            if self.odom_initialized:
+            if self.odom_initialized and self._pose_usable():
                 pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
                 self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, pts_copy)
                 self.start_scan_pts = pts_copy
                 self.waypoint_stack.append(self.start_pose)
+                self.last_logged_x = self.current_x
+                self.last_logged_y = self.current_y
+                self.last_logged_theta = self.current_theta
             else:
+                # No usable pose to anchor the return on. A link restored while /odom was NaN anchored start_pose at
+                # (nan, y): on the next emergency Method A HYBRID published (0.2, 0.65) toward it every tick and
+                # proposed_rl crashed in local_planner.step(), and a NaN last_logged_x stopped every later breadcrumb
+                # (#50 review 4). Wait for the next usable /odom: cb_odometry() then registers the anchor and the
+                # breadcrumb origin. An emergency before that finds the stack empty and hands over to ArUco docking.
+                self.odom_initialized = False
                 self.start_pose = None
                 self.start_scan_pts = None
-            self.last_logged_x = self.current_x
-            self.last_logged_y = self.current_y
-            self.last_logged_theta = self.current_theta
 
         self.previous_state = SystemState.INIT
         self.active_target_wp = None
@@ -2805,8 +2820,15 @@ class RecoveryController(Node):
     def cb_odometry(self, msg: Odometry):
         pos = msg.pose.pose.position
         ori = msg.pose.pose.orientation
-        self.actual_v = float(msg.twist.twist.linear.x)
-        self.actual_w = float(msg.twist.twist.angular.z)
+        # A NaN/inf twist component reads 0.0. It came with a finite pose, so it passed every pose guard and reached
+        # the RL history (one NaN frame made the policy output NaN until it left the 16-frame window) and the ICP
+        # velocity prior (#50 review 3). 0.0, not the last finite value: the other readers (tracker turn-rate gate,
+        # dynamic-hold and legacy alpha gates, head-on closing speed) treated NaN like 0, and a held turn rate kept
+        # them switched while the twist stayed NaN (#50 review 4).
+        v_meas = float(msg.twist.twist.linear.x)
+        w_meas = float(msg.twist.twist.angular.z)
+        self.actual_v = v_meas if math.isfinite(v_meas) else 0.0
+        self.actual_w = w_meas if math.isfinite(w_meas) else 0.0
         self.raw_odom_x = pos.x
         self.raw_odom_y = pos.y
         self.raw_odom_theta = quaternion_to_yaw(ori.x, ori.y, ori.z, ori.w)
@@ -2819,6 +2841,9 @@ class RecoveryController(Node):
         self.current_theta = normalize_angle(self.raw_odom_theta + self.corr_th)
 
         if not self.odom_initialized:
+            if not self._pose_usable():
+                self.get_logger().warn("Ignoring non-finite or out-of-range initial odometry message.")
+                return
             pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
             self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, scan_pts=pts_copy)
             self.start_scan_pts = pts_copy
@@ -2830,8 +2855,9 @@ class RecoveryController(Node):
             self.waypoint_stack.append(self.start_pose)
             self.get_logger().info(f"Start Pose Anchor Registered at ({self.current_x:.3f}, {self.current_y:.3f})")
 
-        # In NORMAL_TELEOP state, log waypoints according to delta thresholds
-        if self.state == SystemState.NORMAL_TELEOP:
+        # In NORMAL_TELEOP state, log waypoints according to delta thresholds. Never an unusable pose: inf passed the
+        # distance test (hypot = inf) and left an (inf, nan) breadcrumb on the LIFO stack for good (#50 review 2).
+        if self.state == SystemState.NORMAL_TELEOP and self._pose_usable():
             delta_dist = math.hypot(self.current_x - self.last_logged_x, self.current_y - self.last_logged_y)
             delta_angle = abs(normalize_angle(self.current_theta - self.last_logged_theta))
 
@@ -2945,6 +2971,17 @@ class RecoveryController(Node):
         self.latest_scan_angle_min = float(getattr(msg, 'angle_min', 0.0))
         ang_inc = float(getattr(msg, 'angle_increment', 0.0))
         self.latest_scan_angle_increment = ang_inc if ang_inc != 0.0 else None
+        if not math.isfinite(self.latest_scan_angle_min) or (
+            self.latest_scan_angle_increment is not None
+            and not math.isfinite(self.latest_scan_angle_increment)
+        ):
+            # Keep the non-finite metadata: the CBF fails safe to (0, 0), and control_loop() stops every backtracking
+            # path and skips the RL warm-up (_scan_angles_finite) until the next valid scan. The flags keep any other
+            # reader conservative.
+            self.latest_scan_pts = None
+            self.obstacle_detected = True
+            self.td3_obstacle_detected = True
+            return
         angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment
 
         # Preserve positive ultra-close returns (0 < r < lidar_min_dist -> lidar_min_dist) while excluding 0.0 dropouts
@@ -3021,6 +3058,21 @@ class RecoveryController(Node):
     # -----------------------------------------------------------------------------
     # State Machine and Control Logic
     # -----------------------------------------------------------------------------
+    def _pose_usable(self) -> bool:
+        """False while the pose is NaN/inf or farther than _POSE_ABS_LIMIT_M from the odometry origin (abs() of NaN or
+        inf fails the bound too): nothing may act on it or record it until /odom is sane again."""
+        return (
+            abs(float(self.current_x)) <= _POSE_ABS_LIMIT_M
+            and abs(float(self.current_y)) <= _POSE_ABS_LIMIT_M
+            and math.isfinite(float(self.current_theta))
+        )
+
+    def _scan_angles_finite(self) -> bool:
+        """False while the latest /scan has NaN/inf angle metadata. cb_scan() keeps that metadata so the CBF fails
+        safe, but the scan's ranges then have no bearings, and nothing may place them until the next valid scan."""
+        inc = self.latest_scan_angle_increment
+        return math.isfinite(float(self.latest_scan_angle_min)) and (inc is None or math.isfinite(float(inc)))
+
     def control_loop(self):
         now = self.get_clock().now()
         dt_heartbeat = (now - self.last_heartbeat_time).nanoseconds / 1e9
@@ -3107,10 +3159,12 @@ class RecoveryController(Node):
 
         # 2. Watchdog Fault Detection (Active in NORMAL_TELEOP)
         if self.state == SystemState.NORMAL_TELEOP:
-            if self.dynamic_tracker is not None and self.odom_initialized and self.latest_raw_ranges:
+            pose_usable = self._pose_usable()
+            if pose_usable and self.dynamic_tracker is not None and self.odom_initialized and self.latest_raw_ranges:
                 self._update_dynamic_tracker(now.nanoseconds / 1e9)
             if (
-                self.recovery_strategy in ('proposed', 'proposed_rl')
+                pose_usable
+                and self.recovery_strategy in ('proposed', 'proposed_rl')
                 and self.local_planner is not None
                 and self.odom_initialized
                 and self.latest_scan_pts is not None
@@ -3119,10 +3173,12 @@ class RecoveryController(Node):
                     self.current_x, self.current_y, self.current_theta, self.latest_scan_pts
                 )
             if (
-                self.enable_teleop_rl_warmup
+                pose_usable
+                and self.enable_teleop_rl_warmup
                 and self.context_rl_policy is not None
                 and self.odom_initialized
                 and self.latest_raw_ranges
+                and self._scan_angles_finite()  # a scan with no bearings collapsed every ray into one bin (#50 review 2)
             ):
                 sem_obs_w, sem_haz_w = self._get_active_semantic_channels()
                 tx_w = self.start_pose.x if self.start_pose is not None else self.current_x
@@ -3182,6 +3238,14 @@ class RecoveryController(Node):
                 self.get_logger().warn("Waypoint stack is empty at emergency stop! Directly requesting ArUco docking.")
                 self.state = SystemState.HANDOVER_TO_ARUCO
             else:
+                if not self._pose_usable():
+                    # A NaN pose made heading_diff NaN and the test below false, so the robot skipped ROTATE into
+                    # HYBRID/TRANSLATE whatever its heading (#50 review 3). Stay stopped here until the pose is usable.
+                    self.get_logger().warn(
+                        "EMERGENCY_STOP: pose is non-finite or out of range; holding until /odom recovers.",
+                        throttle_duration_sec=2.0,
+                    )
+                    return
                 self.active_target_wp = self.waypoint_stack[-1]
                 dx = self.active_target_wp.x - self.current_x
                 dy = self.active_target_wp.y - self.current_y
@@ -3212,6 +3276,15 @@ class RecoveryController(Node):
             ]
         ):
             now_sec = now.nanoseconds / 1e9
+            if not (self._pose_usable() and self._scan_angles_finite()):
+                # Guard before local_planner.step(): a non-finite pose crashed it without publishing (0, 0) (#50), and
+                # a scan with no bearings had its raw ranges carved into the rolling grid as if they started at 0 rad
+                # (#50 review 2); an out-of-range pose crashed the tracker (#50 review 3). Stop, and still record the
+                # fail-safe tick on cbf_shield.
+                if self.cbf_shield is not None:
+                    self._apply_cbf_safety_shield(0.0, 0.0, now_sec)
+                self.stop_robot()
+                return
             if self.active_target_wp is None:
                 self.active_target_wp = (
                     self.waypoint_stack[-1] if len(self.waypoint_stack) > 0 else self.start_pose
@@ -3706,6 +3779,21 @@ class RecoveryController(Node):
                     self._last_planner_diag_log_sec = now_sec
                 self._last_planner_mode = cur_mode
                 return
+
+        # 3c. Method A has the same need (#50 review 2): with a NaN pose every comparison is false, so ROTATE took the
+        # heading as aligned, TRANSLATE the waypoint as reached, and HYBRID's min/max clamps of NaN published
+        # (v_max, w_max); a scan with no bearings armed td3_obstacle_detected and sent ROTATE/TRANSLATE into TD3
+        # avoidance, which drives at v >= 0.03 m/s without the CBF; an out-of-range pose crashed the tracker in section 5
+        # (#50 review 3). Stop until the inputs are usable again.
+        if self.state in (
+            SystemState.BACKTRACKING_ROTATE,
+            SystemState.BACKTRACKING_TRANSLATE,
+            SystemState.BACKTRACKING_HYBRID,
+            SystemState.LOCAL_TD3_AVOIDANCE,
+            SystemState.OBSTACLE_HOLD,
+        ) and not (self._pose_usable() and self._scan_angles_finite()):
+            self.stop_robot()
+            return
 
         # 4. Obstacle Hold / TD3 Bypass Check during Backtracking
         if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE]:
