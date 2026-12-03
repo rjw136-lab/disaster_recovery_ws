@@ -25,7 +25,7 @@ import math
 import os
 import sys
 import time
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import pytest
@@ -1121,7 +1121,7 @@ def test_episode_reset_completeness_fresh_odom_scan_binding_and_status_telemetry
             c.stop_calls += 1
             orig_stop()
 
-        c.stop_robot = _spy_stop
+        setattr(c, "stop_robot", _spy_stop)  # stop_robot is a method: mypy rejects the plain assignment
         c.statuses = []
         c.pub_system_status = types.SimpleNamespace(publish=lambda m: c.statuses.append(m.data))
         c.pub_cmd_vel = types.SimpleNamespace(publish=lambda m: None)
@@ -1657,11 +1657,12 @@ def test_dynamic_velocity_hypot_overflow_and_huge_obstacle_radius_fail_safe():
     # The same r_safe^2 overflow guard on the Ch2 zone and dynamic-obstacle rows (#50 review 2: no test covered them).
     # #50 review 3: a Ch2 zone 2e154 m away raised OverflowError: d2 used float ** 2, which raises instead of
     # returning inf, so the guard never ran.
-    for kw in (
+    huge_radius_cases: Tuple[Dict[str, Any], ...] = (
         {"ch2_hazards": [(0.4, 0.0, 1.0e200)]},
         {"ch2_hazards": [(2.0e154, 0.0, 0.3)]},
         {"dynamic_obstacles": [(0.65, 0.0, 0.0, 0.0, 1.0e200)]},
-    ):
+    )
+    for kw in huge_radius_cases:
         res = DiscreteSoftCBFShield().filter(0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, **kw)
         assert (res.v, res.w) == (0.0, 0.0), f"huge radius {kw} not stopped: ({res.v:.4f}, {res.w:.4f})"
         assert res.nonfinite_input

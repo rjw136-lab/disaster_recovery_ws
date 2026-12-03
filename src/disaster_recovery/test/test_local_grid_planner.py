@@ -813,6 +813,7 @@ def test_empty_semantic_lists_identical_to_none_and_zero_overhead():
     )
     assert res_none == res_empty
     assert planner_none.last_path_ij == planner_empty.last_path_ij
+    assert planner_none._astar_cache_maps is not None and planner_empty._astar_cache_maps is not None
     assert np.array_equal(planner_none._astar_cache_maps[0], planner_empty._astar_cache_maps[0])
     assert np.array_equal(planner_none._astar_cache_maps[1], planner_empty._astar_cache_maps[1])
 
