@@ -1109,7 +1109,10 @@ class RecoveryController(Node):
             np.where(pos_close, 0.12, 3.5),
         ).astype(np.float32)
         # Build 7-ray circular neighborhood matrix (7, N)
-        neighbors = np.stack([np.roll(clean, shift) for shift in range(-3, 4)], axis=0)
+        # Row k is np.roll(clean, k - 3), sliced from a copy padded with the 3 rays from the other end on each side:
+        # np.roll took about half of this filter's time.
+        padded = np.concatenate((clean[-3:], clean, clean[:3]))
+        neighbors = np.stack([padded[3 - shift:3 - shift + n] for shift in range(-3, 4)], axis=0)
         close_count = np.sum(np.abs(neighbors - clean[None, :]) < 0.24, axis=0)
         spike_mask = (clean < 2.20) & (close_count < 3) & (~pos_close) & np.isfinite(ranges) & (ranges > 0.0)
         if np.any(spike_mask):
