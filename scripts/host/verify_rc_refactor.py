@@ -895,20 +895,45 @@ def _package_items(src: str) -> Dict[str, List[List[str]]]:
 
 
 def cmd_comments(base: str, cand: str) -> int:
+    """Account for every comment block and docstring of BASE in CAND, by exact text: first in the same file, then
+    in any file (code moved between modules), then line by line (a block split up or regrouped). Each match uses
+    up what it matched, so a comment that also exists elsewhere still counts as removed where it went away."""
     base_items = _package_items(base)
-    cand_corpus = " ".join(" ".join(item) for items in _package_items(cand).values() for item in items)
+    cand_items = _package_items(cand)
+    left_in_file = {fn: collections.Counter(" ".join(item) for item in items) for fn, items in cand_items.items()}
+    left_anywhere: "collections.Counter[str]" = collections.Counter()
+    for counter in left_in_file.values():
+        left_anywhere.update(counter)
+    left_lines: "collections.Counter[str]" = collections.Counter(
+        line for items in cand_items.values() for item in items for line in item)
+
+    def take(fn: str, item: List[str], same_file: bool) -> bool:
+        text = " ".join(item)
+        pool = left_in_file.get(fn, collections.Counter()) if same_file else left_anywhere
+        if pool[text] <= 0:
+            return False
+        pool[text] -= 1
+        if same_file:
+            left_anywhere[text] -= 1
+        else:
+            owner = next(f for f, counter in left_in_file.items() if counter[text] > 0)
+            left_in_file[owner][text] -= 1
+        left_lines.subtract(item)
+        return True
+
+    pending = [(fn, item) for fn, items in base_items.items() for item in items if not take(fn, item, True)]
+    pending = [(fn, item) for fn, item in pending if not take(fn, item, False)]
     missing_protected: List[Tuple[str, str]] = []
     removed: List[Tuple[str, str]] = []
     split: List[Tuple[str, str]] = []
-    for fn, items in base_items.items():
-        for item in items:
-            text = " ".join(item)
-            if text in cand_corpus:
-                continue
-            if all(line in cand_corpus for line in item):
-                split.append((fn, text))  # broken into separate blocks, every line kept word for word
-                continue
-            (missing_protected if PROTECTED.search(text) else removed).append((fn, text))
+    for fn, item in pending:
+        text = " ".join(item)
+        need = collections.Counter(item)
+        if all(left_lines[line] >= n for line, n in need.items()):
+            left_lines.subtract(need)
+            split.append((fn, text))  # split up or regrouped, every line kept word for word
+            continue
+        (missing_protected if PROTECTED.search(text) else removed).append((fn, text))
     for fn, text in split:
         print(f"split    {fn}: {text[:160]}")
     for fn, text in removed:
