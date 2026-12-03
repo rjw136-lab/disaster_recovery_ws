@@ -1715,3 +1715,94 @@ def test_dynamic_max_speed_mps_parameter_caps_speed_and_nan_fallback():
     assert fast_ref.v < default_10.v - 1e-3  # precondition: 1.5 m/s cap brakes harder than 1.0 m/s cap
     assert fast_clamped.v == pytest.approx(fast_ref.v, abs=1e-9)
     assert fast_nan.v == pytest.approx(fast_ref.v, abs=1e-9) and fast_nan.nonfinite_input
+
+
+# --- #52: characterisation of branches no scenario reaches, before refactor stage S2 splits them -------------------
+# Expected values were recorded from 9546ad9 and are compared to 1e-12; bit identity is the replay gate's job.
+
+
+def _pinned(value):
+    return pytest.approx(value, rel=1e-12, abs=1e-12)
+
+
+def test_cbf_lateral_exit_cpa_override_rows():
+    """#52: a track crossing ahead-left and leaving sideways gets the CPA override on both of its rows.
+
+    Track at (0.40, 0.30) m moving (-0.5, -0.2) m/s: it approaches and its lateral exit alignment is 0.37 > 0.25,
+    so A[:, 0] becomes -2 t_cpa0 d_lat (-u_y) with t_cpa0 capped at 0.6 s, the rear row loses its w coefficient and
+    reverse is blocked. The open scan adds no static rows.
+    """
+    shield = DiscreteSoftCBFShield()
+    A, b, _, _, _, _, _, _ = shield.build_constraints(
+        dt=0.1, scan_ranges=_make_open_scan(), dynamic_obstacles=[_tracked(0.40, 0.30, -0.5, -0.2)]
+    )
+    assert A.shape == (2, 2)  # front and rear circle rows of the one dynamic obstacle
+    assert shield._last_dyn_block_reverse is True
+    assert A[0, 0] == _pinned(-0.05793103448275861)
+    assert A[1, 0] == _pinned(-0.05793103448275861)
+    assert A[0, 1] == _pinned(0.012)
+    assert A[1, 1] == 0.0
+    assert b[0] == _pinned(-0.47500260199331196)
+    assert b[1] == _pinned(-0.3834324462914266)
+
+
+def test_cbf_dynamic_obstacle_on_robot_gets_zero_velocity():
+    """#52: a track with a NaN velocity exactly on base_footprint has no head-on direction to assume.
+
+    The worst-case repair (head-on at the speed cap) needs the direction from the track to the robot; at distance 0
+    the velocity becomes zero instead, the repair is flagged, and both rows stay finite.
+    """
+    shield = DiscreteSoftCBFShield()
+    A, b, _, _, _, _, _, _ = shield.build_constraints(
+        dt=0.1, scan_ranges=_make_open_scan(), dynamic_obstacles=[_tracked(0.0, 0.0, _NAN, 0.0)]
+    )
+    assert shield._last_nonfinite_repaired is True
+    assert A.shape == (2, 2)
+    assert A[0, 0] == _pinned(-0.04) and A[0, 1] == 0.0
+    assert A[1, 0] == _pinned(0.12) and A[1, 1] == 0.0
+    assert b[0] == _pinned(-0.5814879655980921)
+    assert b[1] == _pinned(-0.5757941486599071)
+
+
+def test_cbf_probe_call_without_nominal_violation():
+    """#52: a stateless probe (update_stats=False) inside a lateral singularity whose nominal breaks no row.
+
+    The doorway of test_narrow_doorway_028m_feasible_zero_slack_and_eccentric_soft_recovery with its walls moved
+    out to y = +/-0.158 m, entered eccentrically (y = +0.022 m, phi = +14 deg): a wall point beside the chassis still
+    breaches the barrier (sing_max > 0), but reversing while turning right satisfies every row, so the QP keeps the
+    unclipped nominal and the plain w_w, and the episode statistics stay untouched.
+    """
+    wall_xs = np.linspace(-0.30, 0.60, 19)
+    walls = np.vstack(
+        [
+            np.column_stack([wall_xs, np.full_like(wall_xs, 0.158)]),
+            np.column_stack([wall_xs, np.full_like(wall_xs, -0.158)]),
+        ]
+    )
+    c, s = math.cos(math.radians(14.0)), math.sin(math.radians(14.0))
+    dx, dy = walls[:, 0], walls[:, 1] - 0.022
+    pts_s = np.column_stack([c * dx + s * dy - DEFAULT_LIDAR_OFFSET_X, -s * dx + c * dy])
+    shield = DiscreteSoftCBFShield()
+    stats_before = shield.get_stats()
+    res = shield.filter(v_nom=-0.08, w_nom=-0.55, scan_pts_sensor=pts_s, update_stats=False)
+    assert res.lateral_singularity > 0.0  # precondition: inside the singularity band
+    assert res.max_slack == 0.0 and res.pdas_iters == 0  # precondition: the nominal violates no row
+    assert res.v == _pinned(-0.08)
+    assert res.w == _pinned(-0.55)
+    assert shield.get_stats() == stats_before
+
+
+def test_cbf_rate_window_inversion_holds_prev_w():
+    """#52: a remembered w above w_max + dw_cap inverts the static slew window, so w is held at clip(prev_w).
+
+    A static point 0.118 m ahead of base_footprint breaches the front circle and the forward nominal violates it,
+    so the slew window [prev_w - dw_cap, prev_w + dw_cap] applies; with prev_w = w_max + 0.5 it lies entirely above
+    w_max and collapses to w_max.
+    """
+    shield = DiscreteSoftCBFShield()
+    shield._prev_v = 0.0
+    shield._prev_w = shield.w_max + 0.5
+    shield._last_has_dyn = False
+    res = shield.filter(v_nom=0.15, w_nom=0.0, dt=0.1, scan_pts_sensor=np.array([[0.15, 0.0]]), update_stats=True)
+    assert res.min_h_static < 0.0 and res.lateral_singularity == 0.0  # precondition: static breach, no singularity
+    assert res.w == _pinned(shield.w_max)
