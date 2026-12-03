@@ -1281,10 +1281,57 @@ class RecoveryController(Node):
         return math.isfinite(float(self.latest_scan_angle_min)) and (inc is None or math.isfinite(float(inc)))
 
     def control_loop(self):
+        """Timer callback. The sections run in this order within one tick, so a state that one section sets is
+        handled by the sections after it in the same tick; a section that returns True ends the tick."""
         now = self.get_clock().now()
         dt_heartbeat = (now - self.last_heartbeat_time).nanoseconds / 1e9
 
         # Publish Diagnostic Status String with ICP Corrected Pose
+        self._publish_status()
+
+        # 0. Global Link Restoration Check
+        self._tick_link_restoration(now, dt_heartbeat)
+
+        # 1. State: INIT
+        if self._tick_init():
+            return
+
+        # 2. Watchdog Fault Detection (Active in NORMAL_TELEOP)
+        if self._tick_teleop_watchdog(now, dt_heartbeat):
+            return
+
+        # 3. State: EMERGENCY_STOP
+        if self._tick_emergency_stop():
+            return
+
+        # 3b. Proposed / Proposed_RL Strategy: Rolling 2D Grid A* + Topological Shortcut (+ Context RL ONNX)
+        if self._tick_proposed_recovery(now):
+            return
+
+        # 3c. Method A has the same need (#50 review 2): with a NaN pose every comparison is false, so ROTATE took the
+        # heading as aligned, TRANSLATE the waypoint as reached, and HYBRID's min/max clamps of NaN published
+        # (v_max, w_max); a scan with no bearings armed td3_obstacle_detected and sent ROTATE/TRANSLATE into TD3
+        # avoidance, which drives at v >= 0.03 m/s without the CBF; an out-of-range pose crashed the tracker in
+        # section 5 (#50 review 3). Stop until the inputs are usable again.
+        if self._tick_method_a_input_guard():
+            return
+
+        # 4. Obstacle Hold / TD3 Bypass Check during Backtracking
+        if self._tick_obstacle_check():
+            return
+
+        # State: OBSTACLE_HOLD (Baseline C)
+        if self._tick_obstacle_hold():
+            return
+
+        # State: LOCAL_TD3_AVOIDANCE (Next-Gen Layer 2)
+        if self._tick_td3_avoidance():
+            return
+
+        # 5. Method A Backtracking Logic: Rotate-then-Translate or Continuous Hybrid
+        self._tick_backtracking_and_docking(now)
+
+    def _publish_status(self) -> None:
         status_msg = String()
         status_data = (
             f"STATE:{self.state}|FAULTS:{self.fault_reason}|STACK:{len(self.waypoint_stack)}"
@@ -1321,7 +1368,7 @@ class RecoveryController(Node):
         status_msg.data = status_data
         self.pub_system_status.publish(status_msg)
 
-        # 0. Global Link Restoration Check
+    def _tick_link_restoration(self, now: Any, dt_heartbeat: float) -> None:
         # Exclude active GAS_-triggered recovery from auto-cancellation until MISSION_COMPLETE or explicit reset.
         if self.state not in [SystemState.NORMAL_TELEOP, SystemState.INIT]:
             is_active_gas_recovery = (
@@ -1357,14 +1404,15 @@ class RecoveryController(Node):
             else:
                 self._link_restored_timer = None
 
-        # 1. State: INIT
+    def _tick_init(self) -> bool:
         if self.state == SystemState.INIT:
             if self.odom_initialized and self.heartbeat_received_once:
                 self.state = SystemState.NORMAL_TELEOP
                 self.get_logger().info("System ready. Transitioned to NORMAL_TELEOP mode.")
-            return
+            return True
+        return False
 
-        # 2. Watchdog Fault Detection (Active in NORMAL_TELEOP)
+    def _tick_teleop_watchdog(self, now: Any, dt_heartbeat: float) -> bool:
         if self.state == SystemState.NORMAL_TELEOP:
             pose_usable = self._pose_usable()
             if pose_usable and self.dynamic_tracker is not None and self.odom_initialized and self.latest_raw_ranges:
@@ -1431,9 +1479,10 @@ class RecoveryController(Node):
             if fault_triggered:
                 self.get_logger().error(f"[FAIL-SAFE TRIGGERED] {self.fault_reason}. Halting and beginning recovery!")
                 self.trigger_emergency_transition()
-                return
+                return True
+        return False
 
-        # 3. State: EMERGENCY_STOP
+    def _tick_emergency_stop(self) -> bool:
         if self.state == SystemState.EMERGENCY_STOP:
             self.stop_robot()
             # Discard any waypoints in the stack that are already within reach radius of current position
@@ -1454,7 +1503,7 @@ class RecoveryController(Node):
                         "EMERGENCY_STOP: pose is non-finite or out of range; holding until /odom recovers.",
                         throttle_duration_sec=2.0,
                     )
-                    return
+                    return True
                 self.active_target_wp = self.waypoint_stack[-1]
                 dx = self.active_target_wp.x - self.current_x
                 dy = self.active_target_wp.y - self.current_y
@@ -1471,9 +1520,10 @@ class RecoveryController(Node):
                     f"Selected initial backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
                     f"Remaining in stack: {len(self.waypoint_stack)} | Initial state: {self.state}"
                 )
-            return
+            return True
+        return False
 
-        # 3b. Proposed / Proposed_RL Strategy: Rolling 2D Grid A* + Topological Shortcut (+ Context RL ONNX)
+    def _tick_proposed_recovery(self, now: Any) -> bool:
         if (
             self.recovery_strategy in ('proposed', 'proposed_rl')
             and self.local_planner is not None
@@ -1494,7 +1544,7 @@ class RecoveryController(Node):
                 if self.cbf_shield is not None:
                     self._apply_cbf_safety_shield(0.0, 0.0, now_sec)
                 self.stop_robot()
-                return
+                return True
             if self.active_target_wp is None:
                 self.active_target_wp = (
                     self.waypoint_stack[-1] if len(self.waypoint_stack) > 0 else self.start_pose
@@ -1576,13 +1626,13 @@ class RecoveryController(Node):
                     self.active_target_wp = None
                     self.stop_robot()
                     self.state = SystemState.MISSION_COMPLETE
-                    return
+                    return True
                 if self.use_aruco_docking and dist_to_origin <= self.docking_dist_th:
                     self.waypoint_stack.clear()
                     self.active_target_wp = None
                     self.stop_robot()
                     self.state = SystemState.HANDOVER_TO_ARUCO
-                    return
+                    return True
                 # Final precision approach to start_pose wrapped by CBF shield (never falls through to unshielded TD3)
                 dx_a = self.start_pose.x - self.current_x
                 dy_a = self.start_pose.y - self.current_y
@@ -1623,7 +1673,7 @@ class RecoveryController(Node):
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
                 self.pub_cmd_vel.publish(cmd)
-                return
+                return True
             else:
                 cross_sched = (
                     getattr(self, "crossing_scheduler", None)
@@ -1989,13 +2039,10 @@ class RecoveryController(Node):
                         self.get_logger().info(diag_msg)
                     self._last_planner_diag_log_sec = now_sec
                 self._last_planner_mode = cur_mode
-                return
+                return True
+        return False
 
-        # 3c. Method A has the same need (#50 review 2): with a NaN pose every comparison is false, so ROTATE took the
-        # heading as aligned, TRANSLATE the waypoint as reached, and HYBRID's min/max clamps of NaN published
-        # (v_max, w_max); a scan with no bearings armed td3_obstacle_detected and sent ROTATE/TRANSLATE into TD3
-        # avoidance, which drives at v >= 0.03 m/s without the CBF; an out-of-range pose crashed the tracker in
-        # section 5 (#50 review 3). Stop until the inputs are usable again.
+    def _tick_method_a_input_guard(self) -> bool:
         if self.state in (
             SystemState.BACKTRACKING_ROTATE,
             SystemState.BACKTRACKING_TRANSLATE,
@@ -2004,9 +2051,10 @@ class RecoveryController(Node):
             SystemState.OBSTACLE_HOLD,
         ) and not (self._pose_usable() and self._scan_angles_finite()):
             self.stop_robot()
-            return
+            return True
+        return False
 
-        # 4. Obstacle Hold / TD3 Bypass Check during Backtracking
+    def _tick_obstacle_check(self) -> bool:
         if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE]:
             if self.enable_td3_avoidance and self.td3_policy is not None and self.td3_obstacle_detected:
                 self.previous_state = self.state
@@ -2027,7 +2075,7 @@ class RecoveryController(Node):
                     f"Engaging Layer 2: TD3 Local Reactive Avoidance -> Target WP: "
                     f"({cast(Waypoint, self.active_target_wp).x:.2f}, {cast(Waypoint, self.active_target_wp).y:.2f})"
                 )
-                return
+                return True
             elif self.obstacle_detected:
                 self.stop_robot()
                 self.previous_state = self.state
@@ -2036,17 +2084,19 @@ class RecoveryController(Node):
                     f"[LIDAR SAFETY] Obstacle detected within {self.lidar_danger_dist}m! "
                     "Pausing backtracking (Baseline C)."
                 )
-                return
+                return True
+        return False
 
-        # State: OBSTACLE_HOLD (Baseline C)
+    def _tick_obstacle_hold(self) -> bool:
         if self.state == SystemState.OBSTACLE_HOLD:
             self.stop_robot()
             if not self.obstacle_detected:
                 self.get_logger().info("[LIDAR SAFETY] Obstacle cleared. Resuming backtracking.")
                 self.state = self.previous_state
-            return
+            return True
+        return False
 
-        # State: LOCAL_TD3_AVOIDANCE (Next-Gen Layer 2)
+    def _tick_td3_avoidance(self) -> bool:
         if self.state == SystemState.LOCAL_TD3_AVOIDANCE:
             self.td3_avoid_step += 1
             self.perform_scan_matching_correction()
@@ -2055,7 +2105,7 @@ class RecoveryController(Node):
                 self.select_next_waypoint()
                 if self.active_target_wp is None:
                     self.state = SystemState.HANDOVER_TO_ARUCO
-                    return
+                    return True
 
             dx = self.active_target_wp.x - self.current_x
             dy = self.active_target_wp.y - self.current_y
@@ -2069,7 +2119,7 @@ class RecoveryController(Node):
                 )
                 self.perform_scan_matching_correction()
                 self.check_proximity_or_next_waypoint()
-                return
+                return True
 
             # Condition 2: Obstacle bypassed and line-of-sight to post-obstacle WP clear
             los_clear = check_line_of_sight_clear(
@@ -2086,7 +2136,7 @@ class RecoveryController(Node):
                 self.stop_robot()
                 self.perform_scan_matching_correction()
                 self.state = SystemState.BACKTRACKING_ROTATE
-                return
+                return True
 
             # Condition 3: Avoidance maneuver timeout
             if self.td3_avoid_step > self.td3_max_avoid_steps:
@@ -2098,7 +2148,7 @@ class RecoveryController(Node):
                 self.perform_scan_matching_correction()
                 self.check_proximity_or_next_waypoint()
                 self.state = SystemState.BACKTRACKING_ROTATE
-                return
+                return True
 
             # Execute TD3 inference (normalize state with policy training constants, clip outputs to runtime limits)
             td3_norm_v = float(getattr(self, "td3_norm_max_v", 0.15))
@@ -2119,9 +2169,10 @@ class RecoveryController(Node):
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
             self.pub_cmd_vel.publish(cmd)
-            return
+            return True
+        return False
 
-        # 5. Method A Backtracking Logic: Rotate-then-Translate or Continuous Hybrid
+    def _tick_backtracking_and_docking(self, now: Any) -> None:
         if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
                           SystemState.BACKTRACKING_HYBRID]:
             self.perform_scan_matching_correction()
