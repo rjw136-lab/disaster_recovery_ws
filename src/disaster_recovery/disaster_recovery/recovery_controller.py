@@ -88,7 +88,14 @@ __all__ = [
 class RecoveryController(Node):
     def __init__(self):
         super().__init__('recovery_controller')
+        self._declare_parameters()
+        self._read_parameters()
+        self._init_control_state()
+        self._create_recovery_layers()
+        self._init_runtime_state()
+        self._create_ros_interfaces()
 
+    def _declare_parameters(self):
         # -------------------------------------------------------------------------
         # ROS 2 Parameters Configuration
         # -------------------------------------------------------------------------
@@ -163,6 +170,7 @@ class RecoveryController(Node):
         self.declare_parameter('alpha_valve_deadband', 0.02)
         self.declare_parameter('enable_spatiotemporal_dynamic_control', True)
 
+    def _read_parameters(self):
         # Retrieve parameters
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
         self.gas_threshold = self.get_parameter('gas_threshold').value
@@ -265,6 +273,7 @@ class RecoveryController(Node):
             self.recovery_strategy in ('proposed', 'proposed_rl')
         )
 
+    def _init_control_state(self):
         # -------------------------------------------------------------------------
         # Internal State Variables
         # -------------------------------------------------------------------------
@@ -280,6 +289,7 @@ class RecoveryController(Node):
         self.td3_avoid_step = 0
         self.recovery_step_count = 0
 
+    def _create_recovery_layers(self):
         # Initialize TD3 Local Avoidance Policy (Layer 2) — skipped for proposed / proposed_rl
         if self.enable_td3_avoidance and self.recovery_strategy not in ('proposed', 'proposed_rl'):
             model_path = self.td3_model_path
@@ -458,6 +468,7 @@ class RecoveryController(Node):
             CrossingLaneScheduler() if self.enable_spatiotemporal_dynamic_control else None
         )
 
+    def _init_runtime_state(self):
         # Robot Odometry State
         self.current_x = 0.0
         self.current_y = 0.0
@@ -499,6 +510,7 @@ class RecoveryController(Node):
         self.active_target_wp = None
         self.aruco_docking_complete = False
 
+    def _create_ros_interfaces(self):
         # QoS Profiles
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
