@@ -25,6 +25,8 @@ def test_recovery_controller_keeps_its_import_contract():
         assert inspect.isclass(getattr(rc, name, None)), f"recovery_controller.{name} is gone or no longer a class"
     for name in PUBLIC_FUNCTIONS:
         assert inspect.isfunction(getattr(rc, name, None)), f"recovery_controller.{name} is gone or not a function"
+    # __all__ keeps the re-exports public for linters and `import *`.
+    assert set(PUBLIC_CLASSES + PUBLIC_FUNCTIONS) <= set(getattr(rc, "__all__", ()))
     # The states are plain strings, compared by value in the node, the tests and the /recovery/status text.
     assert {s: getattr(rc.SystemState, s, None) for s in SYSTEM_STATES} == {s: s for s in SYSTEM_STATES}
     # perform_scan_matching_correction has to find icp_match_2d among recovery_controller's globals: sixteen
