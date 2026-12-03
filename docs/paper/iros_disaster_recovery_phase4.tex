@@ -320,15 +320,20 @@ Fig.~\ref{fig:learning_curves}(B)에서 훈련 성공률($\approx 55$--$62\%$)�
   \label{eq:two_circle_kin}
 \end{equation}
 }
-$0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 및 동적 장애물 $o_j(t)$에 대한 장벽 함수 $h_{ij}(x,t)=\lVert p_i(x)-o_j(t)\rVert^2 - r_{\text{safe},j}^2$와 주기 불변 감쇠율 $\tilde{\gamma}_j(\Delta t)=(1-e^{-\gamma_j\Delta t})/\Delta t$ ($\gamma_{\text{dyn}}=3.0 < \gamma_{\text{static}}=6.0 \le \gamma_{\text{gas}}=8.0\,\text{s}^{-1}$, $\Delta t=0.10\,\text{s}$)로부터 비홀로노믹 스텝 간 곡률·슬립 여유항 $\varepsilon_{\Delta t,\text{slip},ij}$을 포함한 선형 제약 $a_{ij}^\top u - b_{ij} \le \delta_{ij}$을 로봇 바디 프레임($\theta=0$, 장애물 상대 위치 $(x_{b,j}, y_{b,j})$ 및 장애물 관성 속도를 로봇 바디 프레임으로 투영한 장애물 속도 $(v_{xb,j}, v_{yb,j})=R(\theta)^\top v_{o,j}$, 로봇 속도는 $u$로 분리) 기준으로 구성한다($\Delta x_{ij}=s_i-x_{b,j}$, $d_{ij}=\sqrt{\Delta x_{ij}^2+y_{b,j}^2}$):
+$0.10\,\text{m}$ 복셀 최근접 16점 정적 LiDAR, \texttt{Ch1}/\texttt{Ch2} 및 동적 장애물 $o_j(t)$에 대한 장벽 함수 $h_{ij}(x,t)=\lVert p_i(x)-o_j(t)\rVert^2 - r_{\text{safe},j}^2$와 주기 불변 감쇠율 $\tilde{\gamma}_j(\Delta t)=(1-e^{-\gamma_j\Delta t})/\Delta t$ ($\gamma_{\text{dyn}}=3.0 < \gamma_{\text{static}}=6.0 \le \gamma_{\text{gas}}=8.0\,\text{s}^{-1}$, $\Delta t=0.10\,\text{s}$)로부터 비홀로노믹 스텝 간 곡률·슬립 여유항 $\varepsilon_{\Delta t,\text{slip},ij}$을 포함한 선형 제약 $a_{ij}^\top u - b_{ij} \le \delta_{ij}$을 로봇 바디 프레임($\theta=0$, 장애물 상대 위치 $(x_{b,j}, y_{b,j})$ 및 $5\,\text{Hz}$ 추적기 이상치 억제를 위해 $\lVert v_{o,j}\rVert \le v_{o,\max}=1.0\,\text{m/s}$로 클램프한 장애물 속도의 바디 투영 $(v_{xb,j}, v_{yb,j})=R(\theta)^\top v_{o,j}$, 로봇 속도는 $u$로 분리) 기준으로 구성한다($\Delta x_{ij}=s_i-x_{b,j}$, $d_{ij}=\sqrt{\Delta x_{ij}^2+y_{b,j}^2}$):
 {\footnotesize
 \begin{align}
   a_{ij}^\top &= [-2\Delta x_{ij},\; 2 s_i y_{b,j}], \nonumber\\
   \varepsilon_{\Delta t,\text{slip},ij} &= d_{ij}\bigl(2\Delta v_{\text{slip}} + (\lvert v_{\max}\omega_{\max}\rvert + \lvert s_i\rvert\omega_{\max}^2 + a_{o,\max,j})\Delta t\bigr), \nonumber\\
-  b_{ij} &= \tilde{\gamma}_j(\Delta t) h_{ij} - 2(\Delta x_{ij} v_{xb,j} - y_{b,j} v_{yb,j}) - \varepsilon_{\Delta t,\text{slip},ij}
+  \varepsilon_{\text{eff},ij} &= \begin{cases}
+    \max\bigl(\varepsilon_{\Delta t,\text{slip},ij},\; \varepsilon_{\text{dyn,min},i}\bigr), & j \in \mathcal{O}_{\text{dyn}}, \\
+    \varepsilon_{\Delta t,\text{slip},ij}, & \text{otherwise},
+  \end{cases} \nonumber\\
+  b_{ij} &= \tilde{\gamma}_j(\Delta t) h_{ij} - 2(\Delta x_{ij} v_{xb,j} - y_{b,j} v_{yb,j}) - \varepsilon_{\text{eff},ij}
   \label{eq:cbf_linear_row}
 \end{align}
 }
+동적 행에는 근접 grazing($d_{ij}\to 0$) 시 여유 소멸을 막기 위해 경험적 최소 여유 $\varepsilon_{\text{dyn,min},i}=d_0\bigl[(v_{\max}+\lvert s_i\rvert\omega_{\max}+a_{o,\max}\Delta t)\Delta t+b_{\text{graze}}\bigr]/1\,\text{s}$ ($b_{\text{graze}}=0.06\,\text{m}$, 기준 척도 $d_0=1.0\,\text{m}$; Sim/Real 프로파일 실측 $0.080$--$0.088\,\text{m}^2/\text{s}$, 약 $0.90$--$1.03\,\text{m}$ 이내에서 지배)을 적용한다. 또한 동적 장애물에 대해 전방 접근·횡방향 이탈 시 후방 원 역조향 방지를 위해 $a_{\omega,rj}=0$으로 투영하고, 횡방향 이탈 경로($\hat{u}_j=v_{o,j}/\lVert v_{o,j}\rVert$)에서는 후진 재진입 차단($v\ge 0$)과 CPA 민감도 기반 $a_{v,ij}=-2t_{\text{CPA},0}d_{\text{lat}}(-u_{y,j})$ 대체를 적용한다.
 쌍별 독립 완화 변수 $\delta_{ij}\ge 0$($p_{\delta,fj}=2p_{\delta,rj}$, $w_v=1.0$, $w_\omega=0.05$ [실차 $0.12$])을 갖는 2-Circle Soft CBF-QP는 다음과 같다:
 {\footnotesize
 \begin{equation}

@@ -105,11 +105,16 @@ _EGO_GRID_X, _EGO_GRID_Y = _build_ego_grid_xy()
 
 
 def _wrap_angle(a: float) -> float:
-    while a > math.pi:
-        a -= 2.0 * math.pi
-    while a < -math.pi:
-        a += 2.0 * math.pi
-    return a
+    """Wrap to [-pi, pi]; NaN for a non-finite angle (the former while-loop never returned for +/-inf)."""
+    if -math.pi <= a <= math.pi:
+        return a
+    if not math.isfinite(a):
+        return math.nan
+    # One wrap (the only case at the call site) keeps the former loop's arithmetic bit for bit.
+    wrapped = a - 2.0 * math.pi if a > 0.0 else a + 2.0 * math.pi
+    if -math.pi <= wrapped <= math.pi:
+        return wrapped
+    return math.atan2(math.sin(a), math.cos(a))
 
 
 if HAS_TORCH:
