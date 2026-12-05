@@ -24,7 +24,7 @@ Design constraints & mathematical pipeline:
 
 from dataclasses import dataclass
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
@@ -194,7 +194,7 @@ def fit_pca_and_harmonic_imm(
     w_max: float = 2.20,
     max_amplitude_m: float = 2.20,
     prev_omega: float = 0.0,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
     """
     Estimate principal 1D oscillation axis `u_hat` via 2x2 PCA on recent position history
     and fit parallel (a) 1D CV and (b) 1D Harmonic models with BIC-adjusted residual
@@ -427,7 +427,7 @@ def fit_pca_and_harmonic_imm(
 
 def predict_track_trajectory(
     track: TrackedObstacle,
-    taus: Sequence[float],
+    taus: Union[Sequence[float], np.ndarray],
     beta: float = 0.35,
     q_acc_base: float = 0.30,
     enable_harmonic: bool = True,
@@ -975,8 +975,8 @@ class DynamicObstacleTracker:
         self.ch3_weights = tuple(float(w) for w in ch3_weights)
         self.ch3_eps = float(ch3_eps)
 
-        self.static_occ = np.zeros((self.n, self.n), dtype=np.float32)
-        self.observed_free = np.zeros((self.n, self.n), dtype=np.float32)
+        self.static_occ: np.ndarray = np.zeros((self.n, self.n), dtype=np.float32)
+        self.observed_free: np.ndarray = np.zeros((self.n, self.n), dtype=np.float32)
         self.grid_initialized = False
         self.origin_ix = 0
         self.origin_iy = 0
@@ -1524,7 +1524,8 @@ class DynamicObstacleTracker:
                     rad = trk.radius + 0.04
                     masked_by_dyn |= ((wx_valid - trk.x) ** 2 + (wy_valid - trk.y) ** 2) <= (rad * rad)
 
-            update_mask = (~masked_by_dyn) & (ix_valid >= 0) & (ix_valid < self.n) & (iy_valid >= 0) & (iy_valid < self.n)
+            update_mask = ((~masked_by_dyn) & (ix_valid >= 0) & (ix_valid < self.n)
+                           & (iy_valid >= 0) & (iy_valid < self.n))
             if np.any(update_mask):
                 ix_u = ix_valid[update_mask]
                 iy_u = iy_valid[update_mask]
@@ -1571,8 +1572,8 @@ class DynamicObstacleTracker:
             prev_omega=(trk.imm_omega if (trk.imm_valid and trk.imm_mu_harm >= 0.80) else 0.0),
         )
         trk.imm_valid = bool(fit["valid"])
-        trk.imm_u_hat = fit["u_hat"]  # type: ignore[assignment]
-        trk.imm_p_c = fit["p_c"]  # type: ignore[assignment]
+        trk.imm_u_hat = fit["u_hat"]
+        trk.imm_p_c = fit["p_c"]
         trk.imm_amp = float(fit["amp"])
         trk.imm_omega = float(fit["omega"])
         trk.imm_phi = float(fit["phi"])
@@ -1666,7 +1667,7 @@ class DynamicObstacleTracker:
                     P_p = pred_covs[tid]
 
                     y = np.array([zx - float(s_p[0]), zy - float(s_p[1])], dtype=np.float64)
-                    inv_S = inv_S_list[r_i]
+                    inv_S = cast(np.ndarray, inv_S_list[r_i])
                     nis = float(y @ inv_S @ y)
 
                     # Innovation-triggered 3x q_acc expansion if turnaround jump exceeds 95% chi2 threshold
@@ -1683,7 +1684,8 @@ class DynamicObstacleTracker:
                         s01 = float(P_p[0, 1])
                         s11 = float(P_p[1, 1]) + r_var
                         inv_det = 1.0 / max(s00 * s11 - s01 * s01, 1e-12)
-                        inv_S = np.array([[s11 * inv_det, -s01 * inv_det], [-s01 * inv_det, s00 * inv_det]], dtype=np.float64)
+                        inv_S = np.array([[s11 * inv_det, -s01 * inv_det], [-s01 * inv_det, s00 * inv_det]],
+                                         dtype=np.float64)
 
                     K = P_p[:, :2] @ inv_S
                     if freeze_velocity:
@@ -1989,7 +1991,7 @@ class DynamicObstacleTracker:
                     n_free = int(free_mask_all[s_i:e_i].sum())
                     matches_confirmed = bool(cand_near_trk[s_i:e_i].any())
                 else:
-                    (sl, el), (s0, e0) = wrap_se  # type: ignore[misc]
+                    (sl, el), (s0, e0) = cast(Tuple[Tuple[int, int], Tuple[int, int]], wrap_se)
                     n_free = int(free_mask_all[sl:el].sum()) + int(free_mask_all[s0:e0].sum())
                     matches_confirmed = bool(cand_near_trk[sl:el].any() or cand_near_trk[s0:e0].any())
                 if (n_free / float(n_cl)) < 0.50 and not matches_confirmed:
@@ -2006,7 +2008,7 @@ class DynamicObstacleTracker:
                     start_v_pos = int(non_static_sel[seg_se[0]])
                     end_v_pos = int(non_static_sel[seg_se[1] - 1])
                 else:
-                    (sl, el), (s0, e0) = wrap_se  # type: ignore[misc]
+                    (sl, el), (s0, e0) = cast(Tuple[Tuple[int, int], Tuple[int, int]], wrap_se)
                     start_v_pos = int(non_static_sel[sl])
                     end_v_pos = int(non_static_sel[e0 - 1])
                 if self._is_static_wall_fragment(
@@ -2400,7 +2402,7 @@ class DynamicObstacleTracker:
                     P_cur = trk.P_4x4
                     if F_ext is not None:
                         s_cur = F_ext @ s_cur
-                        P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * Q_ext_base
+                        P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * cast(np.ndarray, Q_ext_base)
                         P_cur = 0.5 * (P_cur + P_cur.T)
                         if now_sec is not None:
                             self._extrap_cache_states[tid] = (s_cur, P_cur)
@@ -2443,14 +2445,15 @@ class DynamicObstacleTracker:
             if not trk.is_confirmed:
                 continue
             r_c = float(trk.radius)
-            if tid in self._extrap_cache_states and self._extrap_cache_stamp is not None and now_sec is not None and abs(float(now_sec) - self._extrap_cache_stamp) <= 1e-9:
+            if (tid in self._extrap_cache_states and self._extrap_cache_stamp is not None and now_sec is not None
+                    and abs(float(now_sec) - self._extrap_cache_stamp) <= 1e-9):
                 s_cur, P_cur = self._extrap_cache_states[tid]
             else:
                 s_cur = np.array([trk.x, trk.y, trk.vx, trk.vy], dtype=np.float64)
                 P_cur = trk.P_4x4
                 if F_ext is not None:
                     s_cur = F_ext @ s_cur
-                    P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * Q_ext_base
+                    P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * cast(np.ndarray, Q_ext_base)
                     P_cur = 0.5 * (P_cur + P_cur.T)
                     if now_sec is not None:
                         self._extrap_cache_states[tid] = (s_cur, P_cur)
