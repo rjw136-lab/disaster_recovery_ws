@@ -102,3 +102,38 @@ def test_compare_needs_two_runs_on_each_side(tmp_path: Path, capsys: "pytest.Cap
     status, out = _compare(capsys, "--ref", ref, "--base", _replay(tmp_path, "b1"), "--cand", *_runs(tmp_path, "c"))
     assert status == 1
     assert "two replays at least" in out
+
+
+def _five(tmp_path: Path, side: str, scales: Tuple[float, ...] = (1.0,) * 5) -> List[str]:
+    """Five replay files of one side; run k scaled by scales[k - 1] as a whole."""
+    return [_replay(tmp_path, f"{side}{k}", scale=scale) for k, scale in enumerate(scales, 1)]
+
+
+def test_compare_noise_trim_leaves_out_the_farthest_run_of_each_side(tmp_path: Path,
+                                                                     capsys: "pytest.CaptureFixture[str]") -> None:
+    ref = _replay(tmp_path, "ref")
+    base = _five(tmp_path, "b", (1.0, 1.03, 1.0, 1.0, 1.0))
+    status, out = _compare(capsys, "--ref", ref, "--base", *base, "--cand", *_five(tmp_path, "c"), "--noise-trim", "1")
+    assert status == 0, out
+    assert "B2 +3.00 %" in out  # still listed
+    assert ("noise max |run factor - 1| without the farthest 1 run(s) of each side (B2, C1) = 0.00 % (limit 1.5 %)"
+            in out)
+
+
+def test_compare_noise_trim_still_fails_on_a_second_far_run(tmp_path: Path,
+                                                            capsys: "pytest.CaptureFixture[str]") -> None:
+    ref = _replay(tmp_path, "ref")
+    base = _five(tmp_path, "b", (1.0, 1.03, 1.0, 1.02, 1.0))
+    status, out = _compare(capsys, "--ref", ref, "--base", *base, "--cand", *_five(tmp_path, "c"), "--noise-trim", "1")
+    assert status == 1
+    assert "(B2, C1) = 2.00 % (limit 1.5 %)" in out
+    assert "NOISE ABOVE LIMIT" in out
+
+
+def test_compare_noise_trim_keeps_three_runs_of_each_side(tmp_path: Path,
+                                                          capsys: "pytest.CaptureFixture[str]") -> None:
+    ref = _replay(tmp_path, "ref")
+    status, out = _compare(capsys, "--ref", ref, "--base", *_runs(tmp_path, "b"), "--cand", *_runs(tmp_path, "c"),
+                           "--noise-trim", "1")
+    assert status == 1
+    assert "--noise-trim 1 must leave three runs at least on each side" in out
