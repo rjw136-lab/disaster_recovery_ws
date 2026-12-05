@@ -19,22 +19,12 @@ from typing import Any, Deque, List, Optional, Sequence, Tuple, cast
 import numpy as np
 
 from disaster_recovery.dynamic_tracker import predict_track_trajectory
+# Normalize angle to [-pi, pi] in O(1); NaN for non-finite input.
+from disaster_recovery.recovery_math import normalize_angle as _normalize_angle
 
 _AstarResult = Tuple[Optional[List[Tuple[int, int]]], Optional[int]]
 _CostMaps = Tuple[np.ndarray, np.ndarray]
 _StepResult = Tuple[str, float, float, Optional[Tuple[float, float]]]
-
-
-def _normalize_angle(angle: float) -> float:
-    """Normalize angle to [-pi, pi] in O(1); NaN for non-finite input."""
-    if -math.pi <= angle <= math.pi:
-        return angle
-    if not math.isfinite(angle):
-        return math.nan
-    wrapped = angle - 2.0 * math.pi if angle > 0.0 else angle + 2.0 * math.pi
-    if -math.pi <= wrapped <= math.pi:
-        return wrapped
-    return math.atan2(math.sin(angle), math.cos(angle))
 
 
 def _build_disk_offsets(radius_cells: int) -> List[Tuple[int, int, float]]:
