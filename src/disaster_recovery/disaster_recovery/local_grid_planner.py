@@ -1208,38 +1208,7 @@ class ProposedRecoveryPlanner:
         hard_flat = hard_blocked.ravel().tolist()
         soft_flat = soft_cost.ravel().tolist()
 
-        if not allow_shortcuts:
-            # Cooldown active: strictly follow immediate trailing breadcrumbs in reverse
-            candidates = sorted({max(0, m - 1 - k) for k in range(min(4, m))}, reverse=True)
-        else:
-            # Sample candidate indices preferring earliest breadcrumbs in local box
-            in_box_indices: List[int] = []
-            for idx, wp in enumerate(waypoint_list):
-                if wp.distance_to(rx, ry) <= self.shortcut_rejoin_dist_m:
-                    ix, iy = self.grid.world_to_grid(wp.x, wp.y)
-                    if self.grid.in_bounds(ix, iy, margin=2):
-                        in_box_indices.append(idx)
-
-            # Ensure immediate trailing breadcrumbs (m-2, m-1) inside the grid are always eligible
-            # even when shortcut_rejoin_dist_m is conservatively small on physical robots.
-            for t_idx in (m - 2, m - 1):
-                if 0 <= t_idx < m and t_idx not in in_box_indices:
-                    tix, tiy = self.grid.world_to_grid(waypoint_list[t_idx].x, waypoint_list[t_idx].y)
-                    if self.grid.in_bounds(tix, tiy, margin=2):
-                        in_box_indices.append(t_idx)
-            in_box_indices = sorted(set(in_box_indices))
-
-            # Evaluate at most ~8 spread candidates starting from earliest index
-            if len(in_box_indices) > 8:
-                sampled = [in_box_indices[0]]
-                step = max(1, len(in_box_indices) // 6)
-                sampled.extend(in_box_indices[1:-1:step])
-                if m - 2 in in_box_indices:
-                    sampled.append(m - 2)
-                sampled.append(in_box_indices[-1])
-                candidates = sorted(set(sampled))
-            else:
-                candidates = in_box_indices
+        candidates = self._astar_candidates(rx, ry, waypoint_list, allow_shortcuts, m)
 
         astar_budget = 10000
         axial_band_active = bool(
@@ -1277,6 +1246,88 @@ class ProposedRecoveryPlanner:
         # stack-top breadcrumb (m-1) does not lure the robot against the front face of debris
         # when an earlier trailing breadcrumb (m-2, m-3, ...) is clearly reachable.
         blocked_top_candidates: List[int] = []
+        path, idx = self._astar_pass_a(
+            rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat, astar_budget,
+            axial_core_mask, astar_hw, pass_a_groups, blocked_top_candidates
+        )
+        if path is not None:
+            return path, idx
+
+        # Pass B: Only if no unobstructed candidate succeeded, project nearest-free around stack-top
+        path, idx = self._astar_pass_b(
+            waypoint_list, hard_blocked, soft_cost, start_ij, hard_flat, soft_flat, astar_budget, astar_hw,
+            plan_deadline, hard_deadline, blocked_top_candidates
+        )
+        if path is not None:
+            return path, idx
+
+        # Fallback: project strictly along recent trailing breadcrumbs (never blindly jump to idx 0 across walls)
+        return self._astar_fallback(
+            rx, ry, waypoint_list, hard_blocked, soft_cost, fallback_budget_sec, start_ij, m, hard_flat, soft_flat,
+            astar_budget, astar_hw, free_search_r, hard_deadline
+        )
+
+    def _astar_candidates(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_list: List[Any],
+        allow_shortcuts: bool,
+        m: int,
+    ) -> List[int]:
+        """Breadcrumb indices to try: the last four, newest first, without shortcuts; else nearby ones, oldest first."""
+        if not allow_shortcuts:
+            # Cooldown active: strictly follow immediate trailing breadcrumbs in reverse
+            candidates = sorted({max(0, m - 1 - k) for k in range(min(4, m))}, reverse=True)
+        else:
+            # Sample candidate indices preferring earliest breadcrumbs in local box
+            in_box_indices: List[int] = []
+            for idx, wp in enumerate(waypoint_list):
+                if wp.distance_to(rx, ry) <= self.shortcut_rejoin_dist_m:
+                    ix, iy = self.grid.world_to_grid(wp.x, wp.y)
+                    if self.grid.in_bounds(ix, iy, margin=2):
+                        in_box_indices.append(idx)
+
+            # Ensure immediate trailing breadcrumbs (m-2, m-1) inside the grid are always eligible
+            # even when shortcut_rejoin_dist_m is conservatively small on physical robots.
+            for t_idx in (m - 2, m - 1):
+                if 0 <= t_idx < m and t_idx not in in_box_indices:
+                    tix, tiy = self.grid.world_to_grid(waypoint_list[t_idx].x, waypoint_list[t_idx].y)
+                    if self.grid.in_bounds(tix, tiy, margin=2):
+                        in_box_indices.append(t_idx)
+            in_box_indices = sorted(set(in_box_indices))
+
+            # Evaluate at most ~8 spread candidates starting from earliest index
+            if len(in_box_indices) > 8:
+                sampled = [in_box_indices[0]]
+                step = max(1, len(in_box_indices) // 6)
+                sampled.extend(in_box_indices[1:-1:step])
+                if m - 2 in in_box_indices:
+                    sampled.append(m - 2)
+                sampled.append(in_box_indices[-1])
+                candidates = sorted(set(sampled))
+            else:
+                candidates = in_box_indices
+        return candidates
+
+    def _astar_pass_a(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_list: List[Any],
+        hard_blocked: np.ndarray,
+        soft_cost: np.ndarray,
+        start_ij: Tuple[int, int],
+        m: int,
+        hard_flat: List[Any],
+        soft_flat: List[Any],
+        astar_budget: int,
+        axial_core_mask: Optional[Any],
+        astar_hw: float,
+        pass_a_groups: List[Tuple[List[int], float]],
+        blocked_top_candidates: List[int],
+    ) -> _AstarResult:
+        """Pass A: first A* path to a free-goal candidate past the room-cut guard; blocked stack top kept for pass B."""
         for grp_cands, grp_deadline in pass_a_groups:
             n_cands = len(grp_cands)
             for c_i, idx in enumerate(grp_cands):
@@ -1328,8 +1379,23 @@ class ProposedRecoveryPlanner:
                         continue
 
                 return path, idx
+        return None, None
 
-        # Pass B: Only if no unobstructed candidate succeeded, project nearest-free around stack-top
+    def _astar_pass_b(
+        self,
+        waypoint_list: List[Any],
+        hard_blocked: np.ndarray,
+        soft_cost: np.ndarray,
+        start_ij: Tuple[int, int],
+        hard_flat: List[Any],
+        soft_flat: List[Any],
+        astar_budget: int,
+        astar_hw: float,
+        plan_deadline: float,
+        hard_deadline: float,
+        blocked_top_candidates: List[int],
+    ) -> _AstarResult:
+        """Pass B: A* to the free cell nearest each blocked stack-top candidate; the first non-empty path."""
         pass_b_deadline = max(plan_deadline, hard_deadline)
         for idx in blocked_top_candidates:
             if time.perf_counter() > pass_b_deadline:
@@ -1349,8 +1415,26 @@ class ProposedRecoveryPlanner:
             )
             if path is not None and len(path) > 0:
                 return path, idx
+        return None, None
 
-        # Fallback: project strictly along recent trailing breadcrumbs (never blindly jump to idx 0 across walls)
+    def _astar_fallback(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_list: List[Any],
+        hard_blocked: np.ndarray,
+        soft_cost: np.ndarray,
+        fallback_budget_sec: float,
+        start_ij: Tuple[int, int],
+        m: int,
+        hard_flat: List[Any],
+        soft_flat: List[Any],
+        astar_budget: int,
+        astar_hw: float,
+        free_search_r: int,
+        hard_deadline: float,
+    ) -> _AstarResult:
+        """Fallback: A* toward breadcrumbs m-2, m-3, m-5, m-1 projected into the grid; else (None, None)."""
         fallback_order = []
         for fi in (m - 2, m - 3, m - 5, m - 1):
             fi_clamped = max(0, fi)
