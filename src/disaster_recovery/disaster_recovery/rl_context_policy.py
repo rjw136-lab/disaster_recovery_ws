@@ -535,14 +535,16 @@ class ContextRLStudentPolicy:
     ) -> np.ndarray:
         """Per-bin minimum range with the near-latch TTL and a conservative fill of empty bins, into feat[:24]."""
         bins_m = np.full(24, np.nan, dtype=np.float32)
-        bin_has_known = np.zeros(24, dtype=bool)
         latched_bins = np.zeros(24, dtype=bool)
+        # Exact minimum of the known returns in every bin at once (a minimum does not depend on the order).
+        known_bins = bin_ids[known_mask]
+        bin_min = np.full(24, np.inf, dtype=np.float32)
+        np.minimum.at(bin_min, known_bins, r_known[known_mask])
+        bin_has_known = np.bincount(known_bins, minlength=24) > 0
         for s in range(24):
-            in_s = (bin_ids == s) & known_mask
-            if np.any(in_s):
-                s_min = float(np.min(r_known[in_s]))
+            if bin_has_known[s]:
+                s_min = float(bin_min[s])
                 bins_m[s] = s_min
-                bin_has_known[s] = True
                 if near_latch_ttl is not None:
                     if s_min < 0.18:
                         near_latch_ttl[s] = 15
