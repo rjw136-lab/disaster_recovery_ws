@@ -452,96 +452,139 @@ class ContextRLStudentPolicy:
         cell_res = PATCH_SPAN_M / PATCH_SIZE
 
         if scan_ranges is not None and len(scan_ranges) >= 24:
-            r_raw = np.asarray(scan_ranges, dtype=np.float32)
-            n = len(r_raw)
-            if angle_increment is not None and math.isfinite(float(angle_increment)) and float(angle_increment) != 0.0:
-                angs = (float(angle_min) + np.arange(n, dtype=np.float32) * float(angle_increment)).astype(np.float32)
-            else:
-                angs = np.linspace(
-                    float(angle_min), float(angle_min) + 2.0 * math.pi, n, endpoint=False, dtype=np.float32
-                )
-
-            # Classify LiDAR returns safely:
-            #   - valid_pos: finite positive returns (0 < r < 0.12 preserved as 0.12, NOT 3.5!)
-            #   - far_open:  +inf or r > 3.5 -> genuine open space (3.5)
-            #   - invalid:   NaN, -inf, or <= 0.0 -> latch/conservative neighbor fallback (never blindly 1.0)
-            valid_pos = np.isfinite(r_raw) & (r_raw > 0.0)
-            far_open = np.isposinf(r_raw) | (valid_pos & (r_raw > 3.5))
-            known_mask = valid_pos | far_open
-            r_known = np.full(n, 3.5, dtype=np.float32)
-            r_known[valid_pos] = np.clip(r_raw[valid_pos], 0.12, 3.5)
-
-            # Angle-based 24-bin assignment centered on 0 rad (handles non-multiples of 24 & arbitrary angle_min)
-            two_pi = 2.0 * math.pi
-            bin_width = two_pi / 24.0
-            angs_mod = np.mod(angs, two_pi)
-            bin_ids = (np.floor(np.mod(angs_mod + 0.5 * bin_width, two_pi) / bin_width).astype(np.int32)) % 24
-
-            bins_m = np.full(24, np.nan, dtype=np.float32)
-            bin_has_known = np.zeros(24, dtype=bool)
-            latched_bins = np.zeros(24, dtype=bool)
-            for s in range(24):
-                in_s = (bin_ids == s) & known_mask
-                if np.any(in_s):
-                    s_min = float(np.min(r_known[in_s]))
-                    bins_m[s] = s_min
-                    bin_has_known[s] = True
-                    if near_latch_ttl is not None:
-                        if s_min < 0.18:
-                            near_latch_ttl[s] = 15
-                        else:
-                            near_latch_ttl[s] = 0
-                elif near_latch_ttl is not None and near_latch_ttl[s] > 0:
-                    bins_m[s] = 0.12
-                    latched_bins[s] = True
-                    near_latch_ttl[s] -= 1
-
-            # Fill remaining unlatched invalid bins conservatively from nearest valid adjacent bins (or 0.12 if all
-            # invalid)
-            all_invalid = not bool(np.any(bin_has_known))
-            if all_invalid:
-                for s in range(24):
-                    if not np.isfinite(bins_m[s]):
-                        bins_m[s] = 0.12
-                        latched_bins[s] = True
-            else:
-                for s in range(24):
-                    if not np.isfinite(bins_m[s]):
-                        found_vals = []
-                        for offset in range(1, 13):
-                            l_idx = (s - offset) % 24
-                            r_idx = (s + offset) % 24
-                            if bin_has_known[l_idx]:
-                                found_vals.append(float(bins_m[l_idx]))
-                            if bin_has_known[r_idx]:
-                                found_vals.append(float(bins_m[r_idx]))
-                            if found_vals:
-                                break
-                        bins_m[s] = min(found_vals) if found_vals else 0.12
-
-            feat[:24] = np.clip(bins_m / 3.5, 0.12 / 3.5, 1.0)
-
-            # Build 12x12 Ch0 occupancy patch using true ray angles & safe near-latched hits
-            px = r_known * np.cos(angs)
-            py = r_known * np.sin(angs)
-            mask = valid_pos & (r_known < 3.42) & (px > -half) & (px < half) & (py > -half) & (py < half)
-            if np.any(mask):
-                ix = np.clip(((px[mask] + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
-                iy = np.clip(((py[mask] + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
-                np.add.at(ch0, (ix, iy), 1.0)
-            if np.any(latched_bins):
-                lat_idx = np.nonzero(latched_bins)[0]
-                lat_angs = lat_idx.astype(np.float32) * np.float32(bin_width)
-                lx = np.float32(0.12) * np.cos(lat_angs)
-                ly = np.float32(0.12) * np.sin(lat_angs)
-                lix = np.clip(((lx + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
-                liy = np.clip(((ly + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
-                np.add.at(ch0, (lix, liy), 1.0)
-            ch0 = np.clip(ch0, 0.0, 1.0)
+            ch0 = ContextRLStudentPolicy._scan_features(
+                scan_ranges, near_latch_ttl, angle_min, angle_increment, feat, ch0, half, cell_res
+            )
         else:
             # Conservative fail-safe lower bound matching all_invalid and td3_policy.py
             feat[:24] = 0.12 / 3.5
 
+        ContextRLStudentPolicy._goal_features(rx, ry, rth, tx, ty, cmd_v, cmd_w, act_v, act_w, step_norm, feat)
+
+        if int(patch_channels) <= 1:
+            patch = ch0
+        else:
+            patch = ContextRLStudentPolicy._stack_patch_channels(
+                rx, ry, rth, patch_channels, semantic_obstacles, semantic_hazards, dynamic_ch3, ch0
+            )
+
+        return feat, patch
+
+    @staticmethod
+    def _scan_features(
+        scan_ranges: Sequence[float],
+        near_latch_ttl: Optional[np.ndarray],
+        angle_min: float,
+        angle_increment: Optional[float],
+        feat: np.ndarray,
+        ch0: np.ndarray,
+        half: float,
+        cell_res: float,
+    ) -> np.ndarray:
+        """Fill feat[:24] with the 24 LiDAR bins of a valid scan and return its Ch0 occupancy patch."""
+        r_raw = np.asarray(scan_ranges, dtype=np.float32)
+        n = len(r_raw)
+        if angle_increment is not None and math.isfinite(float(angle_increment)) and float(angle_increment) != 0.0:
+            angs = (float(angle_min) + np.arange(n, dtype=np.float32) * float(angle_increment)).astype(np.float32)
+        else:
+            angs = np.linspace(
+                float(angle_min), float(angle_min) + 2.0 * math.pi, n, endpoint=False, dtype=np.float32
+            )
+
+        # Classify LiDAR returns safely:
+        #   - valid_pos: finite positive returns (0 < r < 0.12 preserved as 0.12, NOT 3.5!)
+        #   - far_open:  +inf or r > 3.5 -> genuine open space (3.5)
+        #   - invalid:   NaN, -inf, or <= 0.0 -> latch/conservative neighbor fallback (never blindly 1.0)
+        valid_pos = np.isfinite(r_raw) & (r_raw > 0.0)
+        far_open = np.isposinf(r_raw) | (valid_pos & (r_raw > 3.5))
+        known_mask = valid_pos | far_open
+        r_known = np.full(n, 3.5, dtype=np.float32)
+        r_known[valid_pos] = np.clip(r_raw[valid_pos], 0.12, 3.5)
+
+        # Angle-based 24-bin assignment centered on 0 rad (handles non-multiples of 24 & arbitrary angle_min)
+        two_pi = 2.0 * math.pi
+        bin_width = two_pi / 24.0
+        angs_mod = np.mod(angs, two_pi)
+        bin_ids = (np.floor(np.mod(angs_mod + 0.5 * bin_width, two_pi) / bin_width).astype(np.int32)) % 24
+
+        bins_m = np.full(24, np.nan, dtype=np.float32)
+        bin_has_known = np.zeros(24, dtype=bool)
+        latched_bins = np.zeros(24, dtype=bool)
+        for s in range(24):
+            in_s = (bin_ids == s) & known_mask
+            if np.any(in_s):
+                s_min = float(np.min(r_known[in_s]))
+                bins_m[s] = s_min
+                bin_has_known[s] = True
+                if near_latch_ttl is not None:
+                    if s_min < 0.18:
+                        near_latch_ttl[s] = 15
+                    else:
+                        near_latch_ttl[s] = 0
+            elif near_latch_ttl is not None and near_latch_ttl[s] > 0:
+                bins_m[s] = 0.12
+                latched_bins[s] = True
+                near_latch_ttl[s] -= 1
+
+        # Fill remaining unlatched invalid bins conservatively from nearest valid adjacent bins (or 0.12 if all
+        # invalid)
+        all_invalid = not bool(np.any(bin_has_known))
+        if all_invalid:
+            for s in range(24):
+                if not np.isfinite(bins_m[s]):
+                    bins_m[s] = 0.12
+                    latched_bins[s] = True
+        else:
+            for s in range(24):
+                if not np.isfinite(bins_m[s]):
+                    found_vals = []
+                    for offset in range(1, 13):
+                        l_idx = (s - offset) % 24
+                        r_idx = (s + offset) % 24
+                        if bin_has_known[l_idx]:
+                            found_vals.append(float(bins_m[l_idx]))
+                        if bin_has_known[r_idx]:
+                            found_vals.append(float(bins_m[r_idx]))
+                        if found_vals:
+                            break
+                    bins_m[s] = min(found_vals) if found_vals else 0.12
+
+        feat[:24] = np.clip(bins_m / 3.5, 0.12 / 3.5, 1.0)
+
+        # Build 12x12 Ch0 occupancy patch using true ray angles & safe near-latched hits
+        px = r_known * np.cos(angs)
+        py = r_known * np.sin(angs)
+        mask = valid_pos & (r_known < 3.42) & (px > -half) & (px < half) & (py > -half) & (py < half)
+        if np.any(mask):
+            ix = np.clip(((px[mask] + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
+            iy = np.clip(((py[mask] + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
+            np.add.at(ch0, (ix, iy), 1.0)
+        if np.any(latched_bins):
+            lat_idx = np.nonzero(latched_bins)[0]
+            lat_angs = lat_idx.astype(np.float32) * np.float32(bin_width)
+            lx = np.float32(0.12) * np.cos(lat_angs)
+            ly = np.float32(0.12) * np.sin(lat_angs)
+            lix = np.clip(((lx + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
+            liy = np.clip(((ly + half) / cell_res).astype(np.int32), 0, PATCH_SIZE - 1)
+            np.add.at(ch0, (lix, liy), 1.0)
+        ch0 = np.clip(ch0, 0.0, 1.0)
+        return ch0
+
+    @staticmethod
+    def _goal_features(
+        rx: float,
+        ry: float,
+        rth: float,
+        tx: float,
+        ty: float,
+        cmd_v: float,
+        cmd_w: float,
+        act_v: float,
+        act_w: float,
+        step_norm: float,
+        feat: np.ndarray,
+    ) -> None:
+        """Fill feat[24:34]: goal distance and bearing, commanded and actual velocities, step progress."""
         dx = tx - rx
         dy = ty - ry
         dist_norm = min(math.hypot(dx, dy) / 4.0, 1.0)
@@ -557,38 +600,46 @@ class ContextRLStudentPolicy:
         feat[32] = (cmd_w - act_w) / TB3_MAX_W
         feat[33] = float(np.clip(step_norm, 0.0, 1.0))
 
-        if int(patch_channels) <= 1:
-            patch = ch0
+    @staticmethod
+    def _stack_patch_channels(
+        rx: float,
+        ry: float,
+        rth: float,
+        patch_channels: int,
+        semantic_obstacles: Optional[Sequence[Tuple[float, float, float]]],
+        semantic_hazards: Optional[Sequence[Tuple[float, float, float]]],
+        dynamic_ch3: Optional[np.ndarray],
+        ch0: np.ndarray,
+    ) -> np.ndarray:
+        """Stack Ch0 with the semantic Ch1/Ch2 and the dynamic Ch3 into a patch_channels-deep patch."""
+        ch1, ch2 = ContextRLStudentPolicy.project_semantic_channels(
+            rx=rx,
+            ry=ry,
+            rth=rth,
+            semantic_obstacles=semantic_obstacles,
+            semantic_hazards=semantic_hazards,
+        )
+        if int(patch_channels) == 2:
+            patch = np.stack([ch0, ch1], axis=0).astype(np.float32)
+        elif int(patch_channels) == 3:
+            patch = np.stack([ch0, ch1, ch2], axis=0).astype(np.float32)
         else:
-            ch1, ch2 = ContextRLStudentPolicy.project_semantic_channels(
-                rx=rx,
-                ry=ry,
-                rth=rth,
-                semantic_obstacles=semantic_obstacles,
-                semantic_hazards=semantic_hazards,
-            )
-            if int(patch_channels) == 2:
-                patch = np.stack([ch0, ch1], axis=0).astype(np.float32)
-            elif int(patch_channels) == 3:
-                patch = np.stack([ch0, ch1, ch2], axis=0).astype(np.float32)
+            if dynamic_ch3 is not None:
+                ch3 = np.asarray(dynamic_ch3, dtype=np.float32)
+                if ch3.shape != (PATCH_SIZE, PATCH_SIZE):
+                    raise ValueError(
+                        f"dynamic_ch3 shape must be ({PATCH_SIZE}, {PATCH_SIZE}), got {ch3.shape}"
+                    )
+                ch3 = np.clip(
+                    np.nan_to_num(ch3, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0
+                ).astype(np.float32)
             else:
-                if dynamic_ch3 is not None:
-                    ch3 = np.asarray(dynamic_ch3, dtype=np.float32)
-                    if ch3.shape != (PATCH_SIZE, PATCH_SIZE):
-                        raise ValueError(
-                            f"dynamic_ch3 shape must be ({PATCH_SIZE}, {PATCH_SIZE}), got {ch3.shape}"
-                        )
-                    ch3 = np.clip(
-                        np.nan_to_num(ch3, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0
-                    ).astype(np.float32)
-                else:
-                    ch3 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
-                chans = [ch0, ch1, ch2, ch3]
-                while len(chans) < int(patch_channels):
-                    chans.append(np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32))
-                patch = np.stack(chans[: int(patch_channels)], axis=0).astype(np.float32)
-
-        return feat, patch
+                ch3 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
+            chans = [ch0, ch1, ch2, ch3]
+            while len(chans) < int(patch_channels):
+                chans.append(np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32))
+            patch = np.stack(chans[: int(patch_channels)], axis=0).astype(np.float32)
+        return patch
 
     def observe(
         self,
