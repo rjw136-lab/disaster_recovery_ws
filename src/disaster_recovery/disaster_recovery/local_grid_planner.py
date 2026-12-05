@@ -22,6 +22,7 @@ from disaster_recovery.dynamic_tracker import predict_track_trajectory
 
 _AstarResult = Tuple[Optional[List[Tuple[int, int]]], Optional[int]]
 _CostMaps = Tuple[np.ndarray, np.ndarray]
+_StepResult = Tuple[str, float, float, Optional[Tuple[float, float]]]
 
 
 def _normalize_angle(angle: float) -> float:
@@ -1611,6 +1612,72 @@ class ProposedRecoveryPlanner:
 
         # Pop already reached breadcrumbs or earlier loop-closure breadcrumbs within 0.55m
         # (non-destructive for distant shortcuts: only prune once physically reached)
+        res = self._step_prune_reached(rx, ry, waypoint_stack, start_pose, wp_reach_radius, docking_dist_th)
+        if res is not None:
+            return res
+
+        # 1. Watchdog, Lateral-Pin / CBF-Lock & Oscillation Unstuck Detector
+        stuck_by_disp, stuck_by_contact, side_pin_dur, stuck_by_side_pin = self._step_stuck_detectors(
+            rx, ry, now_sec, cbf_max_slack, cbf_singularity, front_min, side_min
+        )
+
+        # Rolling oscillation detector (catches 0.18 m / 1-2 s back-and-forth or +/-w limit cycles within 3-4 s)
+        stuck_by_oscillation, osc_elapsed, bbox_span, v_reversals, w_reversals = self._step_oscillation(
+            rx, ry, rth, now_sec, cbf_intervened, applied_v, applied_w, side_min
+        )
+
+        any_stuck = stuck_by_disp or stuck_by_contact or stuck_by_side_pin or stuck_by_oscillation
+
+        if now_sec >= self._escape_until and any_stuck:
+            self._step_trigger_escape(
+                rx, ry, rth, waypoint_stack, now_sec, front_min, eff_left, eff_right, side_min, stuck_by_disp,
+                stuck_by_contact, stuck_by_side_pin, stuck_by_oscillation
+            )
+
+        if now_sec < self._escape_until:
+            return self._step_escape(
+                rx, ry, rth, waypoint_stack, v_max, w_max, now_sec, applied_v, applied_w, front_min, rear_min, eff_left,
+                eff_right, side_min
+            )
+
+        self._step_update_mode(now_sec, side_pin_dur, osc_elapsed, bbox_span, v_reversals, w_reversals)
+
+        # 2. Rolling 2D A* + Topological Breadcrumb Shortcut (2-pass adaptive inflation)
+        wp_list, allow_shortcuts, path_ij, chosen_idx, hard_blocked, soft_cost = self._step_plan_path(
+            rx, ry, waypoint_stack, now_sec, semantic_obstacles, semantic_hazards, dynamic_obstacles
+        )
+
+        # Prune immediate rock-buried breadcrumbs when a downstream WP is already safely targeted
+        self._step_prune_buried(rx, ry, waypoint_stack, chosen_idx, hard_blocked)
+
+        # Extract line-of-sight safe lookahead subgoal (prevents corner-cutting into rock shoulders)
+        if path_ij is not None and len(path_ij) > 0:
+            self._consec_astar_fail = 0
+            self._fallback_turn_dir = None
+            sub_x, sub_y = self._extract_safe_subgoal(path_ij, hard_blocked, soft_cost)
+        else:
+            return self._step_astar_failed(
+                rx, ry, rth, v_max, w_max, now_sec, front_min, left_min, right_min, rear_min, eff_left, eff_right,
+                wp_list, allow_shortcuts
+            )
+
+        self.last_subgoal = (sub_x, sub_y)
+
+        # 3. Safe Subgoal Tracking Control (Never forces v >= 0.08 into obstacles)
+        return self._step_track_subgoal(
+            rx, ry, rth, v_max, w_max, front_min, left_min, right_min, rear_min, sub_x, sub_y
+        )
+
+    def _step_prune_reached(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_stack: Any,
+        start_pose: Any,
+        wp_reach_radius: float,
+        docking_dist_th: float,
+    ) -> Optional[_StepResult]:
+        """Pop reached breadcrumbs (an empty stack gets the start pose); the ARRIVED result once home, else None."""
         reach_prune = max(0.35, wp_reach_radius)
         if len(waypoint_stack) > 1:
             # Check if we physically arrived within 0.55m of any earlier waypoint
@@ -1642,8 +1709,19 @@ class ProposedRecoveryPlanner:
                 self.planner_mode = "NORMAL"
                 self.last_stuck_reason = "NONE"
                 return "ARRIVED", 0.0, 0.0, None
+        return None
 
-        # 1. Watchdog, Lateral-Pin / CBF-Lock & Oscillation Unstuck Detector
+    def _step_stuck_detectors(
+        self,
+        rx: float,
+        ry: float,
+        now_sec: float,
+        cbf_max_slack: float,
+        cbf_singularity: float,
+        front_min: float,
+        side_min: float,
+    ) -> Tuple[bool, bool, float, bool]:
+        """Watchdog, front-contact and side-pin / CBF-lock timers; the displacement, contact and side-pin verdicts."""
         if self._anchor_time is None:
             self._anchor_time = now_sec
             self._anchor_x = rx
@@ -1690,8 +1768,20 @@ class ProposedRecoveryPlanner:
             and side_pin_dur >= side_pin_thresh
             and math.hypot(rx - self._side_pin_x, ry - self._side_pin_y) < 0.22
         )
+        return stuck_by_disp, stuck_by_contact, side_pin_dur, stuck_by_side_pin
 
-        # Rolling oscillation detector (catches 0.18 m / 1-2 s back-and-forth or +/-w limit cycles within 3-4 s)
+    def _step_oscillation(
+        self,
+        rx: float,
+        ry: float,
+        rth: float,
+        now_sec: float,
+        cbf_intervened: bool,
+        applied_v: Optional[float],
+        applied_w: Optional[float],
+        side_min: float,
+    ) -> Tuple[bool, float, float, int, int]:
+        """Rolling 2.5-4 s window of pose, v and w; the back-and-forth or yaw limit-cycle verdict and its statistics."""
         stuck_by_oscillation = False
         osc_elapsed = 0.0
         bbox_span = 0.0
@@ -1770,147 +1860,189 @@ class ProposedRecoveryPlanner:
                             and (cum_yaw >= 0.50 or v_reversals >= 2)
                         )
                         stuck_by_oscillation = osc_recip or osc_yaw
+        return stuck_by_oscillation, osc_elapsed, bbox_span, v_reversals, w_reversals
 
-        any_stuck = stuck_by_disp or stuck_by_contact or stuck_by_side_pin or stuck_by_oscillation
+    def _step_trigger_escape(
+        self,
+        rx: float,
+        ry: float,
+        rth: float,
+        waypoint_stack: Any,
+        now_sec: float,
+        front_min: float,
+        eff_left: float,
+        eff_right: float,
+        side_min: float,
+        stuck_by_disp: bool,
+        stuck_by_contact: bool,
+        stuck_by_side_pin: bool,
+        stuck_by_oscillation: bool,
+    ) -> None:
+        """Start an escape: stuck reason, virtual barrier if open ahead, turn side, reverse and escape timing."""
+        if stuck_by_oscillation:
+            self.last_stuck_reason = "OSCILLATION"
+        elif stuck_by_side_pin:
+            self.last_stuck_reason = "SIDE_PIN"
+        elif stuck_by_contact:
+            self.last_stuck_reason = "FRONT_CONTACT"
+        else:
+            self.last_stuck_reason = "DISP"
 
-        if now_sec >= self._escape_until and any_stuck:
-            if stuck_by_oscillation:
-                self.last_stuck_reason = "OSCILLATION"
-            elif stuck_by_side_pin:
-                self.last_stuck_reason = "SIDE_PIN"
-            elif stuck_by_contact:
-                self.last_stuck_reason = "FRONT_CONTACT"
-            else:
-                self.last_stuck_reason = "DISP"
+        self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
+        if (self._last_escape_xy is not None
+                and math.hypot(rx - self._last_escape_xy[0], ry - self._last_escape_xy[1]) < 0.35):
+            self._repeat_escape_count += 1
+        else:
+            self._repeat_escape_count = 0
+        self._last_escape_xy = (rx, ry)
 
-            self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
-            if (self._last_escape_xy is not None
-                    and math.hypot(rx - self._last_escape_xy[0], ry - self._last_escape_xy[1]) < 0.35):
-                self._repeat_escape_count += 1
-            else:
-                self._repeat_escape_count = 0
-            self._last_escape_xy = (rx, ry)
+        # Infer a temporary virtual barrier ahead only when 2D LiDAR is genuinely open
+        # (e.g. sub-LiDAR plinth), never inside a narrow visible rock/wall gap (<0.50m total width).
+        is_narrow_pinch = (eff_left + eff_right) < 0.50 or side_min < 0.20
+        if stuck_by_disp and front_min >= 0.26 and not is_narrow_pinch:
+            block_dir = self._last_fwd_pose_dir if self._last_fwd_pose_dir is not None else rth
+            cos_d = math.cos(block_dir)
+            sin_d = math.sin(block_dir)
+            ttl = now_sec + 9.0
+            self._virtual_obstacles.append(
+                (rx + 0.19 * cos_d, ry + 0.19 * sin_d, ttl)
+            )
+            if len(self._virtual_obstacles) > 8:
+                self._virtual_obstacles = self._virtual_obstacles[-8:]
 
-            # Infer a temporary virtual barrier ahead only when 2D LiDAR is genuinely open
-            # (e.g. sub-LiDAR plinth), never inside a narrow visible rock/wall gap (<0.50m total width).
-            is_narrow_pinch = (eff_left + eff_right) < 0.50 or side_min < 0.20
-            if stuck_by_disp and front_min >= 0.26 and not is_narrow_pinch:
-                block_dir = self._last_fwd_pose_dir if self._last_fwd_pose_dir is not None else rth
-                cos_d = math.cos(block_dir)
-                sin_d = math.sin(block_dir)
-                ttl = now_sec + 9.0
-                self._virtual_obstacles.append(
-                    (rx + 0.19 * cos_d, ry + 0.19 * sin_d, ttl)
-                )
-                if len(self._virtual_obstacles) > 8:
-                    self._virtual_obstacles = self._virtual_obstacles[-8:]
+        # Turn away from the closer lateral obstacle toward the open side;
+        # only flip sign on odd repeats when both sides are roughly balanced.
+        base_turn = 1.0 if eff_left >= eff_right else -1.0
+        sides_balanced = (abs(eff_left - eff_right) < 0.12) and (side_min >= 0.18)
+        if self._repeat_escape_count > 0 and (self._repeat_escape_count % 2 == 1) and sides_balanced:
+            base_turn = -base_turn
 
-            # Turn away from the closer lateral obstacle toward the open side;
-            # only flip sign on odd repeats when both sides are roughly balanced.
-            base_turn = 1.0 if eff_left >= eff_right else -1.0
-            sides_balanced = (abs(eff_left - eff_right) < 0.12) and (side_min >= 0.18)
-            if self._repeat_escape_count > 0 and (self._repeat_escape_count % 2 == 1) and sides_balanced:
-                base_turn = -base_turn
+        self._escape_start = now_sec
+        if is_narrow_pinch and self._repeat_escape_count == 0:
+            self._escape_reverse_dur = 0.65
+            self._escape_until = now_sec + 1.15
+        elif self._repeat_escape_count >= 1:
+            self._escape_reverse_dur = 1.05
+            self._escape_until = now_sec + 2.25
+        else:
+            self._escape_reverse_dur = 0.90
+            self._escape_until = now_sec + 1.85
+        self._escape_turn_dir = base_turn
+        self._front_block_since = None
+        self._side_pin_since = None
+        self._osc_hist.clear()
+        self._escape_stall_since = now_sec
+        self._escape_stall_xy = (rx, ry)
+        self._escape_stall_th = rth
+        self._escape_escalation_level = 0
+        self._escape_ext_used = 0.0
+        self._in_rotate_align = False
+        self._fallback_turn_dir = None
+        if (
+            self._last_chosen_idx is None
+            or self._last_chosen_idx < max(0, len(waypoint_stack) - 3)
+        ):
+            # Ban greedy shortcuts temporarily if one led into a dead-end wall or A* timed out
+            self._no_shortcut_until = now_sec + 10.0
+        self.escape_count += 1
 
-            self._escape_start = now_sec
-            if is_narrow_pinch and self._repeat_escape_count == 0:
-                self._escape_reverse_dur = 0.65
-                self._escape_until = now_sec + 1.15
-            elif self._repeat_escape_count >= 1:
-                self._escape_reverse_dur = 1.05
-                self._escape_until = now_sec + 2.25
-            else:
-                self._escape_reverse_dur = 0.90
-                self._escape_until = now_sec + 1.85
-            self._escape_turn_dir = base_turn
-            self._front_block_since = None
-            self._side_pin_since = None
-            self._osc_hist.clear()
+    def _step_escape(
+        self,
+        rx: float,
+        ry: float,
+        rth: float,
+        waypoint_stack: Any,
+        v_max: float,
+        w_max: float,
+        now_sec: float,
+        applied_v: Optional[float],
+        applied_w: Optional[float],
+        front_min: float,
+        rear_min: float,
+        eff_left: float,
+        eff_right: float,
+        side_min: float,
+    ) -> _StepResult:
+        """One ESCAPE tick: escalate on a stall, then reverse with a slight turn or rotate away; the ESCAPE result."""
+        self.planner_mode = "ESCAPE"
+        elapsed = now_sec - self._escape_start
+        rev_thresh = 0.14 if (self.phase2b_mode and self._repeat_escape_count >= 2) else 0.22
+        rear_blocked = rear_min <= rev_thresh
+
+        # Detect zero-motion / CBF-clamped deadlock during ESCAPE and escalate cleanly
+        if self._escape_stall_since is None or self._escape_stall_xy is None:
             self._escape_stall_since = now_sec
             self._escape_stall_xy = (rx, ry)
             self._escape_stall_th = rth
-            self._escape_escalation_level = 0
-            self._escape_ext_used = 0.0
-            self._in_rotate_align = False
-            self._fallback_turn_dir = None
-            if (
-                self._last_chosen_idx is None
-                or self._last_chosen_idx < max(0, len(waypoint_stack) - 3)
-            ):
-                # Ban greedy shortcuts temporarily if one led into a dead-end wall or A* timed out
-                self._no_shortcut_until = now_sec + 10.0
-            self.escape_count += 1
-
-        if now_sec < self._escape_until:
-            self.planner_mode = "ESCAPE"
-            elapsed = now_sec - self._escape_start
-            rev_thresh = 0.14 if (self.phase2b_mode and self._repeat_escape_count >= 2) else 0.22
-            rear_blocked = rear_min <= rev_thresh
-
-            # Detect zero-motion / CBF-clamped deadlock during ESCAPE and escalate cleanly
-            if self._escape_stall_since is None or self._escape_stall_xy is None:
+        else:
+            moved_esc = (
+                math.hypot(rx - self._escape_stall_xy[0], ry - self._escape_stall_xy[1]) >= 0.015
+                or abs(_normalize_angle(rth - self._escape_stall_th)) >= 0.05
+            )
+            cmd_crushed = (
+                applied_v is not None
+                and applied_w is not None
+                and abs(float(applied_v)) < 0.01
+                and abs(float(applied_w)) < 0.05
+            )
+            if moved_esc and not cmd_crushed:
                 self._escape_stall_since = now_sec
                 self._escape_stall_xy = (rx, ry)
                 self._escape_stall_th = rth
+            elif (now_sec - self._escape_stall_since) >= 0.70:
+                self._escape_escalation_level += 1
+                self._escape_stall_since = now_sec
+                self._escape_stall_xy = (rx, ry)
+                self._escape_stall_th = rth
+                if self._escape_ext_used < 1.50:
+                    ext = min(0.75, 1.50 - self._escape_ext_used)
+                    self._escape_until += ext
+                    self._escape_ext_used += ext
+                if side_min < 0.18 and abs(eff_left - eff_right) >= 0.06:
+                    self._escape_turn_dir = 1.0 if eff_left >= eff_right else -1.0
+                elif self._escape_escalation_level >= 2 and abs(eff_left - eff_right) < 0.06:
+                    self._escape_turn_dir = -self._escape_turn_dir
+
+        self.last_escape_escalated = self._escape_escalation_level >= 1
+        if (
+            self._escape_escalation_level >= 2
+            and len(waypoint_stack) > 1
+            and waypoint_stack[-1].distance_to(rx, ry) < 0.85
+        ):
+            waypoint_stack.pop()
+            self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 8.0)
+
+        if elapsed < self._escape_reverse_dur and (not rear_blocked) and self._escape_escalation_level == 0:
+            if self.phase2b_mode and self._repeat_escape_count >= 2:
+                v_esc = -0.09
             else:
-                moved_esc = (
-                    math.hypot(rx - self._escape_stall_xy[0], ry - self._escape_stall_xy[1]) >= 0.015
-                    or abs(_normalize_angle(rth - self._escape_stall_th)) >= 0.05
-                )
-                cmd_crushed = (
-                    applied_v is not None
-                    and applied_w is not None
-                    and abs(float(applied_v)) < 0.01
-                    and abs(float(applied_w)) < 0.05
-                )
-                if moved_esc and not cmd_crushed:
-                    self._escape_stall_since = now_sec
-                    self._escape_stall_xy = (rx, ry)
-                    self._escape_stall_th = rth
-                elif (now_sec - self._escape_stall_since) >= 0.70:
-                    self._escape_escalation_level += 1
-                    self._escape_stall_since = now_sec
-                    self._escape_stall_xy = (rx, ry)
-                    self._escape_stall_th = rth
-                    if self._escape_ext_used < 1.50:
-                        ext = min(0.75, 1.50 - self._escape_ext_used)
-                        self._escape_until += ext
-                        self._escape_ext_used += ext
-                    if side_min < 0.18 and abs(eff_left - eff_right) >= 0.06:
-                        self._escape_turn_dir = 1.0 if eff_left >= eff_right else -1.0
-                    elif self._escape_escalation_level >= 2 and abs(eff_left - eff_right) < 0.06:
-                        self._escape_turn_dir = -self._escape_turn_dir
-
-            self.last_escape_escalated = self._escape_escalation_level >= 1
-            if (
-                self._escape_escalation_level >= 2
-                and len(waypoint_stack) > 1
-                and waypoint_stack[-1].distance_to(rx, ry) < 0.85
-            ):
-                waypoint_stack.pop()
-                self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 8.0)
-
-            if elapsed < self._escape_reverse_dur and (not rear_blocked) and self._escape_escalation_level == 0:
-                if self.phase2b_mode and self._repeat_escape_count >= 2:
-                    v_esc = -0.09
-                else:
-                    v_esc = -0.14
-                w_esc = 0.20 * self._escape_turn_dir
+                v_esc = -0.14
+            w_esc = 0.20 * self._escape_turn_dir
+        else:
+            # Rotation-priority away from closer obstacle when rear_min <= rev_thresh or in turn/escalated phase
+            if self._escape_escalation_level >= 1 or (self.phase2b_mode and self._repeat_escape_count >= 2):
+                turn_rate = w_max
+            elif rear_blocked:
+                turn_rate = min(w_max, max(0.65, 0.85 * w_max))
             else:
-                # Rotation-priority away from closer obstacle when rear_min <= rev_thresh or in turn/escalated phase
-                if self._escape_escalation_level >= 1 or (self.phase2b_mode and self._repeat_escape_count >= 2):
-                    turn_rate = w_max
-                elif rear_blocked:
-                    turn_rate = min(w_max, max(0.65, 0.85 * w_max))
-                else:
-                    turn_rate = 0.92 if self._repeat_escape_count >= 1 else 0.78
-                w_esc = max(-w_max, min(w_max, turn_rate * self._escape_turn_dir))
-                if (rear_blocked or self._escape_escalation_level >= 1) and front_min >= 0.24:
-                    v_esc = min(0.06, 0.40 * v_max)
-                else:
-                    v_esc = 0.0
-            return "ESCAPE", float(v_esc), float(w_esc), None
+                turn_rate = 0.92 if self._repeat_escape_count >= 1 else 0.78
+            w_esc = max(-w_max, min(w_max, turn_rate * self._escape_turn_dir))
+            if (rear_blocked or self._escape_escalation_level >= 1) and front_min >= 0.24:
+                v_esc = min(0.06, 0.40 * v_max)
+            else:
+                v_esc = 0.0
+        return "ESCAPE", float(v_esc), float(w_esc), None
 
+    def _step_update_mode(
+        self,
+        now_sec: float,
+        side_pin_dur: float,
+        osc_elapsed: float,
+        bbox_span: float,
+        v_reversals: int,
+        w_reversals: int,
+    ) -> None:
+        """STUCK or NORMAL planner mode and the stuck reason from early front-block, side-pin and oscillation signs."""
         pre_front = self._front_block_since is not None and (now_sec - self._front_block_since) >= 0.20
         pre_side = side_pin_dur >= 1.0
         pre_osc = (
@@ -1930,7 +2062,17 @@ class ProposedRecoveryPlanner:
         else:
             self.last_stuck_reason = "NONE"
 
-        # 2. Rolling 2D A* + Topological Breadcrumb Shortcut (2-pass adaptive inflation)
+    def _step_plan_path(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_stack: Any,
+        now_sec: float,
+        semantic_obstacles: Optional[Sequence[Tuple[float, float, float]]],
+        semantic_hazards: Optional[Sequence[Tuple[float, float, float]]],
+        dynamic_obstacles: Optional[Sequence[object]],
+    ) -> Tuple[List[Any], bool, Optional[List[Tuple[int, int]]], Optional[int], np.ndarray, np.ndarray]:
+        """A*: cached path and maps inside the replan window, else a normal pass, a tight one if it fails; cached."""
         self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
         extra_pts = [(vo[0], vo[1]) for vo in self._virtual_obstacles] if self._virtual_obstacles else None
         wp_list = list(waypoint_stack)
@@ -2027,8 +2169,17 @@ class ProposedRecoveryPlanner:
             self._astar_plan_origin = cur_origin
         self._last_chosen_idx = chosen_idx
         self.last_path_ij = path_ij
+        return wp_list, allow_shortcuts, path_ij, chosen_idx, hard_blocked, soft_cost
 
-        # Prune immediate rock-buried breadcrumbs when a downstream WP is already safely targeted
+    def _step_prune_buried(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_stack: Any,
+        chosen_idx: Optional[int],
+        hard_blocked: np.ndarray,
+    ) -> None:
+        """Drop the breadcrumbs above a near chosen one (at most three), else a near stack top on a blocked cell."""
         if (
             chosen_idx is not None
             and chosen_idx < len(waypoint_stack) - 1
@@ -2045,62 +2196,86 @@ class ProposedRecoveryPlanner:
             if self.grid.in_bounds(tix, tiy) and hard_blocked[tix, tiy]:
                 waypoint_stack.pop()
 
-        # Extract line-of-sight safe lookahead subgoal (prevents corner-cutting into rock shoulders)
-        if path_ij is not None and len(path_ij) > 0:
-            self._consec_astar_fail = 0
+    def _step_astar_failed(
+        self,
+        rx: float,
+        ry: float,
+        rth: float,
+        v_max: float,
+        w_max: float,
+        now_sec: float,
+        front_min: float,
+        left_min: float,
+        right_min: float,
+        rear_min: float,
+        eff_left: float,
+        eff_right: float,
+        wp_list: List[Any],
+        allow_shortcuts: bool,
+    ) -> _StepResult:
+        """No A* path: steer to the stack top in open space, else back up or pivot with a latched turn side."""
+        self._consec_astar_fail += 1
+        if allow_shortcuts:
+            # Immediately drop back to trailing breadcrumbs on subsequent ticks
+            self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 3.0)
+        wp_fb = wp_list[-1]
+        alpha_wp = _normalize_angle(math.atan2(wp_fb.y - ry, wp_fb.x - rx) - rth)
+
+        # Open-space fallback: never freeze at v=0 or bang-bang oscillate on left_min >= right_min
+        # when no physical obstacle is blocking the robot.
+        if front_min >= 0.35 and min(left_min, right_min) >= 0.22:
             self._fallback_turn_dir = None
-            sub_x, sub_y = self._extract_safe_subgoal(path_ij, hard_blocked, soft_cost)
-        else:
-            self._consec_astar_fail += 1
-            if allow_shortcuts:
-                # Immediately drop back to trailing breadcrumbs on subsequent ticks
-                self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 3.0)
-            wp_fb = wp_list[-1]
-            alpha_wp = _normalize_angle(math.atan2(wp_fb.y - ry, wp_fb.x - rx) - rth)
-
-            # Open-space fallback: never freeze at v=0 or bang-bang oscillate on left_min >= right_min
-            # when no physical obstacle is blocking the robot.
-            if front_min >= 0.35 and min(left_min, right_min) >= 0.22:
-                self._fallback_turn_dir = None
-                self.last_subgoal = (wp_fb.x, wp_fb.y)
-                rot_th_fb = 0.85 if self._in_rotate_align else 1.15
-                if abs(alpha_wp) > rot_th_fb:
-                    self._in_rotate_align = True
-                    w_fb = max(-w_max, min(w_max, 1.55 * alpha_wp))
-                    return "ROTATE_ALIGN", 0.0, float(w_fb), (wp_fb.x, wp_fb.y)
-                self._in_rotate_align = False
-                v_fb = min(v_max * 0.65, v_max * max(0.20, math.cos(alpha_wp)))
-                w_fb = max(-w_max, min(w_max, 1.75 * alpha_wp))
-                if v_fb > 0.02:
-                    self._last_fwd_pose_dir = rth
-                return "ASTAR_TRACK", float(v_fb), float(w_fb), (wp_fb.x, wp_fb.y)
-
-            # Genuinely blocked ahead & no A* path even under tight-gap relaxation:
-            # backup/pivot safely with latched turn direction hysteresis (no +/-0.55 limit-cycle chatter).
+            self.last_subgoal = (wp_fb.x, wp_fb.y)
+            rot_th_fb = 0.85 if self._in_rotate_align else 1.15
+            if abs(alpha_wp) > rot_th_fb:
+                self._in_rotate_align = True
+                w_fb = max(-w_max, min(w_max, 1.55 * alpha_wp))
+                return "ROTATE_ALIGN", 0.0, float(w_fb), (wp_fb.x, wp_fb.y)
             self._in_rotate_align = False
-            if self._fallback_turn_dir is None:
-                if abs(eff_left - eff_right) >= 0.10:
-                    self._fallback_turn_dir = 1.0 if eff_left > eff_right else -1.0
-                else:
-                    self._fallback_turn_dir = 1.0 if alpha_wp >= 0.0 else -1.0
-            elif self._fallback_turn_dir > 0.0 and eff_right > eff_left + 0.16:
-                self._fallback_turn_dir = -1.0
-            elif self._fallback_turn_dir < 0.0 and eff_left > eff_right + 0.16:
-                self._fallback_turn_dir = 1.0
-            if front_min < 0.25 and rear_min > 0.22:
-                v_fb = -0.09
-            elif rear_min <= 0.14 and front_min >= 0.24:
-                v_fb = min(0.055, 0.35 * v_max)
+            v_fb = min(v_max * 0.65, v_max * max(0.20, math.cos(alpha_wp)))
+            w_fb = max(-w_max, min(w_max, 1.75 * alpha_wp))
+            if v_fb > 0.02:
+                self._last_fwd_pose_dir = rth
+            return "ASTAR_TRACK", float(v_fb), float(w_fb), (wp_fb.x, wp_fb.y)
+
+        # Genuinely blocked ahead & no A* path even under tight-gap relaxation:
+        # backup/pivot safely with latched turn direction hysteresis (no +/-0.55 limit-cycle chatter).
+        self._in_rotate_align = False
+        if self._fallback_turn_dir is None:
+            if abs(eff_left - eff_right) >= 0.10:
+                self._fallback_turn_dir = 1.0 if eff_left > eff_right else -1.0
             else:
-                v_fb = 0.0
-            w_fb = max(-w_max, min(w_max, (0.65 if rear_min <= 0.14 else 0.55) * self._fallback_turn_dir))
-            self.planner_mode = "ESCAPE"
-            self.last_stuck_reason = "ASTAR_BLOCKED"
-            return "ESCAPE", float(v_fb), float(w_fb), None
+                self._fallback_turn_dir = 1.0 if alpha_wp >= 0.0 else -1.0
+        elif self._fallback_turn_dir > 0.0 and eff_right > eff_left + 0.16:
+            self._fallback_turn_dir = -1.0
+        elif self._fallback_turn_dir < 0.0 and eff_left > eff_right + 0.16:
+            self._fallback_turn_dir = 1.0
+        if front_min < 0.25 and rear_min > 0.22:
+            v_fb = -0.09
+        elif rear_min <= 0.14 and front_min >= 0.24:
+            v_fb = min(0.055, 0.35 * v_max)
+        else:
+            v_fb = 0.0
+        w_fb = max(-w_max, min(w_max, (0.65 if rear_min <= 0.14 else 0.55) * self._fallback_turn_dir))
+        self.planner_mode = "ESCAPE"
+        self.last_stuck_reason = "ASTAR_BLOCKED"
+        return "ESCAPE", float(v_fb), float(w_fb), None
 
-        self.last_subgoal = (sub_x, sub_y)
-
-        # 3. Safe Subgoal Tracking Control (Never forces v >= 0.08 into obstacles)
+    def _step_track_subgoal(
+        self,
+        rx: float,
+        ry: float,
+        rth: float,
+        v_max: float,
+        w_max: float,
+        front_min: float,
+        left_min: float,
+        right_min: float,
+        rear_min: float,
+        sub_x: float,
+        sub_y: float,
+    ) -> _StepResult:
+        """Track the subgoal: rotate to align when far off, pivot when blocked ahead, else clearance-scaled drive."""
         alpha = _normalize_angle(math.atan2(sub_y - ry, sub_x - rx) - rth)
         rot_thresh = 0.85 if self._in_rotate_align else 1.15
         if abs(alpha) > rot_thresh:
