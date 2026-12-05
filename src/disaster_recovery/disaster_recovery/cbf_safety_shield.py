@@ -1881,63 +1881,161 @@ class DiscreteSoftCBFShield:
         sing_max = float(self._last_lateral_singularity)
 
         if not update_stats:
-            ww_stateless = self.w_w
-            if sing_max > 0.0 and A.shape[0] > 0:
-                v_clip = self.v_max if v_eff > self.v_max else (v_min_step if v_eff < v_min_step else v_eff)
-                w_clip = self.w_max if w_eff > self.w_max else (-self.w_max if w_eff < -self.w_max else w_eff)
-                u_nom_buf[0] = v_clip
-                u_nom_buf[1] = w_clip
-                if bool((A @ u_nom_buf > b_vec).any()):
-                    ww_stateless = self.w_w + 0.60 * sing_max
-                    u_nom_buf[0] = v_eff
-                    u_nom_buf[1] = (self.w_w * w_eff) / ww_stateless
-                else:
-                    u_nom_buf[0] = v_eff
-                    u_nom_buf[1] = w_eff
-            u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act = solve_soft_cbf_qp_pdas(
-                u_nom=u_nom_buf,
-                A=A,
-                b=b_vec,
-                p_delta=p_vec,
-                w_v=self.w_v,
-                w_w=ww_stateless,
-                u_lo=u_lo_step,
-                u_hi=self._u_hi,
-                max_iters=self.max_pdas_iters,
-                kkt_tol=self.kkt_tol,
-            )
-            self._last_A = A
-            self._last_b = b_vec
-            self._last_u_lo = u_lo_step.copy()
-            self._last_u_hi = self._u_hi.copy()
-            solve_ms = (time.perf_counter() - t0) * 1000.0
-            v_out = float(u_opt[0])
-            w_out = float(u_opt[1])
-            interv_norm = math.hypot(v_out - float(v_nom), w_out - float(w_nom))
-            intervened = (interv_norm > 1e-4) or mq2_escape_active
-            return CBFResult(
-                v=v_out,
-                w=w_out,
-                v_nom=v_eff,
-                w_nom=w_eff,
-                intervened=intervened,
-                intervention_norm=interv_norm,
-                num_constraints=int(A.shape[0]),
-                num_active_constraints=n_act,
-                max_slack=max_slack,
-                sum_slack_sq=sum_slack_sq,
-                min_h_static=min_h_static,
-                min_h_dynamic=min_h_dynamic,
-                min_h_gas=min_h_gas,
-                pdas_iters=iters,
-                kkt_residual=kkt_res,
-                mq2_escape_active=mq2_escape_active,
-                mq2_escape_target=mq2_escape_target,
-                solve_time_ms=solve_ms,
-                lateral_singularity=sing_max,
-                nonfinite_input=nonfinite_repaired,
+            return self._filter_probe(
+                v_nom, w_nom, t0, A, b_vec, p_vec, min_h_static, min_h_dynamic, min_h_gas, mq2_escape_active,
+                mq2_escape_target, nonfinite_repaired, v_eff, w_eff, u_nom_buf, u_lo_step, v_min_step, sing_max
             )
 
+        (
+            u_lo_use, u_hi_use, has_nom_viol, w_eff, u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act
+        ) = self._filter_solve(
+            dt, suppress_tangential_steer, now_sec, A, b_vec, p_vec, min_h_static, min_h_dynamic, mq2_escape_active,
+            v_eff, w_eff, u_nom_buf, u_lo_step, v_min_step, sing_max
+        )
+
+        self._last_A = A
+        self._last_b = b_vec
+        self._last_u_lo = u_lo_use.copy()
+        self._last_u_hi = u_hi_use.copy()
+
+        solve_ms = (time.perf_counter() - t0) * 1000.0
+        v_out = float(u_opt[0])
+        w_out = float(u_opt[1])
+        if update_stats:
+            if v_out < -self.chatter_deadband_mps:
+                self._rev_hyst_ticks = self.reverse_hysteresis_ticks
+            elif self._rev_hyst_ticks > 0:
+                self._rev_hyst_ticks -= 1
+            if not has_nom_viol and min_h_dynamic >= 0.15:
+                self._last_tan_sign = 0.0
+        interv_norm = math.hypot(v_out - float(v_nom), w_out - float(w_nom))
+        intervened = (interv_norm > 1e-4) or mq2_escape_active
+
+        res = CBFResult(
+            v=v_out,
+            w=w_out,
+            v_nom=v_eff,
+            w_nom=w_eff,
+            intervened=intervened,
+            intervention_norm=interv_norm,
+            num_constraints=int(A.shape[0]),
+            num_active_constraints=n_act,
+            max_slack=max_slack,
+            sum_slack_sq=sum_slack_sq,
+            min_h_static=min_h_static,
+            min_h_dynamic=min_h_dynamic,
+            min_h_gas=min_h_gas,
+            pdas_iters=iters,
+            kkt_residual=kkt_res,
+            mq2_escape_active=mq2_escape_active,
+            mq2_escape_target=mq2_escape_target,
+            solve_time_ms=solve_ms,
+            lateral_singularity=sing_max,
+            nonfinite_input=nonfinite_repaired,
+        )
+
+        if update_stats:
+            self._update_chatter_stats(res)
+        return res
+
+    def _filter_probe(
+        self,
+        v_nom: float,
+        w_nom: float,
+        t0: float,
+        A: np.ndarray,
+        b_vec: np.ndarray,
+        p_vec: np.ndarray,
+        min_h_static: float,
+        min_h_dynamic: float,
+        min_h_gas: float,
+        mq2_escape_active: bool,
+        mq2_escape_target: Optional[Tuple[float, float]],
+        nonfinite_repaired: bool,
+        v_eff: float,
+        w_eff: float,
+        u_nom_buf: np.ndarray,
+        u_lo_step: np.ndarray,
+        v_min_step: float,
+        sing_max: float,
+    ) -> CBFResult:
+        """update_stats=False: solve the QP with the stateless angular weight, leaving the step statistics alone."""
+        ww_stateless = self.w_w
+        if sing_max > 0.0 and A.shape[0] > 0:
+            v_clip = self.v_max if v_eff > self.v_max else (v_min_step if v_eff < v_min_step else v_eff)
+            w_clip = self.w_max if w_eff > self.w_max else (-self.w_max if w_eff < -self.w_max else w_eff)
+            u_nom_buf[0] = v_clip
+            u_nom_buf[1] = w_clip
+            if bool((A @ u_nom_buf > b_vec).any()):
+                ww_stateless = self.w_w + 0.60 * sing_max
+                u_nom_buf[0] = v_eff
+                u_nom_buf[1] = (self.w_w * w_eff) / ww_stateless
+            else:
+                u_nom_buf[0] = v_eff
+                u_nom_buf[1] = w_eff
+        u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act = solve_soft_cbf_qp_pdas(
+            u_nom=u_nom_buf,
+            A=A,
+            b=b_vec,
+            p_delta=p_vec,
+            w_v=self.w_v,
+            w_w=ww_stateless,
+            u_lo=u_lo_step,
+            u_hi=self._u_hi,
+            max_iters=self.max_pdas_iters,
+            kkt_tol=self.kkt_tol,
+        )
+        self._last_A = A
+        self._last_b = b_vec
+        self._last_u_lo = u_lo_step.copy()
+        self._last_u_hi = self._u_hi.copy()
+        solve_ms = (time.perf_counter() - t0) * 1000.0
+        v_out = float(u_opt[0])
+        w_out = float(u_opt[1])
+        interv_norm = math.hypot(v_out - float(v_nom), w_out - float(w_nom))
+        intervened = (interv_norm > 1e-4) or mq2_escape_active
+        return CBFResult(
+            v=v_out,
+            w=w_out,
+            v_nom=v_eff,
+            w_nom=w_eff,
+            intervened=intervened,
+            intervention_norm=interv_norm,
+            num_constraints=int(A.shape[0]),
+            num_active_constraints=n_act,
+            max_slack=max_slack,
+            sum_slack_sq=sum_slack_sq,
+            min_h_static=min_h_static,
+            min_h_dynamic=min_h_dynamic,
+            min_h_gas=min_h_gas,
+            pdas_iters=iters,
+            kkt_residual=kkt_res,
+            mq2_escape_active=mq2_escape_active,
+            mq2_escape_target=mq2_escape_target,
+            solve_time_ms=solve_ms,
+            lateral_singularity=sing_max,
+            nonfinite_input=nonfinite_repaired,
+        )
+
+    def _filter_solve(
+        self,
+        dt: Optional[float],
+        suppress_tangential_steer: bool,
+        now_sec: Optional[float],
+        A: np.ndarray,
+        b_vec: np.ndarray,
+        p_vec: np.ndarray,
+        min_h_static: float,
+        min_h_dynamic: float,
+        mq2_escape_active: bool,
+        v_eff: float,
+        w_eff: float,
+        u_nom_buf: np.ndarray,
+        u_lo_step: np.ndarray,
+        v_min_step: float,
+        sing_max: float,
+    ) -> Tuple[np.ndarray, np.ndarray, bool, float, np.ndarray, int, float, float, float, int]:
+        """Input bounds, the nominal-violation test and the PDAS QP solve of one updating control step."""
         u_lo_use = u_lo_step
         u_hi_use = self._u_hi
         wv_use = self.w_v
@@ -2079,51 +2177,7 @@ class DiscreteSoftCBFShield:
                 max_iters=self.max_pdas_iters,
                 kkt_tol=self.kkt_tol,
             )
-
-        self._last_A = A
-        self._last_b = b_vec
-        self._last_u_lo = u_lo_use.copy()
-        self._last_u_hi = u_hi_use.copy()
-
-        solve_ms = (time.perf_counter() - t0) * 1000.0
-        v_out = float(u_opt[0])
-        w_out = float(u_opt[1])
-        if update_stats:
-            if v_out < -self.chatter_deadband_mps:
-                self._rev_hyst_ticks = self.reverse_hysteresis_ticks
-            elif self._rev_hyst_ticks > 0:
-                self._rev_hyst_ticks -= 1
-            if not has_nom_viol and min_h_dynamic >= 0.15:
-                self._last_tan_sign = 0.0
-        interv_norm = math.hypot(v_out - float(v_nom), w_out - float(w_nom))
-        intervened = (interv_norm > 1e-4) or mq2_escape_active
-
-        res = CBFResult(
-            v=v_out,
-            w=w_out,
-            v_nom=v_eff,
-            w_nom=w_eff,
-            intervened=intervened,
-            intervention_norm=interv_norm,
-            num_constraints=int(A.shape[0]),
-            num_active_constraints=n_act,
-            max_slack=max_slack,
-            sum_slack_sq=sum_slack_sq,
-            min_h_static=min_h_static,
-            min_h_dynamic=min_h_dynamic,
-            min_h_gas=min_h_gas,
-            pdas_iters=iters,
-            kkt_residual=kkt_res,
-            mq2_escape_active=mq2_escape_active,
-            mq2_escape_target=mq2_escape_target,
-            solve_time_ms=solve_ms,
-            lateral_singularity=sing_max,
-            nonfinite_input=nonfinite_repaired,
-        )
-
-        if update_stats:
-            self._update_chatter_stats(res)
-        return res
+        return u_lo_use, u_hi_use, has_nom_viol, w_eff, u_opt, iters, kkt_res, max_slack, sum_slack_sq, n_act
 
     def _advance_tick_clock(self, now_sec: Optional[float], dt: Optional[float]) -> bool:
         """
