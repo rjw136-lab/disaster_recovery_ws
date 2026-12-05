@@ -155,7 +155,7 @@ SIGNATURES: Dict[str, str] = {
         "(rx, ry, rth, semantic_obstacles=None, semantic_hazards=None)"
     ),
     "rl_context_policy.ContextRLStudentPolicy.reset": "(self)",
-    "rl_context_policy._wrap_angle": "(a)",
+    "rl_context_policy._wrap_angle": "(angle)",
     "rl_context_policy.compute_flat_input_dim": "(patch_channels=1)",
     "rl_context_policy.compute_homotopy_blend": (
         "(v_base, w_base, v_rl, w_rl, alpha_rl, ch123_peak, v_min=-0.1, v_max=0.2, w_max=0.65)"
@@ -331,3 +331,8 @@ def test_s3_torch_free_import_and_inference() -> None:
     assert [row[0] for row in robot["outputs"][10:]] == ["onnx", "fallback"]
     assert robot["outputs"] == full["outputs"]
     assert math.isfinite(float.fromhex(robot["outputs"][0][2]))
+
+
+def test_rl_wrap_angle_is_the_recovery_math_function() -> None:
+    from disaster_recovery import recovery_math, rl_context_policy
+    assert rl_context_policy._wrap_angle is recovery_math.normalize_angle
