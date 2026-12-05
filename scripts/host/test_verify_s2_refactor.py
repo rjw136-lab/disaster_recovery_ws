@@ -137,3 +137,28 @@ def test_compare_noise_trim_keeps_three_runs_of_each_side(tmp_path: Path,
                            "--noise-trim", "1")
     assert status == 1
     assert "--noise-trim 1 must leave three runs at least on each side" in out
+
+
+def test_compare_gate_modules_limits_the_time_check_to_their_targets(tmp_path: Path,
+                                                                     capsys: "pytest.CaptureFixture[str]") -> None:
+    ref = _replay(tmp_path, "ref")
+    args = ["--ref", ref, "--base", *_runs(tmp_path, "b"), "--cand", *_runs(tmp_path, "c", {FILTER: 1.04})]
+    status, out = _compare(capsys, *args, "--gate-modules", "local_grid_planner")
+    assert status == 0, out
+    assert "time limit gates the targets of: local_grid_planner" in out
+    assert _row(out, FILTER).endswith("+4.00  above 3.0 %, not gated")
+    status, out = _compare(capsys, *args, "--gate-modules", "cbf_safety_shield", "local_grid_planner")
+    assert status == 1
+    assert _row(out, FILTER).endswith("+4.00  REGRESSION > 3.0 %")
+    status, out = _compare(capsys, *args, "--gate-modules")
+    assert status == 0, out
+    assert "time limit gates the targets of: no module" in out
+
+
+def test_compare_gate_modules_refuses_an_unknown_module(tmp_path: Path,
+                                                        capsys: "pytest.CaptureFixture[str]") -> None:
+    ref = _replay(tmp_path, "ref")
+    status, out = _compare(capsys, "--ref", ref, "--base", *_runs(tmp_path, "b"), "--cand", *_runs(tmp_path, "c"),
+                           "--gate-modules", "recovery_math")
+    assert status == 1
+    assert "--gate-modules: recovery_math has no targets" in out

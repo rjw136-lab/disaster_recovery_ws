@@ -12,7 +12,10 @@ noise is per replay: the median over the targets of the replay's time over its s
 replay runs 1-2 % faster or slower than the next one of the same code, which more repetitions of each call cannot
 remove (#52, Task 4); the median over three replays can, and the noise names a replay the machine moved too far.
 With ``--noise-trim N`` the noise leaves out the N runs of each side farthest from their side: runs the median of
-five cannot follow (#52, Task 17, where one replay in ten ran 1.6 % slow twice in a row).
+five cannot follow (#52, Task 17, where one replay in ten ran 1.6 % slow twice in a row). With ``--gate-modules M ...``
+the time limit holds only for the targets of those modules; the others are listed, and marked when above it. The
+same code reads -0.1 % to +3.3 % against the base from one gate to the next (each candidate tree has its own fixed
+bias, #52, Task 17), so a module the change leaves alone is no evidence of a regression.
 
 capture, replay, lines, coverage and pytest run inside the ROS 2 Humble container (the scenarios need rclpy, and
 digests are only comparable under one numpy); compare, astdiff and splitcheck run anywhere. SRC is a package source
@@ -21,7 +24,7 @@ root, as for verify_rc_refactor.py: the directory that holds ``disaster_recovery
   capture --src SRC --out DIR [--scenario N ...] [--pytest TESTS]  store the targets' calls (DIR/index.json, *.pkl)
   replay --src SRC --capture DIR --out FILE [--repeat 7] [--cov F] digest and median time of every stored call
   compare --ref REF --base B1 B2 [B3 ...] --cand C1 C2 [C3 ...] [--prev P1 P2 [P3 ...] --gain-target T]
-          [--noise-trim N]                                        digests equal REF; time limit, noise, gain
+          [--noise-trim N] [--gate-modules [M ...]]               digests equal REF; time limit, noise, gain
   lines --src SRC --capture DIR --target T [--top 15]             share of a target's time per source line
   coverage --src SRC --tests DIR --out FILE [--floor FILE]        lines of the S2 files the scenarios and tests run
   astdiff --base SRC --cand SRC [--expect-changed K ...] [--allow-missing K ...] [--show]
@@ -616,7 +619,8 @@ def _run_factor(run: Dict[str, float], side: Dict[str, float]) -> float:
 
 
 def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[str]], gain_target: Optional[str],
-                limit_pct: float, gain_pct: float, noise_pct: float, noise_trim: int = 0) -> int:
+                limit_pct: float, gain_pct: float, noise_pct: float, noise_trim: int = 0,
+                gate_modules: Optional[List[str]] = None) -> int:
     sides = {"B": base, "C": cand, "P": prev or []}
     if len(base) < 2 or len(cand) < 2 or (prev is not None and len(prev) < 2):
         print("--base, --cand and --prev take two replays at least each")
@@ -624,6 +628,11 @@ def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[
     if noise_trim < 0 or (noise_trim > 0 and any(len(files) - noise_trim < 3 for files in sides.values() if files)):
         print(f"--noise-trim {noise_trim} must leave three runs at least on each side")
         return 1
+    modules = {target[0] for target in TARGETS}
+    for module in gate_modules or []:
+        if module not in modules:
+            print(f"--gate-modules: {module} has no targets (modules: {', '.join(sorted(modules))})")
+            return 1
     if gain_target is not None and not prev:
         print("--gain-target needs --prev P1 P2 ...")
         return 1
@@ -645,6 +654,8 @@ def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[
                   f"{label} {runs[label].get(key, ('-',))[0][:16]}")
     t = {label: _target_times(recs) for label, recs in runs.items()}
     side_t = {side: _side_times([t[label] for label in labels]) for side, labels in members.items()}
+    if gate_modules is not None:
+        print(f"time limit gates the targets of: {', '.join(gate_modules) or 'no module'}")
     header = f"{'target':<70} {'base us':>10} {'cand us':>10} {'delta %':>8}"
     print(header + (f" {'prev us':>10} {'gain %':>7}" if prev else ""))
     for target in TARGET_KEYS:
@@ -656,9 +667,11 @@ def cmd_compare(ref: str, base: List[str], cand: List[str], prev: Optional[List[
         if prev:
             tp = side_t["P"][target]
             row += f" {tp / 1e3:>10.1f} {100.0 * (1.0 - tc / tp):>+7.2f}"
-        if delta > limit_pct / 100.0:
+        if delta > limit_pct / 100.0 and (gate_modules is None or target.split(".", 1)[0] in gate_modules):
             status = 1
             row += f"  REGRESSION > {limit_pct} %"
+        elif delta > limit_pct / 100.0:
+            row += f"  above {limit_pct} %, not gated"
         print(row)
     factors = {label: _run_factor(t[label], side_t[side]) for side, labels in members.items() for label in labels}
     print("run factor - 1 (median over the targets of t_run / t_side - 1): "
@@ -1022,6 +1035,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--gain-pct", type=float, default=5.0)
     p.add_argument("--noise-pct", type=float, default=1.5)
     p.add_argument("--noise-trim", type=int, default=0, help="runs of each side left out of the noise check")
+    p.add_argument("--gate-modules", nargs="*", help="modules whose targets the time limit holds for (default: all)")
     p = sub.add_parser("lines")
     p.add_argument("--src", required=True)
     p.add_argument("--capture", required=True)
@@ -1073,7 +1087,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if a.cmd in ("compare", "astdiff", "splitcheck"):
         if a.cmd == "compare":
             return cmd_compare(a.ref, a.base, a.cand, a.prev, a.gain_target, a.limit_pct, a.gain_pct, a.noise_pct,
-                               a.noise_trim)
+                               a.noise_trim, a.gate_modules)
         if a.cmd == "astdiff":
             return cmd_astdiff(os.path.abspath(a.base), os.path.abspath(a.cand), a.expect_changed, a.allow_missing,
                                a.show)
