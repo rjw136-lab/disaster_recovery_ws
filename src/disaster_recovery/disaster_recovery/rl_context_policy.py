@@ -38,9 +38,13 @@ PATCH_SIZE = 12
 PATCH_SPAN_M = 1.8
 FLAT_INPUT_DIM = HISTORY_LEN * STEP_FEAT_DIM + PATCH_SIZE * PATCH_SIZE  # 544 + 144 = 688
 SEMANTIC_PATCH_CHANNELS = 3
-SEMANTIC_FLAT_INPUT_DIM = HISTORY_LEN * STEP_FEAT_DIM + SEMANTIC_PATCH_CHANNELS * PATCH_SIZE * PATCH_SIZE  # 544 + 432 = 976
+SEMANTIC_FLAT_INPUT_DIM = (
+    HISTORY_LEN * STEP_FEAT_DIM + SEMANTIC_PATCH_CHANNELS * PATCH_SIZE * PATCH_SIZE
+)  # 544 + 432 = 976
 PHASE4_PATCH_CHANNELS = 4
-PHASE4_FLAT_INPUT_DIM = HISTORY_LEN * STEP_FEAT_DIM + PHASE4_PATCH_CHANNELS * PATCH_SIZE * PATCH_SIZE  # 544 + 576 = 1120
+PHASE4_FLAT_INPUT_DIM = (
+    HISTORY_LEN * STEP_FEAT_DIM + PHASE4_PATCH_CHANNELS * PATCH_SIZE * PATCH_SIZE
+)  # 544 + 576 = 1120
 
 TB3_MIN_V = -0.10
 TB3_MAX_V = 0.20
@@ -392,8 +396,8 @@ class ContextRLStudentPolicy:
               r_span = max(0.75 * haz_r, 0.12)
               val_haz = clip(1.0 - clip(dist - r_inner, min=0.0) / r_span, 0.0, 1.0)
         """
-        ch1 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
-        ch2 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
+        ch1: np.ndarray = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
+        ch2: np.ndarray = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
 
         c = float(math.cos(rth))
         s = float(math.sin(rth))
@@ -467,7 +471,7 @@ class ContextRLStudentPolicy:
         angle_increment: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         feat = np.zeros(STEP_FEAT_DIM, dtype=np.float32)
-        ch0 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
+        ch0: np.ndarray = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
         half = 0.5 * PATCH_SPAN_M
         cell_res = PATCH_SPAN_M / PATCH_SIZE
 
@@ -516,7 +520,8 @@ class ContextRLStudentPolicy:
                     latched_bins[s] = True
                     near_latch_ttl[s] -= 1
 
-            # Fill remaining unlatched invalid bins conservatively from nearest valid adjacent bins (or 0.12 if all invalid)
+            # Fill remaining unlatched invalid bins conservatively from nearest valid adjacent bins (or 0.12 if all
+            # invalid)
             all_invalid = not bool(np.any(bin_has_known))
             if all_invalid:
                 for s in range(24):
