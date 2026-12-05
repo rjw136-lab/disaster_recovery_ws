@@ -883,6 +883,7 @@ class ProposedRecoveryPlanner:
         self._side_pin_since: Optional[float] = None
         self._side_pin_x: float = 0.0
         self._side_pin_y: float = 0.0
+        self._side_pin_far: float = 0.0
         self._osc_hist: Deque[Tuple[float, float, float, float, float, float]] = collections.deque(maxlen=80)
         self._escape_stall_since: Optional[float] = None
         self._escape_stall_xy: Optional[Tuple[float, float]] = None
@@ -931,6 +932,7 @@ class ProposedRecoveryPlanner:
         self._side_pin_since = None
         self._side_pin_x = 0.0
         self._side_pin_y = 0.0
+        self._side_pin_far = 0.0
         self._osc_hist.clear()
         self._escape_stall_since = None
         self._escape_stall_xy = None
@@ -1750,10 +1752,20 @@ class ProposedRecoveryPlanner:
                     self._side_pin_since = now_sec
                     self._side_pin_x = rx
                     self._side_pin_y = ry
-                elif math.hypot(rx - self._side_pin_x, ry - self._side_pin_y) >= 0.24:
-                    self._side_pin_since = now_sec
-                    self._side_pin_x = rx
-                    self._side_pin_y = ry
+                    self._side_pin_far = 0.0
+                else:
+                    pin_disp = math.hypot(rx - self._side_pin_x, ry - self._side_pin_y)
+                    if pin_disp >= 0.24:
+                        self._side_pin_since = now_sec
+                        self._side_pin_x = rx
+                        self._side_pin_y = ry
+                        self._side_pin_far = 0.0
+                    elif pin_disp >= self._side_pin_far + 0.03:
+                        # #53: 3 cm of new ground restarts the pin time: a steady creep down to 1 cm/s (1.2 cm/s under
+                        # a CBF lock, below the 4.5 s watchdog's 1.3 cm/s) is progress; rocking inside its first swing
+                        # gains none and still pins
+                        self._side_pin_since = now_sec
+                        self._side_pin_far = pin_disp
             else:
                 self._side_pin_since = None
 
@@ -1998,15 +2010,16 @@ class ProposedRecoveryPlanner:
                     self._escape_turn_dir = 1.0 if eff_left >= eff_right else -1.0
                 elif self._escape_escalation_level >= 2 and abs(eff_left - eff_right) < 0.06:
                     self._escape_turn_dir = -self._escape_turn_dir
+                if (
+                    self._escape_escalation_level >= 2
+                    and len(waypoint_stack) > 1
+                    and waypoint_stack[-1].distance_to(rx, ry) < 0.85
+                ):
+                    # #53: one breadcrumb per escalation, not one on every tick after escalation 2
+                    waypoint_stack.pop()
+                    self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 8.0)
 
         self.last_escape_escalated = self._escape_escalation_level >= 1
-        if (
-            self._escape_escalation_level >= 2
-            and len(waypoint_stack) > 1
-            and waypoint_stack[-1].distance_to(rx, ry) < 0.85
-        ):
-            waypoint_stack.pop()
-            self._no_shortcut_until = max(self._no_shortcut_until, now_sec + 8.0)
 
         if elapsed < self._escape_reverse_dur and (not rear_blocked) and self._escape_escalation_level == 0:
             if self.phase2b_mode and self._repeat_escape_count >= 2:

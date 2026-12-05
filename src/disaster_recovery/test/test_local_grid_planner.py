@@ -1096,25 +1096,124 @@ def test_step_escape_stall_escalation():
 def test_step_phase2b_repeat_escape_slow_reverse():
     """#52: Phase 2-B after two repeated escapes.
 
-    (a) At escalation 2 the stack top 0.7 m away is popped and shortcuts are banned for 8 s.
+    (a) The stall that escalates 1 -> 2 pops the stack top 0.7 m away and bans shortcuts for 8 s (#53: only on the
+    escalating tick; both sides open and equal, the turn reverses).
     (b) At escalation 0 with the rear open the reverse phase runs at -0.09 m/s instead of -0.14 m/s.
     """
-    def escaping(level):
+    def escaping(level, stalled_since=None):
         planner = ProposedRecoveryPlanner(phase2b_mode=True)
         planner._repeat_escape_count, planner._escape_escalation_level = 2, level
         planner._escape_start, planner._escape_until = 20.0, 22.0
+        if stalled_since is not None:
+            planner._escape_stall_since, planner._escape_stall_xy = stalled_since, (1.0, 0.0)
+            planner._escape_stall_th = 0.0
         stack = collections.deque([Waypoint(0.0, 0.0, 0.0), Waypoint(1.7, 0.0, 0.0)])
         result = _tick(planner, stack, 20.0, rx=1.0, scan=_sector_scan(1.8, 1.8, 1.8, 1.8), start_pose=stack[0])
         return planner, stack, result
 
-    planner, stack, result = escaping(2)
-    _check_tick(result, "ESCAPE", 0.06, 0.65, None)
+    planner, stack, result = escaping(1, stalled_since=19.2)
+    _check_tick(result, "ESCAPE", 0.06, -0.65, None)
+    assert planner._escape_escalation_level == 2
     assert len(stack) == 1
     assert planner._no_shortcut_until == _pinned(28.0)
 
     planner, stack, result = escaping(0)
     _check_tick(result, "ESCAPE", -0.09, 0.2, None)
     assert len(stack) == 2
+
+
+def test_step_escape_pops_one_breadcrumb_per_escalation():
+    """#53: the tick that reaches escalation 2 pops the stack top once; later ticks at that level pop nothing.
+
+    The robot stalls at (1.0, 0) with breadcrumbs 0.6, 0.7 and 0.9 m ahead (none inside the 0.55 m reach prune).
+    The escalating tick drops the 0.6 m top. The next two ticks, still at escalation 2 with the stall timer just
+    restarted, used to drop the 0.7 m breadcrumb as well (and stop only at 0.9 m > 0.85 m); they must keep it.
+    """
+    planner = ProposedRecoveryPlanner()
+    home = Waypoint(-1.0, 0.0, 0.0)
+    stack = collections.deque([home, Waypoint(1.9, 0.0, 0.0), Waypoint(1.7, 0.0, 0.0), Waypoint(1.6, 0.0, 0.0)])
+    scan = _sector_scan(1.8, 1.8, 1.8, 1.8)
+    planner._escape_start, planner._escape_until = 9.0, 11.5
+    planner._escape_escalation_level = 1
+    planner._escape_stall_since, planner._escape_stall_xy, planner._escape_stall_th = 9.2, (1.0, 0.0), 0.0
+
+    assert _tick(planner, stack, 10.0, rx=1.0, scan=scan, start_pose=home)[0] == "ESCAPE"
+    assert planner._escape_escalation_level == 2
+    assert [wp.x for wp in stack] == [-1.0, 1.9, 1.7]
+    for now in (10.1, 10.2):
+        assert _tick(planner, stack, now, rx=1.0, scan=scan, start_pose=home)[0] == "ESCAPE"
+        assert planner._escape_escalation_level == 2
+        assert [wp.x for wp in stack] == [-1.0, 1.9, 1.7]
+
+
+def _first_escape_in_corridor(half, speed_at, cbf_max_slack, ticks=80):
+    """Drive along walls at y = +-half m, heading +x, at speed_at(tick) m/s whatever the planner commands.
+
+    The planner has the real robot's settings (recovery_params_real.yaml: 4 cm cells, 0.095 m inflation, a 4.5 s
+    unstuck window, 0.06 m minimum displacement, Phase 2-B); the robot moves as if the shield or the motors held it
+    to that speed. Breadcrumbs lie ahead every 0.6 m, home 3.6 m ahead. Returns (seconds, stuck reason) of the
+    first ESCAPE tick, or None after `ticks` ticks at 10 Hz.
+    """
+    planner = ProposedRecoveryPlanner(size_m=6.0, resolution_m=0.04, inflation_radius_m=0.095,
+                                      unstuck_window_sec=4.5, unstuck_min_disp_m=0.06, phase2b_mode=True)
+    xs = np.arange(-1.0, 4.0, 0.02)
+    walls = np.concatenate([np.column_stack([xs, np.full_like(xs, half)]),
+                            np.column_stack([xs, np.full_like(xs, -half)])])
+    home = Waypoint(3.6, 0.0, 0.0)
+    stack = collections.deque([home] + [Waypoint(x, 0.0, 0.0) for x in (3.0, 2.4, 1.8, 1.2, 0.6)])
+    rx = 0.0
+    for k in range(ticks):
+        rel = walls - np.array([rx, 0.0])
+        scan = rel[np.hypot(rel[:, 0], rel[:, 1]) < 3.4].astype(np.float32)
+        tag = _tick(planner, stack, 10.0 + 0.1 * k, rx=rx, scan=scan, start_pose=home,
+                    cbf_intervened=cbf_max_slack > 0.0, cbf_max_slack=cbf_max_slack,
+                    applied_v=speed_at(k), applied_w=0.0)[0]
+        if tag == "ESCAPE":
+            return round(0.1 * k, 1), planner.last_stuck_reason
+        rx += 0.1 * speed_at(k)
+    return None
+
+
+@pytest.mark.parametrize("half, cbf_max_slack", [(0.14, 0.0), (0.15, 0.01)])
+def test_side_pin_spares_steady_creep_in_narrow_corridor(half, cbf_max_slack):
+    """#53: creeping steadily at 0.04 m/s through a 0.28 m corridor, or a 0.30 m one under a CBF lock, is progress.
+
+    The side pin used to demand 0.22 m within 3.0 s (2.5 s under a CBF lock), a 0.073 m/s (0.088 m/s) floor, and
+    reversed this creep out of the corridor at 3.0 s (2.5 s). Over 8 s the robot covers 0.32 m and never escapes.
+    """
+    assert _first_escape_in_corridor(half, lambda k: 0.04, cbf_max_slack) is None
+
+
+@pytest.mark.parametrize("half, cbf_max_slack, pin_sec", [(0.14, 0.0, 3.0), (0.15, 0.01, 2.5)])
+def test_side_pin_fires_when_creep_stops_in_narrow_corridor(half, cbf_max_slack, pin_sec):
+    """#53: the same creep stopping after 2 s (0.10 m) is a side pin no later than the pin time after the stop.
+
+    The 4.5 s watchdog cannot catch it before 9 s: its first window ends after 0.10 m of travel.
+    """
+    escape = _first_escape_in_corridor(half, lambda k: 0.05 if k < 20 else 0.0, cbf_max_slack)
+    assert escape is not None
+    assert escape[1] == "SIDE_PIN"
+    assert escape[0] <= 2.0 + pin_sec
+
+
+def test_side_pin_fires_on_bounded_reciprocation():
+    """#53: rocking +-0.07 m (2 s period) beside a wall 0.12 m away gains no ground after its first swing.
+
+    The 2026-12-01 field stall rocked like this, up to 0.12 m net within a 3 s window, for about 27 s. The side pin
+    must fire by 4 s, 3.0 s after the swing's farthest gain; restarting the pin on every 0.06 m of motion would
+    restart it on every swing and never fire.
+    """
+    planner = ProposedRecoveryPlanner()
+    fired = None
+    for k in range(60):
+        t = 0.1 * k
+        rx = 1.0 + 0.07 * math.sin(math.pi * t)
+        side_pin = planner._step_stuck_detectors(rx, 0.0, 100.0 + t, 0.0, 0.0, 1.0, 0.12)[3]
+        if side_pin:
+            fired = t
+            break
+    assert fired is not None
+    assert fired <= 4.0
 
 
 def test_step_front_contact_reason():
