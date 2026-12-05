@@ -365,15 +365,16 @@ class RollingLocalGrid:
         inf_f = np.float32(1e9)
         d2_init = np.where(raw_occ, np.float32(0.0), inf_f)
         d2_y = d2_init.copy()
+        # Each pass adds k^2 once over the whole grid; both shifts read slices of that one sum.
         for dy in range(1, search_r + 1):
-            dy2 = np.float32(dy * dy)
-            np.minimum(d2_y[:, dy:], d2_init[:, :-dy] + dy2, out=d2_y[:, dy:])
-            np.minimum(d2_y[:, :-dy], d2_init[:, dy:] + dy2, out=d2_y[:, :-dy])
+            d2_plus = d2_init + np.float32(dy * dy)
+            np.minimum(d2_y[:, dy:], d2_plus[:, :-dy], out=d2_y[:, dy:])
+            np.minimum(d2_y[:, :-dy], d2_plus[:, dy:], out=d2_y[:, :-dy])
         out_d2 = d2_y.copy()
         for dx in range(1, search_r + 1):
-            dx2 = np.float32(dx * dx)
-            np.minimum(out_d2[dx:, :], d2_y[:-dx, :] + dx2, out=out_d2[dx:, :])
-            np.minimum(out_d2[:-dx, :], d2_y[dx:, :] + dx2, out=out_d2[:-dx, :])
+            d2_plus = d2_y + np.float32(dx * dx)
+            np.minimum(out_d2[dx:, :], d2_plus[:-dx, :], out=out_d2[dx:, :])
+            np.minimum(out_d2[:-dx, :], d2_plus[dx:, :], out=out_d2[:-dx, :])
 
         hard_blocked |= out_d2 <= hard_lim_sq
         if compute_soft:
