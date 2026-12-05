@@ -1288,3 +1288,25 @@ def test_cost_maps_rare_branches():
     )
     assert flags == (0, True, 500)
     assert soft == _pinned((1542.1336669921875, 3.799999952316284))
+
+
+@pytest.mark.parametrize("phase2b", [False, True])
+def test_update_scan_gives_the_same_grids_whatever_their_memory_layout(phase2b: bool) -> None:
+    # update_scan writes the ray-carved cells through flat views of the grids (#52, Task 19): grids that are not
+    # C-contiguous must come out of it bit for bit as C-contiguous ones do, across a recenter too.
+    angles = np.linspace(-math.pi, math.pi, 90, endpoint=False)
+    ranges = 0.6 + 1.4 * (0.5 + 0.5 * np.sin(3.0 * angles))
+    pts = np.column_stack((ranges * np.cos(angles), ranges * np.sin(angles))).astype(np.float32)
+    grids = [RollingLocalGrid(size_m=6.0, resolution_m=0.10, inflation_radius_m=0.15, phase2b_mode=phase2b)
+             for _ in range(2)]
+    for grid in grids:
+        grid.update_scan(0.0, 0.0, 0.0, pts)
+    grids[1].occ = np.asfortranarray(grids[1].occ)
+    grids[1].observed_free = np.asfortranarray(grids[1].observed_free)
+    for rx, ry, rth in ((0.05, 0.0, 0.1), (0.4, 0.3, 0.5), (0.45, 0.3, 0.6)):
+        for grid in grids:
+            grid.update_scan(rx, ry, rth, pts)
+    for name in ("occ", "observed_free"):
+        c_grid, other = getattr(grids[0], name), getattr(grids[1], name)
+        assert other.dtype == c_grid.dtype == np.float32
+        assert other.tobytes() == c_grid.tobytes()

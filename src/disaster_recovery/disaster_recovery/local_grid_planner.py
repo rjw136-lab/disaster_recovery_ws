@@ -255,10 +255,15 @@ class RollingLocalGrid:
             iy_f = np.floor(ray_y / self.res).astype(np.int32) - self.origin_iy
 
             mask = (ix_f >= 0) & (ix_f < self.n) & (iy_f >= 0) & (iy_f < self.n)
-            ix_v = ix_f[mask]
-            iy_v = iy_f[mask]
-            self.observed_free[ix_v, iy_v] = 1.0
-            self.occ[ix_v, iy_v] *= carve_decay
+            # One flat index serves both writes; numpy would derive it from the (ix, iy) pairs once per write.
+            # reshape(-1) is a view only of a C-contiguous grid, which every grid made here is; one set from outside
+            # is made so.
+            if not (self.occ.flags.c_contiguous and self.observed_free.flags.c_contiguous):
+                self.occ = np.ascontiguousarray(self.occ)
+                self.observed_free = np.ascontiguousarray(self.observed_free)
+            cells = ix_f[mask] * self.n + iy_f[mask]
+            self.observed_free.reshape(-1)[cells] = 1.0
+            self.occ.reshape(-1)[cells] *= carve_decay
 
         # Mark robot center cell as observed free
         sx, sy = self.world_to_grid(rx, ry)
