@@ -15,10 +15,13 @@ import collections
 import heapq
 import math
 import time
-from typing import Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, List, Optional, Sequence, Tuple, cast
 import numpy as np
 
 from disaster_recovery.dynamic_tracker import predict_track_trajectory
+
+_AstarResult = Tuple[Optional[List[Tuple[int, int]]], Optional[int]]
+_CostMaps = Tuple[np.ndarray, np.ndarray]
 
 
 def _normalize_angle(angle: float) -> float:
@@ -65,8 +68,8 @@ class RollingLocalGrid:
         self.phase2b_mode = bool(phase2b_mode)
         self.enable_spatiotemporal_dynamic_control = bool(enable_spatiotemporal_dynamic_control)
 
-        self.occ = np.zeros((self.n, self.n), dtype=np.float32)
-        self.observed_free = np.zeros((self.n, self.n), dtype=np.float32)
+        self.occ: np.ndarray = np.zeros((self.n, self.n), dtype=np.float32)
+        self.observed_free: np.ndarray = np.zeros((self.n, self.n), dtype=np.float32)
         self.initialized = False
         self.origin_ix = 0
         self.origin_iy = 0
@@ -101,14 +104,15 @@ class RollingLocalGrid:
         self.origin_ix = 0
         self.origin_iy = 0
         self._last_axial_band_active = False
-        self._last_axial_core_mask: Optional[np.ndarray] = None
+        self._last_axial_core_mask = None
 
     def sync_icp_correction(
         self,
         old_corr: Tuple[float, float, float],
         new_corr: Tuple[float, float, float],
     ) -> None:
-        """Inverse-warp occupancy & observed_free grids across a waypoint-ICP correction jump delta_T = T_new * T_old^-1."""
+        """Inverse-warp occupancy & observed_free grids across a waypoint-ICP correction jump
+        delta_T = T_new * T_old^-1."""
         if not self.initialized:
             return
         ox, oy, oth = float(old_corr[0]), float(old_corr[1]), float(old_corr[2])
@@ -214,7 +218,8 @@ class RollingLocalGrid:
         c = math.cos(rth)
         s = math.sin(rth)
 
-        # In Phase 2-B, also ray-carve occupancy along open max-range rays (without marking unscanned space as observed_free)
+        # In Phase 2-B, also ray-carve occupancy along open max-range rays (without marking unscanned space as
+        # observed_free)
         if self.phase2b_mode and raw_ranges is not None and len(raw_ranges) >= 36:
             rr = np.asarray(raw_ranges[::2], dtype=np.float32)
             n_sub = len(rr)
@@ -250,7 +255,8 @@ class RollingLocalGrid:
             max_steps = int(math.ceil(min(3.5, float(np.max(d_r))) / (self.res * 0.9)))
             step_cap = 110 if self.phase2b_mode else 40
             max_steps = max(2, min(max_steps, step_cap))
-            fracs = np.linspace(0.06, 0.90 if self.phase2b_mode else 0.88, max_steps, dtype=np.float32)[:, None]  # (K, 1)
+            fracs = np.linspace(0.06, 0.90 if self.phase2b_mode else 0.88, max_steps,
+                                dtype=np.float32)[:, None]  # (K, 1)
 
             ray_x = rx + fracs * (wx_r[None, :] - rx)
             ray_y = ry + fracs * (wy_r[None, :] - ry)
@@ -288,10 +294,10 @@ class RollingLocalGrid:
         tight: bool = False,
         semantic_obstacles: Optional[Sequence[Tuple[float, float, float]]] = None,
         semantic_hazards: Optional[Sequence[Tuple[float, float, float]]] = None,
-        dynamic_obstacles: Optional[Sequence[object]] = None,
+        dynamic_obstacles: Optional[Sequence[Any]] = None,
         reuse_soft_cost: Optional[np.ndarray] = None,
         path_dir: Optional[Tuple[float, float]] = None,
-        waypoint_list: Optional[Sequence[object]] = None,
+        waypoint_list: Optional[Sequence[Any]] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Return (hard_blocked bool[N,N], soft_cost float32[N,N]) with optional Ch1/Ch2/dynamic A* costs."""
         raw_occ = self.occ >= 0.45
@@ -303,7 +309,7 @@ class RollingLocalGrid:
                     raw_occ[vix, viy] = True
         hard_blocked = np.zeros((self.n, self.n), dtype=bool)
         compute_soft = reuse_soft_cost is None
-        soft_cost = np.zeros((self.n, self.n), dtype=np.float32) if compute_soft else reuse_soft_cost
+        soft_cost = cast(np.ndarray, np.zeros((self.n, self.n), dtype=np.float32) if compute_soft else reuse_soft_cost)
 
         out_d2: Optional[np.ndarray] = None
         cbf_clear_m = 0.133  # Matches 2-Circle CBF r_safe_static (0.133 m)
@@ -364,7 +370,8 @@ class RollingLocalGrid:
                 if compute_soft:
                     in_soft = d_grid <= soft_r_m
                     if np.any(in_soft):
-                        pen = np.clip(10.0 * (1.0 - np.maximum(d_grid - hard_r_m, 0.0) / 0.16), 0.0, 10.0).astype(np.float32)
+                        pen = np.clip(10.0 * (1.0 - np.maximum(d_grid - hard_r_m, 0.0) / 0.16), 0.0,
+                                      10.0).astype(np.float32)
                         soft_cost[x0:x1, y0:y1] = np.maximum(soft_cost[x0:x1, y0:y1], np.where(in_soft, pen, 0.0))
 
         if compute_soft and semantic_hazards:
@@ -609,10 +616,10 @@ class RollingLocalGrid:
                 for dj in range(-guard_r, guard_r + 1):
                     if di == 0 and dj == 0:
                         continue
-                    gx, gy = sx + di, sy + dj
-                    if self.in_bounds(gx, gy) and not raw_occ[gx, gy] and hard_blocked[gx, gy]:
+                    gx_i, gy_i = sx + di, sy + dj
+                    if self.in_bounds(gx_i, gy_i) and not raw_occ[gx_i, gy_i] and hard_blocked[gx_i, gy_i]:
                         if di * di + dj * dj <= guard_r * guard_r:
-                            cell_d2 = float(out_d2[gx, gy]) if out_d2 is not None else float("inf")
+                            cell_d2 = float(out_d2[gx_i, gy_i]) if out_d2 is not None else float("inf")
                             # Allow clearing only if:
                             #   (a) strictly outside CBF r_safe_static (0.133 m) of observed raw_occ
                             #       (e.g., semantic Ch1 halo brushing), OR
@@ -624,9 +631,9 @@ class RollingLocalGrid:
                                 and cell_d2 >= min_phys_d2
                             )
                             if can_clear:
-                                hard_blocked[gx, gy] = False
+                                hard_blocked[gx_i, gy_i] = False
                                 if compute_soft:
-                                    soft_cost[gx, gy] = max(float(soft_cost[gx, gy]), 5.0)
+                                    soft_cost[gx_i, gy_i] = max(float(soft_cost[gx_i, gy_i]), 5.0)
             hard_blocked[sx, sy] = False
 
         return hard_blocked, soft_cost
@@ -786,8 +793,8 @@ class ProposedRecoveryPlanner:
         # A* replan gate: full A* only on period/displacement/waypoint change
         self.replan_period_sec: float = 0.25
         self.replan_displacement_m: float = 0.12
-        self._astar_cache: Optional[Tuple] = None
-        self._astar_cache_maps: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        self._astar_cache: Optional[_AstarResult] = None
+        self._astar_cache_maps: Optional[_CostMaps] = None
         self._astar_cache_tight: bool = False
         self._astar_cache_axial_band: bool = False
         self._astar_cache_axial_core: Optional[np.ndarray] = None
@@ -1178,7 +1185,8 @@ class ProposedRecoveryPlanner:
         free_search_r = max(10, int(round(0.80 / self.grid.res)))
         t_start = time.perf_counter()
         plan_deadline = deadline if deadline is not None else (t_start + 0.035)
-        # Always grant fallback_budget_sec AFTER plan_deadline (previously max(plan_deadline, t_start+fb) == plan_deadline!)
+        # Always grant fallback_budget_sec AFTER plan_deadline (previously max(plan_deadline, t_start+fb) ==
+        # plan_deadline!)
         hard_deadline = plan_deadline + float(fallback_budget_sec)
 
         # Split Pass A into bounded-budget greedy shortcuts vs guaranteed-budget trailing breadcrumbs
@@ -1260,13 +1268,13 @@ class ProposedRecoveryPlanner:
                 break
             wp = waypoint_list[idx]
             goal_ij = self.grid.world_to_grid(wp.x, wp.y)
-            goal_ij = self._nearest_free_cell(
+            free_goal = self._nearest_free_cell(
                 hard_blocked, goal_ij, max_radius_cells=max(6, int(round(0.60 / self.grid.res)))
             )
-            if goal_ij is None:
+            if free_goal is None:
                 continue
             path, _cost = astar_2d(
-                hard_blocked, soft_cost, start_ij, goal_ij,
+                hard_blocked, soft_cost, start_ij, free_goal,
                 max_expansions=astar_budget, deadline=pass_b_deadline,
                 heuristic_weight=astar_hw,
                 hard_flat=hard_flat, soft_flat=soft_flat,
@@ -1624,7 +1632,8 @@ class ProposedRecoveryPlanner:
                 self.last_stuck_reason = "DISP"
 
             self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
-            if self._last_escape_xy is not None and math.hypot(rx - self._last_escape_xy[0], ry - self._last_escape_xy[1]) < 0.35:
+            if (self._last_escape_xy is not None
+                    and math.hypot(rx - self._last_escape_xy[0], ry - self._last_escape_xy[1]) < 0.35):
                 self._repeat_escape_count += 1
             else:
                 self._repeat_escape_count = 0
@@ -1795,8 +1804,8 @@ class ProposedRecoveryPlanner:
             and has_confirmed_dyn == self._astar_plan_has_dyn
         )
         if reuse_astar:
-            path_ij, chosen_idx = self._astar_cache
-            hard_blocked, soft_cost = self._astar_cache_maps
+            path_ij, chosen_idx = cast(_AstarResult, self._astar_cache)
+            hard_blocked, soft_cost = cast(_CostMaps, self._astar_cache_maps)
             self.last_used_tight_pass = self._astar_cache_tight
             self.grid._last_axial_band_active = self._astar_cache_axial_band
             self.grid._last_axial_core_mask = self._astar_cache_axial_core
