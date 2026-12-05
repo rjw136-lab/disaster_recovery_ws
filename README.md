@@ -35,7 +35,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`89/100` (`89.0%`)** · 도착 `94/100` (`94.0%`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 양측 Fisher `p = 3.93×10⁻⁷`, 최종 안정화 후 `p = 1.11×10⁻⁷`, 벽체 필터·HOLD 상한 변경 포함) · Phase 3 Option 2 동적 2대 맵 `4/20` (`20.0%`, `p = 7.53×10⁻⁵`) · 강건성 3대 맵 `22/30` (`73.3%`, `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 측정 · RPi 4 미측정) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 13스위트)** | **`262/263 passed`**<br>(전체 15스위트 `285/288 passed`) | ADS1115 `8` · CBF `103/104` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.262 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `13` · Phase4회귀 `17` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · SemCtrl `4` · SemMapper `18` = `262/263` (구버전 학습/환경 테스트 2건 실패 포함 전체 `285/288`) |
+| **단위 테스트 (핵심 런타임·안전·회귀 15스위트)** | **`291/292 passed`**<br>(전체 17스위트 `314/317 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.262 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `34` · Phase4회귀 `17` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · SemCtrl `4` · SemMapper `18` = `291/292` (구버전 학습/환경 테스트 2건 실패 포함 전체 `314/317`) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -916,15 +916,16 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 13스위트 `262/263 passed` / 전체 15스위트 `285/288 passed`)
+### 5.3 단위 테스트 (핵심 15스위트 `291/292 passed` / 전체 17스위트 `314/317 passed`)
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
-# 핵심 런타임·안전·실주행 회귀 13개 스위트 (262/263 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
+# 핵심 런타임·안전·실주행 회귀 15개 스위트 (291/292 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
 python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_ads1115_mq2.py \
   src/disaster_recovery/test/test_cbf_safety_shield.py \
   src/disaster_recovery/test/test_dynamic_tracker.py \
+  src/disaster_recovery/test/test_dynamic_tracker_ch3_cache.py \
   src/disaster_recovery/test/test_hybrid_recovery.py \
   src/disaster_recovery/test/test_lateral_stall_fixes.py \
   src/disaster_recovery/test/test_lidar_despike.py \
@@ -933,26 +934,29 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_real_field_fixes.py \
   src/disaster_recovery/test/test_recovery_controller_api.py \
   src/disaster_recovery/test/test_recovery_math.py \
+  src/disaster_recovery/test/test_s2_api.py \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 15개 스위트 (285/288 passed; 세부 3건 실패 사유는 아래 표 참조)
+# 전체 17개 스위트 (314/317 passed; 세부 3건 실패 사유는 아래 표 참조)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
 | 테스트 스위트 | 실측 결과 | 주요 검증 범위 |
 | :--- | :---: | :--- |
 | `test_ads1115_mq2.py` | **`8/8 PASS`** | ADS1115 I2C ADC 읽기 · MQ-2 위험도 산출 |
-| `test_cbf_safety_shield.py` | `103/104 passed` | 2-Circle Soft CBF-QP · 감쇠율 계층 · `mq2_escape` 분리 · 초근접 클램프 · `_wrap_angle` 유계 반환 · NaN·inf 입력 안전 정지와 보수적 대체(`#48`) · 가스 플래그 기본값·QP 가중치 검사(`#49`) · `dt`/스캔 각도/오버플로/생성자 경계·`dynamic_max_speed_mps`·MQ-2 가스 중심 탈출·로봇 위/구역 안 타깃 배제·먼 Ch2 구역 오버플로(`#50`) (1건 실패: `test_qp_latency_under_025ms`, 구 예산 `0.25 ms` 경계 변동) |
+| `test_cbf_safety_shield.py` | `107/108 passed` | 2-Circle Soft CBF-QP · 감쇠율 계층 · `mq2_escape` 분리 · 초근접 클램프 · `_wrap_angle` 유계 반환 · NaN·inf 입력 안전 정지와 보수적 대체(`#48`) · 가스 플래그 기본값·QP 가중치 검사(`#49`) · `dt`/스캔 각도/오버플로/생성자 경계·`dynamic_max_speed_mps`·MQ-2 가스 중심 탈출·로봇 위/구역 안 타깃 배제·먼 Ch2 구역 오버플로(`#50`) · 분할 전 특성화: 측방 이탈 CPA 행·로봇 위 동적 장애물·위반 없는 탐사 호출·속도 창 역전(`#52`) (1건 실패: `test_qp_latency_under_025ms`, 구 예산 `0.25 ms` 경계 변동) |
 | `test_dynamic_tracker.py` | **`17/17 PASS`** | 5 Hz/10 Hz CV+Harmonic IMM · 4.5 s 장기 예측 FDE/ADE · `_is_static_wall_fragment` 공선성 필터 · 비유한 각도·자세와 범위 밖 자세 스캔을 놓친 스캔으로 처리(`#50`) |
+| `test_dynamic_tracker_ch3_cache.py` *(신규)* | **`1/1 PASS`** | 명시 시간 지평의 Ch3 외삽 캐시: 같은 시각의 두 번째 `project_ch3`가 첫 호출이 외삽한 상태를 다시 쓰는지(`#52`) |
 | `test_hybrid_recovery.py` | **`13/13 PASS`** | 2D ICP · TD3 · ONNX 추론 지연 · Clearance-Gate · 실차 프로파일 (`marker_size_m=0.10`) · 각도 정규화 4종 O(1)·한 바퀴 비트 동일(`#49`·`#50`) |
 | `test_lateral_stall_fixes.py` *(신규)* | **`57/57 PASS`** | 2-Circle 횡방향 특이점 스윕·수렴 · 회복 광선 래치 해제 · side-pin/진동 5 s 내 탈출 · `enforce_post_deadzone_safety`(행별 재검사) · `[PLANNER_DIAG]` 로그 · v 슬루 상자 정지 보장 · 틱 기억 만료·연속 안전 정지 초기화·제어기 NaN 자세/스캔 안전 정지(실제 트래커 포함)·Method A·`EMERGENCY_STOP`·teleop RL 워밍업 비유한 입력 가드·비유한 브레드크럼·링크 복구 시작점 차단·비유한 twist `0.0` 처리·범위 밖 자세 정지(`#47`·`#48`·`#50`) |
 | `test_lidar_despike.py` *(신규)* | **`1/1 PASS`** | Phase 2-B Layer-0 LiDAR despike 필터를 손계산 스캔으로 고정: 1·2광선 스파이크를 7광선 창의 75번째 백분위수로 치환, 장애물·초근접·결측·`2.2 m` 밖 값 보존, 입력 불변, 스캔 이음매를 넘는 원형 창(`#51`) |
-| `test_local_grid_planner.py` | **`13/13 PASS`** | `RollingLocalGrid` · 2D 분리형 거리 변환 · 2D A\* · 위상 지름길 · 축방향 스윕 밴드 · 시맨틱 비용맵 |
+| `test_local_grid_planner.py` | **`34/34 PASS`** | `RollingLocalGrid` · 2D 분리형 거리 변환 · 2D A\* · 위상 지름길 · 축방향 스윕 밴드 · 시맨틱 비용맵 · 분할 전 특성화: A\* 2단계 탐색·대체 경로·시간 예산, `step` 도착·진동·탈출·전방 접촉·좁은 통과 재계획·매몰 경유점, 비용맵 드문 분기 · 격자 메모리 배치와 무관한 `update_scan` 결과(`#52`) |
 | `test_phase4_batch_regression_fixes.py` | **`17/17 PASS`** | `Step A-2` 순수 관측 2분기 ICP(AST 검증) · `CrossingLaneScheduler` · Option 1 HOLD 상한 · `cb_reset_episode` |
 | `test_real_field_fixes.py` *(신규)* | **`9/9 PASS`** | 열린 공간 `soft_cost=5.0` 제거 · 열린 코너 A\* 기아 방지 · `ROTATE_ALIGN` 히스테리시스 · RL-A\* 조향 상쇄 가드 · `cancel_aruco_docking`·지연 완료 무시 · 비유효 `camera_info` 기각·해상도 스케일링 |
 | `test_recovery_controller_api.py` *(신규)* | **`1/1 PASS`** | 모듈 분리 뒤에도 공개 클래스·함수를 `disaster_recovery.recovery_controller`에서 import할 수 있고 `__all__`에 들어 있는지(`#51`) |
 | `test_recovery_math.py` *(신규)* | **`1/1 PASS`** | 스캔 방위각 일괄 정규화 `normalize_angles`가 `normalize_angle`과 원소별로 비트가 같은지: `±π` 경계·여러 바퀴·`±inf`·`nan`·`-0.0` 포함(`#51`) |
+| `test_s2_api.py` *(신규)* | **`3/3 PASS`** | 수치 핫패스 3개 모듈(`cbf_safety_shield`·`dynamic_tracker`·`local_grid_planner`)의 공개 이름 import, 패키지 내 단방향 의존, 진입점 시그니처 53개 고정(`#52`) |
 | `test_semantic_controller.py` | **`4/4 PASS`** | 1ch/3ch/4ch ONNX 자동 판별 · 시맨틱 캐시 · 스위치 전환 |
 | `test_semantic_mapper.py` | **`18/18 PASS`** | 단안-LiDAR 투영 · Eq.3 보정 · 270° CCW · Alg.1/2 마커 승격 · `CameraIntrinsics.scaled`·`vertical_margin_px` 비례 스케일링 |
 | `test_phase4_cvar_env.py` | `15/16 passed` | 4-Ch CVaR 절차적 환경 (1건 실패: `test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr`, 튜닝 후 `sin_env_frac=0.77` vs 구 상한 `0.75`) |
@@ -1205,6 +1209,9 @@ disaster_recovery_ws/
 │   │   ├── plot_tunnel_trials.py        # 터널 벤치마크 궤적·오차 고해상도 시각화 스크립트
 │   │   ├── train_td3.py                 # Phase 1.5 TD3 국소 회피 제어기 DRL 학습 & ONNX 변환기
 │   │   ├── verify_hybrid_recovery.py    # 초기 개발 단계 4개 비교군 50회 검증 스크립트 (아카이브)
+│   │   ├── verify_rc_refactor.py        # recovery_controller 리팩토링 동작 불변 검증 도구: trace·bench·comments (#51)
+│   │   ├── verify_s2_refactor.py        # 수치 핫패스 리팩토링 검증 도구: 호출 캡처·재생 digest·시간 비교·astdiff·splitcheck (#52)
+│   │   ├── test_verify_s2_refactor.py   # verify_s2_refactor.py compare 판정 테스트 (11/11 PASS)
 │   │   └── verify_extreme_stress.py     # 다중 낙석·고슬립·라이다 노이즈 극한 스트레스 검증기
 │   └── rpi/                             # RPi 4 온보드 실행·보조 스크립트
 │       ├── start.py / stop.py           # 로봇 단독 올인원 기동 / 종료 스크립트 (Full-FOV 1640:1232 · camera_info_url · 10.0 cm 마커)
@@ -1290,17 +1297,19 @@ disaster_recovery_ws/
     │   └── audio_capture_node.py        # arecord → /audio/raw
     └── test/
         ├── test_ads1115_mq2.py          # ADS1115/MQ-2 단위 테스트 (8/8 PASS)
-        ├── test_cbf_safety_shield.py    # 2-Circle Soft CBF-QP · mq2_escape · 초근접 클램프 · NaN·inf 안전 정지 · 가중치/경계 검사 테스트 (103/104 passed)
+        ├── test_cbf_safety_shield.py    # 2-Circle Soft CBF-QP · mq2_escape · 초근접 클램프 · NaN·inf 안전 정지 · 가중치/경계 검사 · 분할 전 특성화 테스트 (107/108 passed)
         ├── test_dynamic_tracker.py      # 5 Hz/10 Hz CV+Harmonic IMM · 정적 벽체 필터·비유한 각도·자세·범위 밖 자세 스캔 테스트 (17/17 PASS)
+        ├── test_dynamic_tracker_ch3_cache.py # 명시 시간 지평 Ch3 외삽 캐시 재사용 테스트 (1/1 PASS)
         ├── test_hybrid_recovery.py      # 2D ICP, TD3, Dual-ONNX 지연, Clearance-Gate, 실차 프로파일 · 각도 정규화 4종 테스트 (13/13 PASS)
         ├── test_lateral_stall_fixes.py  # 2-Circle 횡방향 특이점 · 회복 래치 · side-pin/진동 탈출 · 데드존 재검증 · 기억 만료/제어기·Method A·EMERGENCY_STOP·링크 복구 안전 정지 테스트 (57/57 PASS)
         ├── test_lidar_despike.py        # LiDAR despike 필터 손계산 스캔 고정 테스트 (1/1 PASS)
-        ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 테스트 (13/13 PASS)
+        ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 · 분할 전 특성화 · 메모리 배치 테스트 (34/34 PASS)
         ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트 (17/17 PASS)
         ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트 (15/16 passed)
         ├── test_real_field_fixes.py     # 열린 코너 A* 기아 · ROTATE_ALIGN 히스테리시스 · RL-A* 가드 · ArUco 취소/intrinsics 테스트 (9/9 PASS)
         ├── test_recovery_controller_api.py # recovery_controller 공개 이름 re-export 계약 테스트 (1/1 PASS)
         ├── test_recovery_math.py        # normalize_angles 원소별 비트 동일 테스트 (1/1 PASS)
+        ├── test_s2_api.py               # 수치 핫패스 3개 모듈 import·의존·시그니처 계약 테스트 (3/3 PASS)
         ├── test_semantic_controller.py  # 1ch/3ch/4ch ONNX 자동 판별, 시맨틱 캐시, 스위치 테스트 (4/4 PASS)
         ├── test_semantic_mapper.py      # 단안-LiDAR 투영, Eq.3 보정, Alg.1/2, intrinsics 스케일링 테스트 (18/18 PASS)
         └── test_semantic_rl_env.py      # 3ch 관측 공간, Modality Dropout 테스트 (8/9 passed)
