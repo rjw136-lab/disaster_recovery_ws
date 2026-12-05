@@ -872,16 +872,6 @@ def _hungarian_min_cost(cost: np.ndarray) -> List[Tuple[int, int]]:
     return pairs
 
 
-def _build_dilation_offsets(radius_cells: int) -> Tuple[np.ndarray, np.ndarray]:
-    dis: List[int] = []
-    djs: List[int] = []
-    for di in range(-radius_cells, radius_cells + 1):
-        for dj in range(-radius_cells, radius_cells + 1):
-            dis.append(di)
-            djs.append(dj)
-    return np.asarray(dis, dtype=np.int32), np.asarray(djs, dtype=np.int32)
-
-
 class DynamicObstacleTracker:
     """
     Stage 1 dynamic obstacle detector, damped-CV Kalman tracker, and Ch3 predictor.
