@@ -84,14 +84,15 @@ class Component:
     area: int  # pixel count of the component in the full frame
     area_in_crop: int = 0
     crop_box: Optional[Tuple[int, int, int, int]] = None  # (x0, y0, x1, y1) of the in-crop pixels, crop coords
-    status: str = 'kept'  # kept | cropped | small | tiny_component
+    status: str = 'kept'  # kept | cropped | small | small_area | tiny_component
 
     @property
     def retained(self) -> float:
         return self.area_in_crop / self.area if self.area > 0 else 0.0
 
 
-def obstacle_components(binary: np.ndarray, crop: Tuple[int, int, int, int], min_component_px: int = 0) -> List[Component]:
+def obstacle_components(binary: np.ndarray, crop: Tuple[int, int, int, int],
+                        min_component_px: int = 0) -> List[Component]:
     """Connected components (8-connected) of a binary mask with their in-crop share and in-crop box."""
     x0c, y0c, cw, ch = crop
     n, labels, stats, _ = cv2.connectedComponentsWithStats(binary.astype(np.uint8), connectivity=8)
@@ -124,8 +125,13 @@ def filter_and_scale(
     out_h: int,
     min_retained: float,
     min_box_px: float,
+    min_area_px: float = 0.0,
 ) -> List[Tuple[float, float, float, float]]:
-    """Set each component's status and return kept boxes as normalised YOLO (cx, cy, w, h)."""
+    """Set each component's status and return kept boxes as normalised YOLO (cx, cy, w, h).
+
+    min_area_px: drop a component whose pixels inside the crop cover less than this area at out_w x out_h (thin
+    slivers the crop leaves at its edge, or specks whose box alone passes min_box_px). 0 turns the check off.
+    """
     _, _, cw, ch = crop
     sx = out_w / float(cw)
     sy = out_h / float(ch)
@@ -141,6 +147,9 @@ def filter_and_scale(
         h_px = (by1 - by0) * sy
         if w_px < min_box_px or h_px < min_box_px:
             c.status = 'small'
+            continue
+        if c.area_in_crop * sx * sy < min_area_px:
+            c.status = 'small_area'
             continue
         c.status = 'kept'
         cx = (bx0 + bx1) / 2.0 / cw
@@ -308,7 +317,10 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     if args.viz_dir:
         os.makedirs(args.viz_dir, exist_ok=True)
         rng = np.random.default_rng(0)
-        palette = {v: tuple(int(x) for x in rng.integers(40, 256, 3)) for v in pixel_count}
+        palette: Dict[int, Tuple[int, int, int]] = {}
+        for v in pixel_count:
+            blue, green, red = (int(x) for x in rng.integers(40, 256, 3))
+            palette[v] = (blue, green, red)
         legend_lines = []
         for v, col in sorted(palette.items()):
             label = f'#{v:06X}' if is_color else str(v)
@@ -367,6 +379,7 @@ class ConvertConfig:
     jpeg_quality: int = 70
     min_retained: float = 0.30
     min_box_px: float = 4.0
+    min_area_px: float = 0.0
     min_component_px: int = 0
     split_by_value: bool = False
     viz_names: frozenset = field(default_factory=frozenset)
@@ -403,17 +416,18 @@ def convert_one(cfg: ConvertConfig, split: str, image_path: str) -> Dict[str, ob
     else:
         binary = np.isin(values, np.asarray(cfg.obstacle_values, dtype=np.int64))
         comps = obstacle_components(binary, crop, cfg.min_component_px)
-    boxes = filter_and_scale(comps, crop, cfg.out_w, cfg.out_h, cfg.min_retained, cfg.min_box_px)
+    boxes = filter_and_scale(comps, crop, cfg.out_w, cfg.out_h, cfg.min_retained, cfg.min_box_px, cfg.min_area_px)
 
     x0, y0, cw, ch = crop
     out_img = cv2.resize(img[y0:y0 + ch, x0:x0 + cw], (cfg.out_w, cfg.out_h), interpolation=cv2.INTER_AREA)
-    cv2.imwrite(os.path.join(cfg.out_dir, row['image']), out_img, [cv2.IMWRITE_JPEG_QUALITY, cfg.jpeg_quality])
-    with open(os.path.join(cfg.out_dir, row['label']), 'w') as fh:
+    cv2.imwrite(os.path.join(cfg.out_dir, str(row['image'])), out_img,
+                [cv2.IMWRITE_JPEG_QUALITY, cfg.jpeg_quality])
+    with open(os.path.join(cfg.out_dir, str(row['label'])), 'w') as fh:
         fh.write(yolo_lines(boxes))
 
     row['n_boxes'] = len(boxes)
     row['n_dropped_cropped'] = sum(1 for c in comps if c.status == 'cropped')
-    row['n_dropped_small'] = sum(1 for c in comps if c.status == 'small')
+    row['n_dropped_small'] = sum(1 for c in comps if c.status in ('small', 'small_area'))
     row['n_dropped_tiny_component'] = sum(1 for c in comps if c.status == 'tiny_component')
 
     if out_stem in cfg.viz_names:
@@ -426,14 +440,16 @@ def _write_viz(cfg: ConvertConfig, stem: str, out_img: np.ndarray, comps: Sequen
     x0, y0, cw, ch = crop
     sx, sy = cfg.out_w / float(cw), cfg.out_h / float(ch)
     vis = out_img.copy()
-    colors = {'kept': (0, 220, 0), 'cropped': (0, 0, 255), 'small': (0, 220, 255)}
+    colors = {'kept': (0, 220, 0), 'cropped': (0, 0, 255), 'small': (0, 220, 255), 'small_area': (255, 160, 0)}
     for c in comps:
         if c.status not in colors or c.area_in_crop == 0:  # nothing of it is visible in the crop
             continue
         if c.status == 'cropped':  # draw the full (uncropped) box, clipped to the view
             bx0, by0, bx1, by1 = c.x0 - x0, c.y0 - y0, c.x1 - x0, c.y1 - y0
+        elif c.crop_box is not None:  # always set once part of the component is inside the crop
+            bx0, by0, bx1, by1 = c.crop_box
         else:
-            bx0, by0, bx1, by1 = c.crop_box  # type: ignore[misc]
+            continue
         p0 = (int(round(bx0 * sx)), int(round(by0 * sy)))
         p1 = (int(round(bx1 * sx)) - 1, int(round(by1 * sy)) - 1)
         cv2.rectangle(vis, p0, p1, colors[c.status], 2)
@@ -471,7 +487,8 @@ def cmd_convert(args: argparse.Namespace) -> int:
     cfg = ConvertConfig(
         org_root=args.org_root, out_dir=args.out, image_dir=args.image_dir, mask_dir=args.mask_dir,
         obstacle_values=obstacle_values, out_w=out_w, out_h=out_h, jpeg_quality=args.jpeg_quality,
-        min_retained=args.min_retained, min_box_px=args.min_box_px, min_component_px=args.min_component_px,
+        min_retained=args.min_retained, min_box_px=args.min_box_px, min_area_px=args.min_area_px,
+        min_component_px=args.min_component_px,
         split_by_value=args.split_by_value, viz_names=viz_names,
     )
     jobs = [(cfg, split, p) for split, p in jobs_list]
@@ -509,7 +526,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
             'org_root': os.path.abspath(args.org_root), 'image_dir': args.image_dir, 'mask_dir': args.mask_dir,
             'splits': splits, 'obstacle_values': obstacle_values, 'out_size': [out_w, out_h],
             'crop_aspect': f'{out_w}:{out_h}', 'jpeg_quality': args.jpeg_quality,
-            'min_retained': args.min_retained, 'min_box_px': args.min_box_px,
+            'min_retained': args.min_retained, 'min_box_px': args.min_box_px, 'min_area_px': args.min_area_px,
             'min_component_px': args.min_component_px, 'split_by_value': args.split_by_value,
             'class_id': LOW_OBSTACLE_CLASS_ID,
             'class_name': 'low_obstacle',
@@ -550,7 +567,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument('--out', required=True, help='staging output folder (e.g. .../_staging/org)')
     sp.add_argument('--obstacle-values', required=True,
-                    help='mask value(s) meaning obstacle: "2", "2,3" or a range "2-54"; colour masks as "#RRGGBB" or "R:G:B"')
+                    help='mask value(s) meaning obstacle: "2", "2,3" or a range "2-54"; '
+                         'colour masks as "#RRGGBB" or "R:G:B"')
     sp.add_argument('--split-by-value', action='store_true',
                     help='box each obstacle value separately (ORG: value = object type_ID + 1), so touching '
                          'objects of different types are not merged into one box')
@@ -559,6 +577,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument('--min-retained', type=float, default=0.30,
                     help='drop a component if less than this share of its pixels lies inside the crop')
     sp.add_argument('--min-box-px', type=float, default=4.0, help='drop boxes narrower/shorter than this at out-size')
+    sp.add_argument('--min-area-px', type=float, default=0.0,
+                    help='drop a component whose in-crop pixels cover less than this area at out-size (0 = off)')
     sp.add_argument('--min-component-px', type=int, default=0,
                     help='ignore mask specks below this many pixels (full-res) before boxing')
     sp.add_argument('--workers', type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)))

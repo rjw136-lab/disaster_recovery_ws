@@ -11,11 +11,21 @@ Sources
                        none     keep frames as they are (people become background; not recommended)
   --roboflow DIR     a Roboflow "yolov8" export (data.yaml + train/valid/test). Repeatable.
                      Class names are mapped with --rf-person-names / --rf-drop-names; an unknown
-                     name stops the build. Polygon labels become boxes; same-class boxes with
+                     name stops the build. --rf-class-map maps one export by class index instead.
+                     A frame left without boxes by the mapping is dropped (--no-drop-empty-after-remap
+                     keeps it as background), and so is a frame the export left unlabelled: neither
+                     is a checked empty scene. Polygon labels become boxes; same-class boxes with
                      IoU >= --dedup-iou are merged; byte-identical re-uploads (same name before
                      ``.rf.<hash>``) are kept once with their labels combined.
   --tb3 DIR          folder of collect_tb3_frames.py sessions after labelling. Per session only
                      frames with ``labels/<stem>.txt`` are used (an empty file = background).
+
+Balance, per split, after the split:
+  --class-ratio-cap NAME=R  at most R x the other classes' boxes of class NAME: seeded-random public frames that
+                            hold NAME and nothing else are removed until it holds (Roboflow persons outnumber ORG
+                            low obstacles about 2:1).
+  --tb3-share S             public frames are subsampled so TB3 frames make up S of the split (plan: ~0.30);
+                            TB3 frames are never removed. Without enough TB3 frames the report says so.
 
 Split: every frame belongs to a group (ORG scene, Roboflow video run, TB3 session) and whole
 groups go to train/val/test so near-identical frames never straddle splits. Groups are
@@ -42,10 +52,9 @@ import shutil
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import cv2
-import numpy as np
 import yaml
 
 CLASS_NAMES = {0: 'low_obstacle', 1: 'person'}
@@ -57,6 +66,7 @@ DEFAULT_PERSON_NAMES = 'fallen,lying,sitting,standing,fall,stand,0,1,person'
 DEFAULT_DROP_NAMES = 'object'
 
 Box = Tuple[int, float, float, float, float]  # class, cx, cy, w, h (normalised)
+SplitReport = Dict[str, Dict[str, Dict[str, float]]]
 
 
 @dataclass
@@ -113,8 +123,8 @@ def dedup_boxes(boxes: Sequence[Box], iou_thr: float) -> List[Box]:
     return kept
 
 
-def read_label_file(path: str) -> List[Tuple[int, float, float, float, float]]:
-    out = []
+def read_label_file(path: str) -> List[Box]:
+    out: List[Box] = []
     if not os.path.isfile(path):
         return out
     with open(path) as fh:
@@ -127,6 +137,20 @@ def read_label_file(path: str) -> List[Tuple[int, float, float, float, float]]:
 
 def format_boxes(boxes: Iterable[Box]) -> str:
     return ''.join(f'{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n' for c, cx, cy, w, h in boxes)
+
+
+def parse_class_map(spec: str) -> Tuple[str, Dict[int, int]]:
+    """'<export folder>=<src>:<dst>[,<src>:<dst>...]' -> (folder name, {src: dst}); dst is a class of CLASS_NAMES."""
+    folder, sep, pairs = spec.partition('=')
+    if not sep or not folder.strip() or not pairs.strip():
+        raise SystemExit(f'bad --rf-class-map {spec!r}: expected <export folder>=<src>:<dst>[,...]')
+    out: Dict[int, int] = {}
+    for item in pairs.split(','):
+        src, sep2, dst = item.strip().partition(':')
+        if not sep2 or not src.strip().isdigit() or not dst.strip().isdigit() or int(dst) not in CLASS_NAMES:
+            raise SystemExit(f'bad --rf-class-map pair {item!r} in {spec!r}: <src>:<dst>, dst in {sorted(CLASS_NAMES)}')
+        out[int(src)] = int(dst)
+    return folder.strip(), out
 
 
 def rf_base_name(fname: str) -> str:
@@ -211,24 +235,34 @@ def load_org(org_dir: str, person_mode: str, person_labels: Optional[str]) -> Tu
         stem = os.path.splitext(os.path.basename(r['image']))[0]
         boxes = [b for b in read_label_file(os.path.join(org_dir, r['label'])) if b[0] == 0]
         if person_mode in ('pseudo', 'exclude'):
+            if not person_labels:
+                raise SystemExit(f'--org-person {person_mode} needs --org-person-labels')
             plabel = os.path.join(person_labels, 'labels', f'{stem}.txt')
             if not os.path.isfile(plabel):
                 raise SystemExit(f'missing pseudo label {plabel}; run pseudo_label_persons.py on {org_dir}/images')
-            persons = [(1,) + b[1:] for b in read_label_file(plabel)]
+            persons: List[Box] = [(1, b[1], b[2], b[3], b[4]) for b in read_label_file(plabel)]
             if persons:
                 stats['frames_with_pseudo_person'] += 1
                 if person_mode == 'exclude':
                     stats['frames_excluded_person'] += 1
                     continue
-                boxes.extend(persons)  # type: ignore[arg-type]
+                boxes.extend(persons)
                 stats['pseudo_person_boxes'] += len(persons)
-        frames.append(Frame('org', r['group'], os.path.join(org_dir, r['image']), stem, boxes))  # type: ignore[arg-type]
+        frames.append(Frame('org', r['group'], os.path.join(org_dir, r['image']), stem, boxes))
     stats['frames'] = len(frames)
     return frames, dict(stats)
 
 
-def load_roboflow(rf_dir: str, person_names: set, drop_names: set, dedup_iou: float,
-                  frame_gap: int) -> Tuple[List[Frame], Dict[str, int], str]:
+@dataclass
+class _RfImage:
+    image: str
+    boxes: List[Box] = field(default_factory=list)
+    labelled: bool = False  # the export had at least one box for it, before the class mapping
+
+
+def load_roboflow(rf_dir: str, person_names: Set[str], drop_names: Set[str], dedup_iou: float, frame_gap: int,
+                  index_map: Optional[Dict[int, int]] = None,
+                  drop_empty: bool = True) -> Tuple[List[Frame], Dict[str, int], str]:
     with open(os.path.join(rf_dir, 'data.yaml')) as fh:
         meta = yaml.safe_load(fh)
     names = meta['names']
@@ -236,7 +270,9 @@ def load_roboflow(rf_dir: str, person_names: set, drop_names: set, dedup_iou: fl
     cls_map: Dict[int, Optional[int]] = {}
     for i, n in enumerate(names):
         key = str(n).strip().lower()
-        if key in person_names:
+        if index_map is not None:
+            cls_map[i] = index_map.get(i)
+        elif key in person_names:
             cls_map[i] = 1
         elif key in drop_names:
             cls_map[i] = None
@@ -246,7 +282,7 @@ def load_roboflow(rf_dir: str, person_names: set, drop_names: set, dedup_iou: fl
     tag = re.sub(r'[^A-Za-z0-9]+', '-', str(rf.get('project') or os.path.basename(rf_dir.rstrip('/')))).strip('-')
 
     stats: Counter = Counter()
-    by_base: Dict[str, Dict[str, object]] = {}
+    by_base: Dict[str, _RfImage] = {}
     for sp in ('train', 'valid', 'test'):
         img_dir = os.path.join(rf_dir, sp, 'images')
         if not os.path.isdir(img_dir):
@@ -257,8 +293,9 @@ def load_roboflow(rf_dir: str, person_names: set, drop_names: set, dedup_iou: fl
             stats['images_in_export'] += 1
             base = rf_base_name(f)
             lbl = os.path.join(rf_dir, sp, 'labels', os.path.splitext(f)[0] + '.txt')
-            boxes = []
-            for c, cx, cy, w, h in read_label_file(lbl):
+            boxes: List[Box] = []
+            raw_boxes = read_label_file(lbl)
+            for c, cx, cy, w, h in raw_boxes:
                 m = cls_map.get(c)
                 if m is None:
                     stats['boxes_dropped_class'] += 1
@@ -266,17 +303,24 @@ def load_roboflow(rf_dir: str, person_names: set, drop_names: set, dedup_iou: fl
                 boxes.append((m, cx, cy, w, h))
             if base in by_base:
                 stats['duplicate_uploads_merged'] += 1
-                by_base[base]['boxes'].extend(boxes)  # type: ignore[union-attr]
             else:
-                by_base[base] = {'image': os.path.join(img_dir, f), 'boxes': boxes}
+                by_base[base] = _RfImage(os.path.join(img_dir, f))
+            by_base[base].boxes.extend(boxes)
+            by_base[base].labelled = by_base[base].labelled or bool(raw_boxes)
+    for base in sorted(by_base):
+        d = by_base[base]
+        if not d.labelled:
+            stats['frames_unlabelled_dropped'] += 1
+            del by_base[base]
+        elif not d.boxes and drop_empty:
+            stats['frames_emptied_by_map_dropped'] += 1
+            del by_base[base]
     groups = frame_run_groups(sorted(by_base), frame_gap)
     frames: List[Frame] = []
     for base, d in sorted(by_base.items()):
-        raw = d['boxes']  # type: ignore[assignment]
-        boxes = dedup_boxes(raw, dedup_iou)  # type: ignore[arg-type]
-        stats['boxes_dedup_removed'] += len(raw) - len(boxes)  # type: ignore[arg-type]
-        frames.append(Frame(f'rf:{tag}', f'rf:{tag}:{groups[base]}', str(d['image']),
-                            f'rf_{tag}_{base}', boxes))
+        kept = dedup_boxes(d.boxes, dedup_iou)
+        stats['boxes_dedup_removed'] += len(d.boxes) - len(kept)
+        frames.append(Frame(f'rf:{tag}', f'rf:{tag}:{groups[base]}', d.image, f'rf_{tag}_{base}', kept))
     stats['frames'] = len(frames)
     stats['groups'] = len(set(groups.values()))
     return frames, dict(stats), tag
@@ -300,9 +344,48 @@ def load_tb3(tb3_root: str) -> Tuple[List[Frame], Dict[str, int]]:
                 stats['frames_unlabeled_skipped'] += 1
                 continue
             boxes = [b for b in read_label_file(lbl) if b[0] in CLASS_NAMES]
-            frames.append(Frame('tb3', f'tb3:{place}', os.path.join(sdir, f), f'tb3_{sess}_{stem}', boxes))  # type: ignore[arg-type]
+            frames.append(Frame('tb3', f'tb3:{place}', os.path.join(sdir, f), f'tb3_{sess}_{stem}', boxes))
     stats['frames'] = len(frames)
     return frames, dict(stats)
+
+
+# ---------------------------------------------------------------------------
+# Balance (unit tested): per split, after the split
+# ---------------------------------------------------------------------------
+def cap_class_ratio(frames: List[Frame], cls: int, ratio: float,
+                    rng: random.Random) -> Tuple[List[Frame], Dict[str, float]]:
+    """Remove seeded-random public frames holding only class cls until its boxes are <= ratio x the other boxes."""
+    n_cls = sum(b[0] == cls for fr in frames for b in fr.boxes)
+    n_other = sum(b[0] != cls for fr in frames for b in fr.boxes)
+    limit = ratio * n_other
+    pool = [i for i, fr in enumerate(frames)
+            if fr.source != 'tb3' and fr.boxes and all(b[0] == cls for b in fr.boxes)]
+    rng.shuffle(pool)
+    removed: Set[int] = set()
+    n_after = n_cls
+    for i in pool:
+        if n_after <= limit:
+            break
+        removed.add(i)
+        n_after -= len(frames[i].boxes)
+    kept = [fr for i, fr in enumerate(frames) if i not in removed]
+    return kept, {'instances_before': n_cls, 'instances_after': n_after, 'limit': limit,
+                  'frames_removed': len(removed)}
+
+
+def mix_tb3_share(frames: List[Frame], share: float, rng: random.Random) -> Tuple[List[Frame], Dict[str, float]]:
+    """Subsample public frames (never TB3) so TB3 frames are ``share`` of the split, when there are enough."""
+    tb3 = [fr for fr in frames if fr.source == 'tb3']
+    public = [fr for fr in frames if fr.source != 'tb3']
+    target = int(round(len(tb3) * (1.0 - share) / share)) if tb3 else len(public)
+    met = bool(tb3) and len(public) >= target
+    if tb3 and len(public) > target:
+        keep = set(rng.sample(range(len(public)), target))
+        public = [fr for i, fr in enumerate(public) if i in keep]
+    removed = sum(fr.source != 'tb3' for fr in frames) - len(public)
+    kept_ids = {id(fr) for fr in tb3 + public}
+    return [fr for fr in frames if id(fr) in kept_ids], {'tb3_frames': len(tb3), 'public_frames': len(public),
+                                                         'public_frames_removed': removed, 'met': met}
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +424,17 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument('--roboflow', action='append', default=[], help='Roboflow yolov8 export folder (repeatable)')
     p.add_argument('--rf-person-names', default=DEFAULT_PERSON_NAMES)
     p.add_argument('--rf-drop-names', default=DEFAULT_DROP_NAMES)
+    p.add_argument('--rf-class-map', action='append', default=[],
+                   help='map one export by class index: "<export folder>=<src>:<dst>[,...]", e.g. '
+                        '"kalcetines__fallen-person-kxook-dv100__v1=0:1,1:1,2:1,3:1"; unlisted classes are dropped')
+    p.add_argument('--drop-empty-after-remap', action=argparse.BooleanOptionalAction, default=True,
+                   help='drop a public frame the class mapping leaves without boxes (default) instead of keeping '
+                        'it as background')
+    p.add_argument('--class-ratio-cap', action='append', default=[],
+                   help='"<class name>=<R>": per split at most R x the other classes\' boxes, by removing public '
+                        'frames that hold only that class, e.g. "person=1.0"')
+    p.add_argument('--tb3-share', type=float, default=0.0,
+                   help='subsample public frames so TB3 frames are this share of each split (0 = off; plan 0.30)')
     p.add_argument('--rf-frame-gap', type=int, default=5,
                    help='frame numbers at most this far apart belong to the same video group')
     p.add_argument('--tb3', default='', help='folder holding labelled session_* folders')
@@ -375,6 +469,19 @@ def main(argv=None) -> int:
     if os.path.isdir(args.out) and os.listdir(args.out):
         raise SystemExit(f'{args.out} is not empty; choose a new --out')
 
+    if not 0.0 <= args.tb3_share < 1.0:
+        raise SystemExit('--tb3-share must be in [0, 1)')
+    caps: Dict[int, float] = {}
+    by_name = {n: c for c, n in CLASS_NAMES.items()}
+    for item in args.class_ratio_cap:
+        name, _, value = item.partition('=')
+        if name.strip() not in by_name:
+            raise SystemExit(f'bad --class-ratio-cap {item!r}: class must be one of {sorted(by_name)}')
+        caps[by_name[name.strip()]] = float(value)
+    index_maps = dict(parse_class_map(item) for item in args.rf_class_map)
+    unknown = set(index_maps) - {os.path.basename(d.rstrip('/')) for d in args.roboflow}
+    if unknown:
+        raise SystemExit(f'--rf-class-map names exports that are not given with --roboflow: {sorted(unknown)}')
     person_names = {s.strip().lower() for s in args.rf_person_names.split(',') if s.strip()}
     drop_names = {s.strip().lower() for s in args.rf_drop_names.split(',') if s.strip()}
     frames: List[Frame] = []
@@ -384,7 +491,8 @@ def main(argv=None) -> int:
         frames += f
         source_stats['org'] = s
     for rf_dir in args.roboflow:
-        f, s, tag = load_roboflow(rf_dir, person_names, drop_names, args.dedup_iou, args.rf_frame_gap)
+        f, s, tag = load_roboflow(rf_dir, person_names, drop_names, args.dedup_iou, args.rf_frame_gap,
+                                  index_maps.get(os.path.basename(rf_dir.rstrip('/'))), args.drop_empty_after_remap)
         frames += f
         source_stats[f'rf:{tag}'] = s
     if args.tb3:
@@ -408,10 +516,25 @@ def main(argv=None) -> int:
     for fr in frames:
         fr.split = assignment[fr.group]
 
+    cap_report: SplitReport = defaultdict(dict)
+    mix_report: Dict[str, Dict[str, float]] = {}
+    balanced: List[Frame] = []
+    for sp in SPLITS:
+        part = [fr for fr in frames if fr.split == sp]
+        for cls, ratio in sorted(caps.items()):
+            part, cap_report[sp][CLASS_NAMES[cls]] = cap_class_ratio(part, cls, ratio, random.Random(args.seed))
+        if args.tb3_share > 0 and part:
+            part, mix_report[sp] = mix_tb3_share(part, args.tb3_share, random.Random(args.seed))
+        balanced += part
+    frames = balanced
+    by_source = defaultdict(Counter)
+    for fr in frames:
+        by_source[fr.source][fr.group] += 1
+
     for sub in ('images', 'labels'):
         for sp in SPLITS:
             os.makedirs(os.path.join(args.out, sub, sp), exist_ok=True)
-    rows = []
+    rows: List[Dict[str, Any]] = []
     for fr in frames:
         ext = os.path.splitext(fr.image)[1].lower()
         place_file(fr.image, os.path.join(args.out, 'images', fr.split, fr.out_stem + ext), args.files)
@@ -445,14 +568,19 @@ def main(argv=None) -> int:
             groups_per_split[src][assignment[g]].append(f'{g} ({sizes[g]})')
     n_all = len(rows)
     n_tb3 = sum(1 for r in rows if r['source'] == 'tb3')
-    report = {
+    report: Dict[str, Any] = {
         'params': {k: v for k, v in vars(args).items()},
         'classes': CLASS_NAMES,
         'source_stats': source_stats,
         'per_source_split': {k: {s: dict(v) for s, v in d.items()} for k, d in sorted(table.items())},
         'groups': {k: {s: v for s, v in d.items()} for k, d in groups_per_split.items()},
+        'caps': {sp: dict(v) for sp, v in cap_report.items()},
         'mix': {'frames_total': n_all, 'tb3_share': round(n_tb3 / n_all, 4) if n_all else 0.0,
-                'public_share': round(1 - n_tb3 / n_all, 4) if n_all else 0.0},
+                'public_share': round(1 - n_tb3 / n_all, 4) if n_all else 0.0,
+                'tb3_share_target': args.tb3_share,
+                'public_frames_removed': int(sum(m['public_frames_removed'] for m in mix_report.values())),
+                'tb3_target_met': (all(bool(m['met']) for m in mix_report.values()) if mix_report else None),
+                'per_split': mix_report},
     }
     with open(os.path.join(args.out, 'build_report.json'), 'w') as fh:
         json.dump(report, fh, indent=2, ensure_ascii=False)

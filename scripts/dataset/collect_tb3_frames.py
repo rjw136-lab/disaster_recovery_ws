@@ -45,8 +45,9 @@ import numpy as np
 
 try:
     import cv2
+    HAVE_CV2 = True
 except ImportError:  # pragma: no cover - cv2 is required at runtime
-    cv2 = None
+    HAVE_CV2 = False
 
 META_FIELDS = [
     'file', 'seq', 'stamp_sec', 'recv_time', 'width', 'height', 'bytes',
@@ -110,7 +111,7 @@ def jpeg_size(data: bytes) -> Optional[Tuple[int, int]]:
 
 def jpeg_thumbnail(data: bytes) -> Optional[np.ndarray]:
     """Decode a JPEG at 1/8 scale in grayscale (cheap: libjpeg skips most of the IDCT)."""
-    if cv2 is None:
+    if not HAVE_CV2:
         raise RuntimeError('opencv-python (cv2) is required')
     buf = np.frombuffer(data, dtype=np.uint8)
     img = cv2.imdecode(buf, cv2.IMREAD_REDUCED_GRAYSCALE_8)
@@ -176,7 +177,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    if cv2 is None:
+    if not HAVE_CV2:
         print('opencv-python (cv2) is required', file=sys.stderr)
         return 2
 

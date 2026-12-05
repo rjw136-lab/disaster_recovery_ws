@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from typing import Optional, Tuple
 
 API = 'https://api.roboflow.com'
 
@@ -48,7 +49,7 @@ def get_json(url: str) -> dict:
         raise SystemExit(f'HTTP {e.code} for {safe}...: {e.read()[:300]!r}')
 
 
-def parse_spec(spec: str):
+def parse_spec(spec: str) -> Tuple[str, str, Optional[int]]:
     ref, _, ver = spec.partition(':')
     ws, _, proj = ref.strip('/').partition('/')
     if not ws or not proj:
@@ -65,7 +66,7 @@ def safe_extract(zf: zipfile.ZipFile, dest: str) -> None:
     zf.extractall(dest)
 
 
-def download(ws: str, proj: str, version, fmt: str, key: str, out_root: str) -> str:
+def download(ws: str, proj: str, version: Optional[int], fmt: str, key: str, out_root: str) -> str:
     q = urllib.parse.urlencode({'api_key': key})
     info = get_json(f'{API}/{ws}/{proj}?{q}')
     versions = info.get('versions') or []

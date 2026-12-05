@@ -35,7 +35,7 @@ def test_jpeg_size_reads_sof_header():
 
 def test_jpeg_thumbnail_is_one_eighth_gray():
     thumb = ctf.jpeg_thumbnail(_jpeg(np.full((480, 640, 3), 128, np.uint8)))
-    assert thumb.shape == (60, 80)
+    assert thumb is not None and thumb.shape == (60, 80)
 
 
 def test_deduper_interval_and_similarity():
@@ -179,7 +179,7 @@ def test_inspect_and_convert_end_to_end(tmp_path, capsys):
     assert {r['group'] for r in rows} == {'org:16_ResearchBuilding_F8', 'org:19_TeachingBuilding3_F1Hall'}
     for r in rows:
         img = cv2.imread(os.path.join(out_dir, r['image']))
-        assert img.shape == (480, 640, 3)
+        assert img is not None and img.shape == (480, 640, 3)
         with open(os.path.join(out_dir, r['label'])) as fh:
             lines = fh.read().splitlines()
         if r['frame'].endswith('3'):
@@ -244,9 +244,12 @@ import build_disaster_416 as bd  # noqa: E402
 
 def test_parse_yolo_line_box_and_polygon():
     assert bd.parse_yolo_line('3 0.5 0.5 0.2 0.4') == pytest.approx((3, 0.5, 0.5, 0.2, 0.4))
-    c, cx, cy, w, h = bd.parse_yolo_line('2 0.1 0.2 0.3 0.2 0.3 0.6 0.1 0.6')
+    polygon = bd.parse_yolo_line('2 0.1 0.2 0.3 0.2 0.3 0.6 0.1 0.6')
+    assert polygon is not None
+    c, cx, cy, w, h = polygon
     assert c == 2 and (cx, cy, w, h) == pytest.approx((0.2, 0.4, 0.2, 0.4))
-    assert bd.parse_yolo_line('0 -0.1 0.5 0.4 0.2')[1:] == pytest.approx((0.05, 0.5, 0.1, 0.2))  # clipped
+    clipped = bd.parse_yolo_line('0 -0.1 0.5 0.4 0.2')
+    assert clipped is not None and clipped[1:] == pytest.approx((0.05, 0.5, 0.1, 0.2))
     assert bd.parse_yolo_line('0 0.5 0.5') is None
 
 
@@ -358,3 +361,125 @@ def test_build_end_to_end(tmp_path):
     # --org needs an explicit person policy
     with pytest.raises(SystemExit):
         bd.main(['--out', str(tmp_path / 'ds3'), '--org', str(org_dir)])
+
+
+# ---------------------------------------------------------------------------
+# Stage 1 additions: in-crop area filter, numeric class maps, empty frames after remapping, class ratio cap,
+# public : TB3 mix
+# ---------------------------------------------------------------------------
+def test_thin_component_with_too_little_area_in_crop_is_dropped():
+    m = np.zeros((1080, 1920), bool)
+    for i in range(100):  # a 1 px diagonal: a 100x100 box at full size, 100 px of area
+        m[400 + i, 800 + i] = True
+    crop = org.center_crop_window(1920, 1080)
+    kept = org.filter_and_scale(org.obstacle_components(m, crop), crop, 640, 480, 0.30, 4.0)
+    assert len(kept) == 1  # the filter is off by default
+    comps = org.obstacle_components(m, crop)
+    # 100 px * (640 / 1440) * (480 / 1080) = 19.75 px at 640x480
+    assert org.filter_and_scale(comps, crop, 640, 480, 0.30, 4.0, min_area_px=20.0) == []
+    assert comps[0].status == 'small_area'
+    assert len(org.filter_and_scale(org.obstacle_components(m, crop), crop, 640, 480, 0.30, 4.0,
+                                    min_area_px=19.0)) == 1
+
+
+def _org_staging(root, n_scenes, n_frames, label='0 0.5 0.8 0.1 0.05\n'):
+    rows = []
+    os.makedirs(root / 'labels', exist_ok=True)
+    for s in range(n_scenes):
+        for f in range(n_frames):
+            stem = f'org_scene{s}_001_{f:07d}'
+            _write_img(str(root / 'images' / f'{stem}.jpg'))
+            (root / 'labels' / f'{stem}.txt').write_text(label)
+            rows.append({'image': f'images/{stem}.jpg', 'label': f'labels/{stem}.txt', 'group': f'org:scene{s}'})
+    with open(root / 'manifest.csv', 'w', newline='') as fh:
+        wr = csv.DictWriter(fh, fieldnames=['image', 'label', 'group'])
+        wr.writeheader()
+        wr.writerows(rows)
+    return root
+
+
+def _rf_export(root, names, labels):
+    """labels: {image number: label text}; one train split."""
+    root.mkdir()
+    (root / 'data.yaml').write_text(f'names: {names!r}\nroboflow:\n  project: rf-x\n')
+    os.makedirs(root / 'train' / 'labels')
+    for n, text in labels.items():
+        _write_img(str(root / 'train' / 'images' / f'img{n}_jpg.rf.aaa.jpg'))
+        (root / 'train' / 'labels' / f'img{n}_jpg.rf.aaa.txt').write_text(text)
+    return root
+
+
+def _manifest(out):
+    with open(out / 'split_manifest.csv') as fh:
+        return list(csv.DictReader(fh))
+
+
+def test_rf_class_map_by_index_and_frames_emptied_by_the_map_are_dropped(tmp_path):
+    rf = _rf_export(tmp_path / 'rfexp', ['0', '1', 'Fall', 'Stand', 'object'], {
+        10: '0 0.5 0.5 0.2 0.2\n',  # person
+        20: '4 0.5 0.5 0.2 0.2\n',  # only 'object': nothing left after the map
+        30: '',                     # unlabelled in the export
+        40: '1 0.3 0.3 0.1 0.1\n4 0.6 0.6 0.1 0.1\n',
+    })
+    out = tmp_path / 'ds'
+    assert bd.main(['--out', str(out), '--roboflow', str(rf), '--rf-class-map', 'rfexp=0:1,1:1',
+                    '--ratios', '1,0,0', '--viz', '0']) == 0
+    man = _manifest(out)
+    assert sorted(r['file'].rsplit('/', 1)[1] for r in man) == ['rf_rf-x_img10.jpg', 'rf_rf-x_img40.jpg']
+    assert all(r['n_person'] == '1' and r['n_low_obstacle'] == '0' for r in man)
+    stats = json.loads((out / 'build_report.json').read_text())['source_stats']['rf:rf-x']
+    assert stats['frames_emptied_by_map_dropped'] == 1 and stats['frames_unlabelled_dropped'] == 1
+    assert stats['boxes_dropped_class'] == 2
+
+    kept = tmp_path / 'ds_keep'
+    assert bd.main(['--out', str(kept), '--roboflow', str(rf), '--rf-class-map', 'rfexp=0:1,1:1',
+                    '--no-drop-empty-after-remap', '--ratios', '1,0,0', '--viz', '0']) == 0
+    names = sorted(r['file'].rsplit('/', 1)[1] for r in _manifest(kept))
+    assert names == ['rf_rf-x_img10.jpg', 'rf_rf-x_img20.jpg', 'rf_rf-x_img40.jpg']  # unlabelled still dropped
+
+
+def test_rf_class_map_rejects_a_bad_spec(tmp_path):
+    with pytest.raises(SystemExit):
+        bd.parse_class_map('rfexp=0:2')  # only 0 and 1 exist
+    with pytest.raises(SystemExit):
+        bd.parse_class_map('0:1')  # no export folder
+    assert bd.parse_class_map('rfexp=0:1, 3:0') == ('rfexp', {0: 1, 3: 0})
+
+
+def test_class_ratio_cap_drops_only_public_frames_with_the_capped_class_alone(tmp_path):
+    org_dir = _org_staging(tmp_path / 'org', n_scenes=1, n_frames=4)
+    rf = _rf_export(tmp_path / 'rfexp', ['person'], {n: '0 0.5 0.5 0.2 0.2\n' for n in range(10)})
+    out = tmp_path / 'ds'
+    assert bd.main(['--out', str(out), '--org', str(org_dir), '--org-person', 'none', '--roboflow', str(rf),
+                    '--rf-class-map', 'rfexp=0:1', '--class-ratio-cap', 'person=1.0', '--ratios', '1,0,0',
+                    '--viz', '0']) == 0
+    man = _manifest(out)
+    assert sum(r['source'] == 'org' for r in man) == 4
+    assert sum(int(r['n_person']) for r in man) == 4  # <= 1.0 x 4 low_obstacle boxes
+    report = json.loads((out / 'build_report.json').read_text())
+    assert report['caps']['train']['person']['frames_removed'] == 6
+
+
+def test_tb3_share_subsamples_public_frames_and_never_tb3(tmp_path):
+    org_dir = _org_staging(tmp_path / 'org', n_scenes=1, n_frames=20)
+    tb3 = tmp_path / 'tb3'
+    for sess in ('session_20261203_corridor', 'session_20261204_lobby'):
+        for i in range(3):
+            _write_img(str(tb3 / sess / f'{i:06d}.jpg'))
+            os.makedirs(tb3 / sess / 'labels', exist_ok=True)
+            (tb3 / sess / 'labels' / f'{i:06d}.txt').write_text('' if i == 0 else '0 0.5 0.8 0.1 0.05\n')
+    out = tmp_path / 'ds'
+    assert bd.main(['--out', str(out), '--org', str(org_dir), '--org-person', 'none', '--tb3', str(tb3),
+                    '--tb3-share', '0.3', '--ratios', '1,0,0', '--viz', '0']) == 0
+    man = _manifest(out)
+    assert sum(r['source'] == 'tb3' for r in man) == 6
+    assert sum(r['source'] == 'org' for r in man) == 14  # round(6 * 0.7 / 0.3)
+    mix = json.loads((out / 'build_report.json').read_text())['mix']
+    assert mix['tb3_share'] == pytest.approx(0.3) and mix['public_frames_removed'] == 6
+
+    # without TB3 frames the public frames stay and the report says the target was not met
+    alone = tmp_path / 'ds_alone'
+    assert bd.main(['--out', str(alone), '--org', str(org_dir), '--org-person', 'none', '--tb3-share', '0.3',
+                    '--ratios', '1,0,0', '--viz', '0']) == 0
+    assert len(_manifest(alone)) == 20
+    assert json.loads((alone / 'build_report.json').read_text())['mix']['tb3_target_met'] is False
