@@ -1207,6 +1207,97 @@ class DiscreteSoftCBFShield:
 
         # 1. LiDAR points: base_scan -> base_footprint TF + optional near-ray latch +
         #    5 Hz scan-pose ego-motion compensation + 0.10 m voxel nearest-16 downsampling
+        static_pts = self._bc_static_points(
+            rth, scan_ranges, angle_min, angle_increment, scan_pts_sensor, scan_pose, use_near_latch, cos_th, sin_th,
+            rx_f, ry_f
+        )
+        self._last_lateral_singularity = 0.0
+        # R5: NaN distance tests are False, so a non-finite obstacle would silently drop out of the QP.
+        # An obstacle that cannot be placed (position/radius) flags a fail-safe stop in filter();
+        # other non-finite fields are replaced by conservative values and only flagged.
+        self._last_obstacle_unplaceable = False
+        self._last_nonfinite_repaired = False
+
+        # Collect non-LiDAR extra obstacles (typically 0..6 items) into compact tuples first
+        aodt_static = compute_alpha(self.gamma_static, dt_use) / dt_use
+        aodt_dyn = compute_alpha(self.gamma_dynamic, dt_use) / dt_use
+        aodt_gas = compute_alpha(self.gamma_gas, dt_use) / dt_use
+
+        # Extra items: (xb, yb, vxb, vyb, r_safe, aodt, p_delta, a_max, cat)
+        extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]] = []
+
+        # 2. Ch1 low-lying semantic obstacles (world -> body frame)
+        if ch1_obstacles:
+            self._bc_ch1_obstacles(ch1_obstacles, cos_th, sin_th, rx_f, ry_f, aodt_static, extra_obs)
+
+        # 3. Ch2 gas/survivor zones + MQ-2 inside (deep interior / local MQ-2) LIFO escape branch
+        mq2_escape_active, mq2_escape_target, min_h_gas = self._bc_ch2_hazards(
+            rth, ch2_hazards, lifo_waypoints, safe_escape_wp, cos_th, sin_th, rx_f, ry_f, aodt_gas, extra_obs
+        )
+
+        # 4. Stage 1 confirmed dynamic obstacles (world -> body frame)
+        has_dyn, dyn_rear_aw_zero_flags, dyn_cpa_av_override = self._bc_dynamic_obstacles(
+            dynamic_obstacles, cos_th, sin_th, rx_f, ry_f, aodt_dyn, extra_obs
+        )
+
+        n_stat = static_pts.shape[0]
+        n_ext = len(extra_obs)
+        n_obs = n_stat + n_ext
+        if n_obs == 0:
+            return (
+                np.empty((0, 2), dtype=np.float64),
+                np.empty((0,), dtype=np.float64),
+                np.empty((0,), dtype=np.float64),
+                math.inf,
+                math.inf,
+                min_h_gas,
+                mq2_escape_active,
+                mq2_escape_target,
+            )
+
+        (
+            xb_arr, yb_arr, rsafe_arr, A, b_vec, p_vec, stat_end, min_h_static, min_h_dynamic, d_front_stat,
+            d_rear_stat
+        ) = self._bc_assemble_rows(
+            use_near_latch, dt_use, static_pts, aodt_static, extra_obs, has_dyn, dyn_rear_aw_zero_flags,
+            dyn_cpa_av_override, n_stat, n_obs
+        )
+
+        # 2-Circle lateral singularity conditioning (static/Ch1 obstacles):
+        # At x_b = 0, det([A_f; A_r]) = -4 * y_b * x_b * (l_f + l_r) = 0 and A_r = -(l_r/l_f) * A_f,
+        # where the rear circle has (l_r / l_f)^2 = 9x quadratic angular-leverage over the front circle.
+        # Preserve 100% unmodified kinematic Lie-derivative rows in A; suppress +/-w limit cycles
+        # strictly via continuous asymmetric rear slack-weight relaxation (p_vec[rear]) and objective
+        # rate damping ONLY when d_min < r_safe (preserving strict zero-slack 0.28 m doorways).
+        if min_h_static < 0.0 and stat_end > 0 and d_front_stat is not None and d_rear_stat is not None:
+            self._bc_singularity_damping(n_obs, xb_arr, yb_arr, rsafe_arr, p_vec, stat_end, d_front_stat, d_rear_stat)
+
+        return (
+            A,
+            b_vec,
+            p_vec,
+            min_h_static,
+            min_h_dynamic,
+            min_h_gas,
+            mq2_escape_active,
+            mq2_escape_target,
+        )
+
+    def _bc_static_points(
+        self,
+        rth: float,
+        scan_ranges: Optional[Union[Sequence[float], np.ndarray]],
+        angle_min: float,
+        angle_increment: Optional[float],
+        scan_pts_sensor: Optional[np.ndarray],
+        scan_pose: Optional[Tuple[float, float, float]],
+        use_near_latch: bool,
+        cos_th: float,
+        sin_th: float,
+        rx_f: float,
+        ry_f: float,
+    ) -> np.ndarray:
+        """Section 1: LiDAR points in the body frame, latched, scan-pose compensated and voxel downsampled."""
         cos_lut = None
         sin_lut = None
         ranges_use: Optional[Union[Sequence[float], np.ndarray]] = scan_ranges
@@ -1259,45 +1350,54 @@ class DiscreteSoftCBFShield:
             max_dist_m=self.lidar_max_range_m,
         )
         self._last_rear_min_m = math.inf
-        self._last_lateral_singularity = 0.0
-        # R5: NaN distance tests are False, so a non-finite obstacle would silently drop out of the QP.
-        # An obstacle that cannot be placed (position/radius) flags a fail-safe stop in filter();
-        # other non-finite fields are replaced by conservative values and only flagged.
-        self._last_obstacle_unplaceable = False
-        self._last_nonfinite_repaired = False
+        return static_pts
 
-        # Collect non-LiDAR extra obstacles (typically 0..6 items) into compact tuples first
-        aodt_static = compute_alpha(self.gamma_static, dt_use) / dt_use
-        aodt_dyn = compute_alpha(self.gamma_dynamic, dt_use) / dt_use
-        aodt_gas = compute_alpha(self.gamma_gas, dt_use) / dt_use
-
-        # Extra items: (xb, yb, vxb, vyb, r_safe, aodt, p_delta, a_max, cat)
-        extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]] = []
-
-        # 2. Ch1 low-lying semantic obstacles (world -> body frame)
-        if ch1_obstacles:
-            for ox, oy, rad in ch1_obstacles:
-                dxw = float(ox) - rx_f
-                dyw = float(oy) - ry_f
-                rad_f = float(rad)
-                if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad_f)):
+    def _bc_ch1_obstacles(
+        self,
+        ch1_obstacles: Sequence[Tuple[float, float, float]],
+        cos_th: float,
+        sin_th: float,
+        rx_f: float,
+        ry_f: float,
+        aodt_static: float,
+        extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]],
+    ) -> None:
+        """Section 2: append the Ch1 low-lying semantic obstacles, in the body frame, to extra_obs."""
+        for ox, oy, rad in ch1_obstacles:
+            dxw = float(ox) - rx_f
+            dyw = float(oy) - ry_f
+            rad_f = float(rad)
+            if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad_f)):
+                self._last_obstacle_unplaceable = True
+                continue
+            xb = cos_th * dxw + sin_th * dyw
+            yb = -sin_th * dxw + cos_th * dyw
+            r_safe = self.r_circle + rad_f + self.semantic_margin
+            d_c = math.hypot(xb, yb)
+            if not (math.isfinite(d_c) and math.isfinite(r_safe * r_safe)):
+                self._last_obstacle_unplaceable = True
+                continue
+            if d_c - r_safe <= 1.50:
+                if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb)
+                        and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
                     self._last_obstacle_unplaceable = True
                     continue
-                xb = cos_th * dxw + sin_th * dyw
-                yb = -sin_th * dxw + cos_th * dyw
-                r_safe = self.r_circle + rad_f + self.semantic_margin
-                d_c = math.hypot(xb, yb)
-                if not (math.isfinite(d_c) and math.isfinite(r_safe * r_safe)):
-                    self._last_obstacle_unplaceable = True
-                    continue
-                if d_c - r_safe <= 1.50:
-                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb)
-                            and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
-                        self._last_obstacle_unplaceable = True
-                        continue
-                    extra_obs.append((xb, yb, 0.0, 0.0, r_safe, aodt_static, self.p_delta_static, 0.0, 0))
+                extra_obs.append((xb, yb, 0.0, 0.0, r_safe, aodt_static, self.p_delta_static, 0.0, 0))
 
-        # 3. Ch2 gas/survivor zones + MQ-2 inside (deep interior / local MQ-2) LIFO escape branch
+    def _bc_ch2_hazards(
+        self,
+        rth: float,
+        ch2_hazards: Optional[Sequence[Tuple[Any, ...]]],
+        lifo_waypoints: Optional[Sequence[Any]],
+        safe_escape_wp: Optional[Tuple[float, float]],
+        cos_th: float,
+        sin_th: float,
+        rx_f: float,
+        ry_f: float,
+        aodt_gas: float,
+        extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]],
+    ) -> Tuple[bool, Optional[Tuple[float, float]], float]:
+        """Section 3: append the Ch2 gas and survivor zones to extra_obs and decide the MQ-2 LIFO escape."""
         mq2_escape_active = False
         mq2_escape_target: Optional[Tuple[float, float]] = None
         min_h_gas = math.inf
@@ -1360,8 +1460,19 @@ class DiscreteSoftCBFShield:
                     lifo_waypoints=lifo_waypoints,
                     safe_escape_wp=safe_escape_wp,
                 )
+        return mq2_escape_active, mq2_escape_target, min_h_gas
 
-        # 4. Stage 1 confirmed dynamic obstacles (world -> body frame)
+    def _bc_dynamic_obstacles(
+        self,
+        dynamic_obstacles: Optional[Sequence[Any]],
+        cos_th: float,
+        sin_th: float,
+        rx_f: float,
+        ry_f: float,
+        aodt_dyn: float,
+        extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]],
+    ) -> Tuple[bool, List[bool], List[Optional[Tuple[float, float]]]]:
+        """Section 4: append the confirmed dynamic obstacles, in the body frame, to extra_obs."""
         has_dyn = False
         best_dyn_d = 1.25
         best_dyn_ycpa: Optional[float] = None
@@ -1450,22 +1561,34 @@ class DiscreteSoftCBFShield:
         self._last_dyn_threat_ycpa = best_dyn_ycpa
         self._last_has_dyn = has_dyn
         self._last_dyn_block_reverse = dyn_block_reverse
+        return has_dyn, dyn_rear_aw_zero_flags, dyn_cpa_av_override
 
-        n_stat = static_pts.shape[0]
-        n_ext = len(extra_obs)
-        n_obs = n_stat + n_ext
-        if n_obs == 0:
-            return (
-                np.empty((0, 2), dtype=np.float64),
-                np.empty((0,), dtype=np.float64),
-                np.empty((0,), dtype=np.float64),
-                math.inf,
-                math.inf,
-                min_h_gas,
-                mq2_escape_active,
-                mq2_escape_target,
-            )
-
+    def _bc_assemble_rows(
+        self,
+        use_near_latch: bool,
+        dt_use: float,
+        static_pts: np.ndarray,
+        aodt_static: float,
+        extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]],
+        has_dyn: bool,
+        dyn_rear_aw_zero_flags: List[bool],
+        dyn_cpa_av_override: List[Optional[Tuple[float, float]]],
+        n_stat: Any,
+        n_obs: Any,
+    ) -> Tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        Any,
+        float,
+        float,
+        Optional[np.ndarray],
+        Optional[np.ndarray],
+    ]:
+        """Front- and rear-circle CBF rows (A, b, slack weights) of every static point and extra obstacle."""
         xb_arr = np.empty(n_obs, dtype=np.float64)
         yb_arr = np.empty(n_obs, dtype=np.float64)
         rsafe_arr = np.empty(n_obs, dtype=np.float64)
@@ -1585,51 +1708,49 @@ class DiscreteSoftCBFShield:
                 hd_min = float(h[dyn_start:].min())
                 if hd_min < min_h_dynamic:
                     min_h_dynamic = hd_min
-
-        # 2-Circle lateral singularity conditioning (static/Ch1 obstacles):
-        # At x_b = 0, det([A_f; A_r]) = -4 * y_b * x_b * (l_f + l_r) = 0 and A_r = -(l_r/l_f) * A_f,
-        # where the rear circle has (l_r / l_f)^2 = 9x quadratic angular-leverage over the front circle.
-        # Preserve 100% unmodified kinematic Lie-derivative rows in A; suppress +/-w limit cycles
-        # strictly via continuous asymmetric rear slack-weight relaxation (p_vec[rear]) and objective
-        # rate damping ONLY when d_min < r_safe (preserving strict zero-slack 0.28 m doorways).
-        if min_h_static < 0.0 and stat_end > 0 and d_front_stat is not None and d_rear_stat is not None:
-            xb_s = xb_arr[:stat_end]
-            yb_s = yb_arr[:stat_end]
-            rs_s = rsafe_arr[:stat_end]
-            d_min_s = np.minimum(d_front_stat, d_rear_stat)
-            cand = (np.abs(yb_s) > 0.03) & (d_min_s < rs_s)
-            if np.any(cand):
-                d_max_s = np.maximum(d_front_stat, d_rear_stat)
-                s_viol = np.clip((rs_s - d_min_s) / 0.002, 0.0, 1.0)
-                s_front_near = np.clip((rs_s + 0.035 - d_front_stat) / 0.020, 0.0, 1.0)
-                s_both = np.clip((rs_s + 0.030 - d_max_s) / 0.025, 0.0, 1.0)
-                s_along = (
-                    np.clip((xb_s + self.l_r + 0.015) / 0.020, 0.0, 1.0)
-                    * np.clip((self.l_f + 0.040 - xb_s) / 0.025, 0.0, 1.0)
-                )
-                det = 4.0 * np.abs(yb_s * xb_s) * (self.l_f + self.l_r)
-                det_ref = 4.0 * np.maximum(np.abs(yb_s), 0.10) * 0.050 * (self.l_f + self.l_r)
-                s_det = np.clip(1.0 - det / np.maximum(det_ref, 1e-9), 0.0, 1.0)
-                s_sing = np.where(
-                    cand,
-                    np.maximum(s_viol * s_both * s_det, s_viol * s_front_near * s_along),
-                    0.0,
-                )
-                sing_max = float(np.max(s_sing))
-                if sing_max > 0.0:
-                    p_vec[n_obs : n_obs + stat_end] *= 1.0 - 0.95 * s_sing
-                    self._last_lateral_singularity = sing_max
-
         return (
-            A,
-            b_vec,
-            p_vec,
-            min_h_static,
-            min_h_dynamic,
-            min_h_gas,
-            mq2_escape_active,
-            mq2_escape_target,
+            xb_arr, yb_arr, rsafe_arr, A, b_vec, p_vec, stat_end, min_h_static, min_h_dynamic, d_front_stat,
+            d_rear_stat
         )
+
+    def _bc_singularity_damping(
+        self,
+        n_obs: Any,
+        xb_arr: np.ndarray,
+        yb_arr: np.ndarray,
+        rsafe_arr: np.ndarray,
+        p_vec: np.ndarray,
+        stat_end: Any,
+        d_front_stat: np.ndarray,
+        d_rear_stat: np.ndarray,
+    ) -> None:
+        """Relax the rear slack weights of static rows near the lateral 2-circle singularity."""
+        xb_s = xb_arr[:stat_end]
+        yb_s = yb_arr[:stat_end]
+        rs_s = rsafe_arr[:stat_end]
+        d_min_s = np.minimum(d_front_stat, d_rear_stat)
+        cand = (np.abs(yb_s) > 0.03) & (d_min_s < rs_s)
+        if np.any(cand):
+            d_max_s = np.maximum(d_front_stat, d_rear_stat)
+            s_viol = np.clip((rs_s - d_min_s) / 0.002, 0.0, 1.0)
+            s_front_near = np.clip((rs_s + 0.035 - d_front_stat) / 0.020, 0.0, 1.0)
+            s_both = np.clip((rs_s + 0.030 - d_max_s) / 0.025, 0.0, 1.0)
+            s_along = (
+                np.clip((xb_s + self.l_r + 0.015) / 0.020, 0.0, 1.0)
+                * np.clip((self.l_f + 0.040 - xb_s) / 0.025, 0.0, 1.0)
+            )
+            det = 4.0 * np.abs(yb_s * xb_s) * (self.l_f + self.l_r)
+            det_ref = 4.0 * np.maximum(np.abs(yb_s), 0.10) * 0.050 * (self.l_f + self.l_r)
+            s_det = np.clip(1.0 - det / np.maximum(det_ref, 1e-9), 0.0, 1.0)
+            s_sing = np.where(
+                cand,
+                np.maximum(s_viol * s_both * s_det, s_viol * s_front_near * s_along),
+                0.0,
+            )
+            sing_max = float(np.max(s_sing))
+            if sing_max > 0.0:
+                p_vec[n_obs : n_obs + stat_end] *= 1.0 - 0.95 * s_sing
+                self._last_lateral_singularity = sing_max
 
     def filter(
         self,
