@@ -336,3 +336,9 @@ def test_s3_torch_free_import_and_inference() -> None:
 def test_rl_wrap_angle_is_the_recovery_math_function() -> None:
     from disaster_recovery import recovery_math, rl_context_policy
     assert rl_context_policy._wrap_angle is recovery_math.normalize_angle
+
+
+def test_rl_ego_grid_is_the_tracker_grid() -> None:
+    from disaster_recovery import dynamic_tracker, rl_context_policy
+    assert rl_context_policy._EGO_GRID_X is dynamic_tracker._EGO_GRID_X
+    assert rl_context_policy._EGO_GRID_Y is dynamic_tracker._EGO_GRID_Y

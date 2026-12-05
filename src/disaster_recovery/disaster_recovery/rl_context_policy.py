@@ -34,6 +34,9 @@ except ImportError:
 # Wrap to [-pi, pi]; NaN for a non-finite angle (the former while-loop never returned for +/-inf).
 from disaster_recovery.recovery_math import normalize_angle as _wrap_angle
 
+# Precompute 12x12 ego patch cell centers in robot frame (+x forward, +y left), matching rl_procedural_env.py.
+from disaster_recovery.dynamic_tracker import _EGO_GRID_X, _EGO_GRID_Y
+
 
 HISTORY_LEN = 16
 STEP_FEAT_DIM = 34
@@ -92,23 +95,6 @@ def compute_homotopy_blend(
     v_nom = (1.0 - g_res) * v_blend + g_res * v_rl_c
     w_nom = (1.0 - g_res) * w_blend + g_res * w_rl_c
     return float(v_nom), float(w_nom), g_res
-
-
-def _build_ego_grid_xy() -> Tuple[np.ndarray, np.ndarray]:
-    """Precompute 12x12 ego patch cell centers in robot frame (+x forward, +y left), matching rl_procedural_env.py."""
-    cell_res = PATCH_SPAN_M / PATCH_SIZE
-    half_span = 0.5 * PATCH_SPAN_M
-    centers_1d = np.linspace(
-        -half_span + 0.5 * cell_res,
-        half_span - 0.5 * cell_res,
-        PATCH_SIZE,
-        dtype=np.float32,
-    )
-    gx_2d, gy_2d = np.meshgrid(centers_1d, centers_1d, indexing="ij")
-    return gx_2d.astype(np.float32), gy_2d.astype(np.float32)
-
-
-_EGO_GRID_X, _EGO_GRID_Y = _build_ego_grid_xy()
 
 
 if HAS_TORCH:
