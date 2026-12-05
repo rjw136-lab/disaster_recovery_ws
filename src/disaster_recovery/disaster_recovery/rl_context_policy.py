@@ -558,22 +558,26 @@ class ContextRLStudentPolicy:
         # Fill remaining unlatched invalid bins conservatively from nearest valid adjacent bins (or 0.12 if all
         # invalid)
         all_invalid = not bool(np.any(bin_has_known))
+        # Read once: the loops fill only the empty bins, each once, and read only known bins, which they never change.
+        empty = (~np.isfinite(bins_m)).tolist()
         if all_invalid:
             for s in range(24):
-                if not np.isfinite(bins_m[s]):
+                if empty[s]:
                     bins_m[s] = 0.12
                     latched_bins[s] = True
         else:
+            known = bin_has_known.tolist()
+            known_m = bins_m.tolist()
             for s in range(24):
-                if not np.isfinite(bins_m[s]):
+                if empty[s]:
                     found_vals = []
                     for offset in range(1, 13):
                         l_idx = (s - offset) % 24
                         r_idx = (s + offset) % 24
-                        if bin_has_known[l_idx]:
-                            found_vals.append(float(bins_m[l_idx]))
-                        if bin_has_known[r_idx]:
-                            found_vals.append(float(bins_m[r_idx]))
+                        if known[l_idx]:
+                            found_vals.append(known_m[l_idx])
+                        if known[r_idx]:
+                            found_vals.append(known_m[r_idx])
                         if found_vals:
                             break
                     bins_m[s] = min(found_vals) if found_vals else 0.12
