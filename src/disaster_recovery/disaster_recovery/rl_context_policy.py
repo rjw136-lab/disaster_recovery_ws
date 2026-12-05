@@ -482,6 +482,23 @@ class ContextRLStudentPolicy:
         cell_res: float,
     ) -> np.ndarray:
         """Fill feat[:24] with the 24 LiDAR bins of a valid scan and return its Ch0 occupancy patch."""
+        angs, valid_pos, known_mask, r_known, bin_width, bin_ids = ContextRLStudentPolicy._scan_classify(
+            scan_ranges, angle_min, angle_increment
+        )
+
+        latched_bins = ContextRLStudentPolicy._scan_bins(near_latch_ttl, feat, known_mask, r_known, bin_ids)
+
+        # Build 12x12 Ch0 occupancy patch using true ray angles & safe near-latched hits
+        ch0 = ContextRLStudentPolicy._scan_ch0(ch0, half, cell_res, angs, valid_pos, r_known, bin_width, latched_bins)
+        return ch0
+
+    @staticmethod
+    def _scan_classify(
+        scan_ranges: Sequence[float],
+        angle_min: float,
+        angle_increment: Optional[float],
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
+        """Ray angles, the valid and far-open classes of the returns and their 24-bin ids."""
         r_raw = np.asarray(scan_ranges, dtype=np.float32)
         n = len(r_raw)
         if angle_increment is not None and math.isfinite(float(angle_increment)) and float(angle_increment) != 0.0:
@@ -506,7 +523,17 @@ class ContextRLStudentPolicy:
         bin_width = two_pi / 24.0
         angs_mod = np.mod(angs, two_pi)
         bin_ids = (np.floor(np.mod(angs_mod + 0.5 * bin_width, two_pi) / bin_width).astype(np.int32)) % 24
+        return angs, valid_pos, known_mask, r_known, bin_width, bin_ids
 
+    @staticmethod
+    def _scan_bins(
+        near_latch_ttl: Optional[np.ndarray],
+        feat: np.ndarray,
+        known_mask: np.ndarray,
+        r_known: np.ndarray,
+        bin_ids: np.ndarray,
+    ) -> np.ndarray:
+        """Per-bin minimum range with the near-latch TTL and a conservative fill of empty bins, into feat[:24]."""
         bins_m = np.full(24, np.nan, dtype=np.float32)
         bin_has_known = np.zeros(24, dtype=bool)
         latched_bins = np.zeros(24, dtype=bool)
@@ -550,8 +577,20 @@ class ContextRLStudentPolicy:
                     bins_m[s] = min(found_vals) if found_vals else 0.12
 
         feat[:24] = np.clip(bins_m / 3.5, 0.12 / 3.5, 1.0)
+        return latched_bins
 
-        # Build 12x12 Ch0 occupancy patch using true ray angles & safe near-latched hits
+    @staticmethod
+    def _scan_ch0(
+        ch0: np.ndarray,
+        half: float,
+        cell_res: float,
+        angs: np.ndarray,
+        valid_pos: np.ndarray,
+        r_known: np.ndarray,
+        bin_width: float,
+        latched_bins: np.ndarray,
+    ) -> np.ndarray:
+        """The 12x12 Ch0 occupancy of the valid returns and the latched bins."""
         px = r_known * np.cos(angs)
         py = r_known * np.sin(angs)
         mask = valid_pos & (r_known < 3.42) & (px > -half) & (px < half) & (py > -half) & (py < half)
