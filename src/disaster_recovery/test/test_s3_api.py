@@ -306,7 +306,10 @@ print(json.dumps({"rl_file": rl.__file__, "td3_file": td3.__file__,
 
 
 def _child(block_torch: bool) -> Dict[str, Any]:
-    cfg = json.dumps({"block_torch": block_torch, "path": sys.path, "config": str(CONFIG_DIR)})
+    # The source root this process imported the package from goes first: other test modules put their own copy on
+    # sys.path when collected, after a harness may already have imported another (verify_s2_refactor.py --src).
+    path = [str(Path(rl.__file__).parent.parent)] + sys.path
+    cfg = json.dumps({"block_torch": block_torch, "path": path, "config": str(CONFIG_DIR)})
     proc = subprocess.run([sys.executable, "-c", _CHILD, cfg], capture_output=True, text=True, timeout=300,
                           check=False)
     assert proc.returncode == 0, proc.stderr[-4000:]
