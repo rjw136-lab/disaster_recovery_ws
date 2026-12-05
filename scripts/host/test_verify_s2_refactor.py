@@ -4,6 +4,7 @@ splitcheck for static pieces.
 
 Run at the repository root: python3 -m pytest -q -p no:cacheprovider scripts/host/test_verify_s2_refactor.py
 """
+import ast
 import io
 import json
 import os
@@ -190,7 +191,34 @@ def test_stage_s3_targets_the_policy_modules(s3_stage: None) -> None:
     assert tool.STAGE_FILES == ("rl_context_policy.py", "td3_policy.py")
     assert "td3_policy.extract_state_vector" in tool.TARGET_KEYS
     assert "rl_context_policy.ContextRLStudentPolicy._build_step_and_patch" in tool.TARGET_KEYS
-    assert tool.CAPTURE_SCENARIOS == ("proposed_rl", "baseline_translate_aruco")
+    assert tool.CAPTURE_SCENARIOS == ("proposed_rl", "proposed_rl_phase4", "baseline_translate_aruco")
+
+
+def _launch_phase4_overrides() -> Dict[str, Any]:
+    """robot_onboard_real.launch.py: the recovery_controller parameters set to the enable_phase4 argument, and that
+    argument's default."""
+    path = Path(tool.__file__).resolve().parents[2] / "src/disaster_recovery/launch/robot_onboard_real.launch.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    keys = [k.value for node in ast.walk(tree) if isinstance(node, ast.Dict)
+            for k, v in zip(node.keys, node.values)
+            if isinstance(k, ast.Constant) and isinstance(v, ast.Name) and v.id == "enable_phase4"]
+    defaults = [kw.value.value for node in ast.walk(tree) if isinstance(node, ast.Call)
+                and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "enable_phase4"
+                for kw in node.keywords if kw.arg == "default_value" and isinstance(kw.value, ast.Constant)]
+    return {"keys": sorted(keys), "default": defaults}
+
+
+def test_phase4_scenario_starts_the_controller_as_the_robot_launch_does() -> None:
+    # The robot runs robot_onboard_real.launch.py: recovery_params_real.yaml (4-channel
+    # real_tb3_policy_student_phase4.onnx) with enable_phase4 (default true) switching three parameters on.
+    spec = tool.rc_tool.SCENARIOS["proposed_rl_phase4"]
+    launch = _launch_phase4_overrides()
+    assert launch["default"] == ["true"]
+    assert spec["params_file"] == "recovery_params_real.yaml"
+    assert sorted(spec["params"]) == launch["keys"] == [
+        "enable_cbf_safety_shield", "enable_dynamic_tracker", "use_semantic_rl_policy"]
+    assert all(value is True for value in spec["params"].values())
+    assert spec["mover"] == tool.rc_tool.CROSSING_MOVER and spec["semantic"] is True
 
 
 def _stored(stream: io.BytesIO) -> List[Tuple[str, str, bytes]]:

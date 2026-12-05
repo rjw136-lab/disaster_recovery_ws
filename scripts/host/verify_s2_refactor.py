@@ -113,7 +113,8 @@ S3_TARGETS: Tuple[Tuple[str, str, str], ...] = (
 STAGES: Dict[str, _Stage] = {
     "s2": _Stage(("cbf_safety_shield", "dynamic_tracker", "local_grid_planner"), S2_TARGETS,
                  ("proposed_dynamic", "proposed_nonfinite", "proposed_gas", "proposed_rl")),
-    "s3": _Stage(("rl_context_policy", "td3_policy"), S3_TARGETS, ("proposed_rl", "baseline_translate_aruco")),
+    "s3": _Stage(("rl_context_policy", "td3_policy"), S3_TARGETS,
+                 ("proposed_rl", "proposed_rl_phase4", "baseline_translate_aruco")),
 }
 
 
@@ -591,7 +592,8 @@ def _capture_child(src: str, source: str, out: str, summary: str, tests: Optiona
             rec = _Recorder(stream, 1, 0)
             _install_recorder(mods, rec)
             res = rc_tool._run_child(src, source, "trace")
-            result.update(ticks_run=res["ticks_run"], error=res["error"], rl_loaded=res["rl_loaded"])
+            result.update(ticks_run=res["ticks_run"], error=res["error"], rl_loaded=res["rl_loaded"],
+                          rl_channels=res["rl_channels"])
     _check_stage(src, mods)
     result.update(calls=rec.calls, skipped=rec.skipped, seen=rec.seen)
     _write_json(summary, result)
@@ -632,7 +634,8 @@ def cmd_capture(src: str, out: str, scenarios: Optional[List[str]], tests: Optio
             print(f"{source}: {sum(res['calls'].values())} calls stored, {skipped} not picklable, "
                   f"{entry['bytes'] / 1e6:.0f} MB, {time.time() - t0:.0f} s"
                   + (f", pytest exit {res['pytest_exit']}" if source == PYTEST_SOURCE else
-                     f", {res['ticks_run']} ticks, error={res['error']}, rl_loaded={res['rl_loaded']}"), flush=True)
+                     f", {res['ticks_run']} ticks, error={res['error']}, rl_loaded={res['rl_loaded']}"
+                     f", rl_channels={res['rl_channels']}"), flush=True)
             if skipped and source != PYTEST_SOURCE:
                 print(f"{source}: SCENARIO CALLS NOT PICKLABLE {res['skipped']}")
                 status = 1
