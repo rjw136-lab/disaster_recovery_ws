@@ -58,9 +58,17 @@ def _rotation(pitch_deg: float, yaw_deg: float) -> np.ndarray:
 
 class GroundProjector:
     def __init__(self, intrinsics: CameraIntrinsics, dist_coeffs: Sequence[float], extrinsics: CameraExtrinsics,
-                 guards: GroundGuards = GroundGuards()):
-        self.intrinsics = intrinsics
-        self.dist = np.asarray(list(dist_coeffs), dtype=np.float64).reshape(-1)
+                 guards: GroundGuards = GroundGuards(), rotation_deg: int = 0):
+        self.rotation_deg = _check_rotation(rotation_deg)
+        self._raw_intrinsics = intrinsics
+        self._raw_dist = [float(c) for c in dist_coeffs]
+        if self.rotation_deg != 0:
+            k_rot, dist_rot = rotate_camera(intrinsics, self._raw_dist, self.rotation_deg)
+            self.intrinsics = k_rot
+            self.dist = np.asarray(dist_rot, dtype=np.float64).reshape(-1)
+        else:
+            self.intrinsics = intrinsics
+            self.dist = np.asarray(self._raw_dist, dtype=np.float64).reshape(-1)
         self.has_distortion = bool(np.any(self.dist != 0.0))
         self.extrinsics = extrinsics
         self.guards = guards
@@ -68,7 +76,13 @@ class GroundProjector:
         self._lens = np.array([extrinsics.offset_x_m, extrinsics.offset_y_m, extrinsics.height_m])
 
     def _intrinsics_for(self, image_w: int, image_h: int) -> CameraIntrinsics:
-        return self.intrinsics.scaled(int(image_w), int(image_h))
+        w, h = int(image_w), int(image_h)
+        if w == self.intrinsics.width and h == self.intrinsics.height:
+            return self.intrinsics
+        if self.rotation_deg == 0:
+            return self.intrinsics.scaled(w, h)
+        raw_w, raw_h = (h, w) if self.rotation_deg in (90, 270) else (w, h)
+        return rotate_camera(self._raw_intrinsics.scaled(raw_w, raw_h), self._raw_dist, self.rotation_deg)[0]
 
     def _normalised(self, u: float, v: float, k: CameraIntrinsics) -> Tuple[float, float]:
         if not self.has_distortion:
@@ -105,6 +119,8 @@ class GroundProjector:
         """Forward projection of a floor point (no distortion), for the tests and the extrinsics fit."""
         k = self._intrinsics_for(image_w, image_h)
         d = self._rot.T @ (np.array([float(x), float(y), 0.0]) - self._lens)
+        if not d[0] > 1e-6:
+            raise ValueError(f"ground point ({x}, {y}) is not in front of the camera (d_x={d[0]:.6g})")
         return k.fx * (-d[1] / d[0]) + k.cx, k.fy * (-d[2] / d[0]) + k.cy
 
 

@@ -112,3 +112,33 @@ def test_payload_matches_host_schema():
     assert (b['channel'], b['radius'], b['class_name']) == (2, 0.55, 'person')
     assert a['x'] == 1.2346 and a['conf'] == 0.8765 and a['z'] == 0.0
     assert b['low_confidence'] is True and b['hits'] == 5 and b['marker_id'] == 123540002
+
+
+def test_truncated_start_does_not_pollute_median_buffer():
+    """A track started from a truncated box must not keep that biased point in the median window (§6.6)."""
+    tr = OnboardTracker(TrackerConfig())
+    tr.update([_det(0.50, truncated=True)], 0.0)
+    (v1,) = tr.views()
+    assert v1.x == pytest.approx(0.50) and v1.low_confidence is True
+    tr.update([_det(0.25, truncated=False)], 0.4)
+    (v2,) = tr.views()
+    assert v2.x == pytest.approx(0.25, abs=1e-9) and v2.hits == 2
+    tr.update([_det(0.25, truncated=False)], 0.8)
+    (v3,) = tr.publishable(0.8)
+    assert v3.x == pytest.approx(0.25, abs=1e-9) and v3.low_confidence is False
+
+
+def test_truncated_only_track_publishes_with_low_confidence_after_min_hits():
+    """Design §6.6 policy: an always-truncated close obstacle still publishes at 3 hits with low_confidence=True."""
+    tr = OnboardTracker(TrackerConfig())
+    for t in (0.0, 0.4, 0.8):
+        tr.update([_det(0.35, truncated=True)], t)
+    (v,) = tr.publishable(0.8)
+    assert v.x == pytest.approx(0.35) and v.hits == 3 and v.low_confidence is True
+
+
+def test_live_count_excludes_expired_tracks():
+    tr = OnboardTracker(TrackerConfig(track_ttl_s=5.0))
+    tr.update([_det(1.0)], 0.0)
+    assert tr.live_count(4.9) == 1
+    assert tr.live_count(5.01) == 0

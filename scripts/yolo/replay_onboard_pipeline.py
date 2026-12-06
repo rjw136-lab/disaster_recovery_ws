@@ -70,7 +70,11 @@ def load_session(session_dir: str) -> List[ReplayFrame]:
                 path = os.path.join(session_dir, "images", row["file"])
             odom = [row.get(k) or "" for k in ("odom_x", "odom_y", "odom_yaw")]
             pose = None if any(v == "" for v in odom) else (float(odom[0]), float(odom[1]), float(odom[2]))
-            frames.append(ReplayFrame(path=path, stamp_s=float(row["stamp_sec"]), pose=pose))
+            raw_stamp = (row.get("stamp_sec") or "").strip()
+            stamp_s = float(raw_stamp) if raw_stamp else 0.0
+            if stamp_s <= 0.0 and (row.get("recv_time") or "").strip():
+                stamp_s = float(row["recv_time"])
+            frames.append(ReplayFrame(path=path, stamp_s=stamp_s, pose=pose))
     return sorted(frames, key=lambda fr: fr.stamp_s)
 
 
@@ -98,11 +102,10 @@ def make_detector(model_dir: str, threads: int) -> runtime.NcnnDetector:
 
 def run_replay(frames: Sequence[ReplayFrame], detector: Any, projector: geo.GroundProjector,
                tracker_cfg: trk.TrackerConfig, names: Mapping[int, str], radii: Mapping[int, float], conf: float,
-               iou: float, max_det: int, rotation_deg: int = 0) -> List[Dict[str, Any]]:
+               iou: float, max_det: int, rotation_deg: int = 0, frame_id: str = "odom") -> List[Dict[str, Any]]:
     """One entry per frame: its pose, drop reason, detections (ground point or reject reason) and the payload.
 
-    Frames are turned by rotation_deg before detection; the projector must be built for the turned image
-    (geo.rotate_camera).
+    Frames are turned by rotation_deg before detection; the projector must match the turned image (rotation_deg).
     """
     tracker = trk.OnboardTracker(tracker_cfg)
     timeline: List[Dict[str, Any]] = []
@@ -136,7 +139,7 @@ def run_replay(frames: Sequence[ReplayFrame], detector: Any, projector: geo.Grou
         tracker.update(dets, fr.stamp_s)
         views = tracker.publishable(fr.stamp_s)
         if views:
-            entry["published"] = json.loads(trk.build_payload(views, names, radii))
+            entry["published"] = json.loads(trk.build_payload(views, names, radii, frame_id=frame_id))
     return timeline
 
 
@@ -299,18 +302,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         raise SystemExit("camera_height_m is not calibrated (<= 0): pass --camera-height or a fitted params YAML")
 
     rotation = int(p.get("rotation_angle", 0))
-    k_upright, dist_upright = geo.rotate_camera(
+    projector = geo.GroundProjector(
         CameraIntrinsics(fx=float(p["fx"]), fy=float(p["fy"]), cx=float(p["cx"]), cy=float(p["cy"]),
                          width=int(p["image_width"]), height=int(p["image_height"])),
-        [float(c) for c in p["dist_coeffs"]], rotation)
-    projector = geo.GroundProjector(
-        k_upright,
-        dist_upright,
+        [float(c) for c in p["dist_coeffs"]],
         geo.CameraExtrinsics(height_m=float(p["camera_height_m"]), pitch_deg=float(p["camera_pitch_deg"]),
                              yaw_deg=float(p["camera_yaw_deg"]), offset_x_m=float(p["camera_offset_x_m"]),
                              offset_y_m=float(p["camera_offset_y_m"])),
         geo.GroundGuards(min_depression_deg=float(p["min_depression_deg"]), min_range_m=float(p["min_range_m"]),
-                         max_range_m=float(p["max_range_m"]), bottom_margin_px=int(p["bottom_margin_px"])))
+                         max_range_m=float(p["max_range_m"]), bottom_margin_px=int(p["bottom_margin_px"])),
+        rotation_deg=rotation)
     cfg = trk.TrackerConfig(
         median_window=int(p["median_window"]), ema_alpha=float(p["ema_alpha"]), track_ttl_s=float(p["track_ttl_s"]),
         gates_m={0: float(p["assoc_gate_low_obstacle_m"]), 1: float(p["assoc_gate_person_m"])},
@@ -322,7 +323,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     names = {int(k): str(v) for k, v in dict(detector.names).items()}
     frames = select_frames(load_session(args.session), float(p["rate_hz"]))
     timeline = run_replay(frames, detector, projector, cfg, names, radii, float(p["conf_thres"]),
-                          float(p["iou_thres"]), int(p["max_det"]), rotation_deg=rotation)
+                          float(p["iou_thres"]), int(p["max_det"]), rotation_deg=rotation,
+                          frame_id=str(p.get("odom_frame", "odom")))
     summary = summarise(timeline, names)
     summary.update({"session": os.path.basename(os.path.normpath(args.session)), "rate_hz": float(p["rate_hz"]),
                     "conf_thres": float(p["conf_thres"]), "rotation_angle": rotation,

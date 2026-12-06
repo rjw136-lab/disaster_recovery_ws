@@ -91,3 +91,68 @@ def test_cli_maps_raw_marks_with_rotation(tmp_path):
     assert doc['camera_yaw_deg'] == pytest.approx(TRUE.yaw_deg, abs=1e-3)
     drawn = cv2.imread(str(tmp_path / 'fit.png'))
     assert drawn is not None and drawn.shape == (640, 480, 3)
+
+
+def test_fit_with_distortion_and_rotation(tmp_path):
+    """Non-zero radial/tangential distortion with 270 deg rotation recovers height, pitch and yaw accurately."""
+    import yaml
+
+    dist = [-0.21, 0.05, 0.0012, -0.0007, 0.01]
+    k_up, dist_up = rotate_camera(K, dist, 270)
+    proj = GroundProjector(k_up, dist_up, TRUE, GroundGuards())
+    rows = []
+    for x, y in TAPE:
+        ur, vr = fit._reprojected_pixel(proj, x, y, k_up, dist_up)
+        u, v = unrotate_point(ur, vr, K.width, K.height, 270)
+        rows.append(f'{u:.6f},{v:.6f},{x},{y}')
+    marks = tmp_path / 'tape_dist.csv'
+    marks.write_text('u,v,x_m,y_m\n' + '\n'.join(rows) + '\n')
+    with open(fit.DEFAULT_PARAMS, encoding='utf-8') as f:
+        params = yaml.safe_load(f)
+    params['onboard_yolo_ncnn_node']['ros__parameters']['dist_coeffs'] = dist
+    params_path = tmp_path / 'params.yaml'
+    params_path.write_text(yaml.safe_dump(params))
+    out = tmp_path / 'fit_dist.json'
+    assert fit.main(['--marks', str(marks), '--params-yaml', str(params_path), '--json', str(out),
+                     '--offset-x', '0.04', '--offset-y', '0.0']) == 0
+    doc = json.loads(out.read_text())
+    assert doc['pass'] is True
+    assert doc['camera_height_m'] == pytest.approx(TRUE.height_m, abs=1e-4)
+    assert doc['camera_pitch_deg'] == pytest.approx(TRUE.pitch_deg, abs=1e-3)
+    assert doc['camera_yaw_deg'] == pytest.approx(TRUE.yaw_deg, abs=1e-3)
+
+
+def test_cli_fails_when_over_3cm_or_no_near_marks(tmp_path):
+    """CLI must exit 1 when a near mark exceeds 3 cm, when no mark is within 2 m, or when < 3 marks are given."""
+    proj = GroundProjector(K, DIST, TRUE, GroundGuards())
+
+    # 1. Corrupt 1.5 m mark by 15 px -> > 3 cm residual
+    rows = []
+    for x, y in TAPE:
+        u, v = proj.pixel_of_ground_point(x, y, K.width, K.height)
+        if (x, y) == (1.5, 0.0):
+            v += 15.0
+        rows.append(f'{u:.6f},{v:.6f},{x},{y}')
+    bad_csv = tmp_path / 'bad.csv'
+    bad_csv.write_text('u,v,x_m,y_m\n' + '\n'.join(rows) + '\n')
+    out_bad = tmp_path / 'bad.json'
+    assert fit.main(['--marks', str(bad_csv), '--rotation', '0', '--json', str(out_bad)]) == 1
+    assert json.loads(out_bad.read_text())['pass'] is False
+
+    # 2. Only far marks (> 2 m) -> must not pass
+    far_rows = []
+    for x, y in [(2.5, 0.0), (3.0, 0.0), (2.5, 0.5)]:
+        u, v = proj.pixel_of_ground_point(x, y, K.width, K.height)
+        far_rows.append(f'{u:.6f},{v:.6f},{x},{y}')
+    far_csv = tmp_path / 'far.csv'
+    far_csv.write_text('u,v,x_m,y_m\n' + '\n'.join(far_rows) + '\n')
+    out_far = tmp_path / 'far.json'
+    assert fit.main(['--marks', str(far_csv), '--rotation', '0', '--json', str(out_far)]) == 1
+    assert json.loads(out_far.read_text())['pass'] is False
+
+    # 3. Fewer than 3 marks -> under-verified, must not pass
+    few_csv = tmp_path / 'few.csv'
+    few_csv.write_text('u,v,x_m,y_m\n' + '\n'.join(rows[:2]) + '\n')
+    out_few = tmp_path / 'few.json'
+    assert fit.main(['--marks', str(few_csv), '--rotation', '0', '--json', str(out_few)]) == 1
+    assert json.loads(out_few.read_text())['pass'] is False

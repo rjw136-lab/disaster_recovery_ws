@@ -112,17 +112,63 @@ def test_cli_refuses_uncalibrated_camera(tmp_path, monkeypatch):
 
 
 def test_replay_turns_frames_upright(tmp_path, monkeypatch):
-    """Capture sessions hold the sideways camera's raw JPEGs (#18); by default the replay turns them like the node."""
+    """Capture sessions hold the sideways camera's raw JPEGs (#18); 270 deg CCW turns top-left to bottom-left."""
+    session_dir = _session(tmp_path / 's', n=3)
+    raw = np.zeros((480, 640, 3), np.uint8)
+    raw[5:25, 10:30] = 255
+    for i in range(3):
+        cv2.imwrite(os.path.join(session_dir, f'{i:06d}.jpg'), raw)
     shapes = []
+    ccw_hits = 0
 
     class Recording(FakeDetector):
         def detect(self, bgr, conf_thres, iou_thres, max_det):
+            nonlocal ccw_hits
             shapes.append(bgr.shape)
-            return super().detect(bgr, conf_thres, iou_thres, max_det)
+            if bgr.shape == (640, 480, 3) and int(bgr[619, 15, 0]) > 200 and int(bgr[20, 464, 0]) < 50:
+                ccw_hits += 1
+            return np.array([[220.0, 330.0, 260.0, 356.1, 0.9, 0.0]], np.float32)
 
     monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: Recording())
-    assert rp.main(['--session', _session(tmp_path / 's', n=3), '--model-dir', 'unused',
+    assert rp.main(['--session', session_dir, '--model-dir', 'unused',
                     '--out-dir', str(tmp_path / 'o'), '--camera-height', '0.14']) == 0
-    assert shapes and set(shapes) == {(640, 480, 3)}
+    assert shapes and set(shapes) == {(640, 480, 3)} and ccw_hits == 3
     summary = json.loads((tmp_path / 'o' / 'summary.json').read_text())
     assert summary['rotation_angle'] == 270
+    assert summary['published_objects'] == {'low_obstacle': 1, 'person': 0}
+    timeline = json.loads((tmp_path / 'o' / 'timeline.json').read_text())
+    assert timeline[2]['published']['objects'][0]['x'] == pytest.approx(2.1205, abs=0.02)
+
+
+def test_load_session_falls_back_to_recv_time_when_stamp_zero(tmp_path):
+    root = tmp_path / 'zero_stamp'
+    os.makedirs(root)
+    with open(root / 'meta.csv', 'w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=['file', 'seq', 'stamp_sec', 'recv_time', 'odom_x', 'odom_y', 'odom_yaw'])
+        w.writeheader()
+        for i in range(3):
+            name = f'{i:06d}.jpg'
+            cv2.imwrite(str(root / name), np.zeros((480, 640, 3), np.uint8))
+            w.writerow({'file': name, 'seq': i, 'stamp_sec': '0.000000', 'recv_time': f'{1000.0 + 0.5 * i:.6f}',
+                        'odom_x': '0.0', 'odom_y': '0.0', 'odom_yaw': '0.0'})
+    frames = rp.load_session(str(root))
+    assert [f.stamp_s for f in frames] == pytest.approx([1000.0, 1000.5, 1001.0])
+
+
+def test_replay_uses_custom_odom_frame(tmp_path, monkeypatch):
+    import yaml
+
+    session = _session(tmp_path / 's', n=3)
+    with open(rp.DEFAULT_PARAMS, encoding='utf-8') as f:
+        params = yaml.safe_load(f)
+    params['onboard_yolo_ncnn_node']['ros__parameters']['odom_frame'] = 'custom_odom'
+    params['onboard_yolo_ncnn_node']['ros__parameters']['camera_height_m'] = 0.14
+    params['onboard_yolo_ncnn_node']['ros__parameters']['rotation_angle'] = 0
+    params_path = tmp_path / 'params.yaml'
+    params_path.write_text(yaml.safe_dump(params))
+    out = tmp_path / 'out'
+    monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: FakeDetector())
+    assert rp.main(['--session', session, '--model-dir', 'unused', '--params-yaml', str(params_path),
+                    '--out-dir', str(out)]) == 0
+    timeline = json.loads((out / 'timeline.json').read_text())
+    assert timeline[2]['published']['frame_id'] == 'custom_odom'

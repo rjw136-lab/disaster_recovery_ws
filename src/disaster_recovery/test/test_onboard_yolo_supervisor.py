@@ -53,6 +53,30 @@ def test_failback_after_stable_run():
     assert sup.update(14.05) is False and sup.active is False
 
 
+def test_failback_does_not_count_silence_after_last_heartbeat():
+    """1.5 s of heartbeats followed by silence must stay ACTIVE at +2.0 s, not fail back into a blind window."""
+    sup = FailoverSupervisor()
+    sup.on_heartbeat(0.0)
+    assert sup.update(3.5) is True
+    assert all(_beats(sup, 10.0, 11.5))
+    assert sup.update(12.0) is True and sup.active is True
+
+
+def test_should_publish_suppressed_during_fresh_failback_window():
+    sup = FailoverSupervisor()
+    assert sup.should_publish(0.0) is False
+    sup.on_heartbeat(0.0)
+    assert sup.update(3.5) is True
+    assert sup.should_publish(3.5) is True
+    sup.on_heartbeat(10.0)
+    assert sup.update(10.0) is True
+    assert sup.should_publish(10.2) is False
+    assert sup.should_publish(10.6) is True
+    forced = FailoverSupervisor(force_active=True)
+    forced.on_heartbeat(0.0)
+    assert forced.should_publish(0.1) is True
+
+
 def test_failback_needs_unbroken_run():
     """Heartbeats with gaps alternating 0.4 s and 0.6 s never make 2 s without a gap over 0.5 s: stay active."""
     sup = FailoverSupervisor()

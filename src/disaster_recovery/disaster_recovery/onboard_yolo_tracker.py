@@ -88,8 +88,10 @@ class OnboardTracker:
 
     def _start(self, d: Detection, now_s: float) -> None:
         n = self.cfg.median_window
+        xs: Deque[float] = deque([] if d.truncated else [d.x], maxlen=n)
+        ys: Deque[float] = deque([] if d.truncated else [d.y], maxlen=n)
         self._tracks.append(_Track(
-            marker_id=self._new_id(), class_id=d.class_id, xs=deque([d.x], maxlen=n), ys=deque([d.y], maxlen=n),
+            marker_id=self._new_id(), class_id=d.class_id, xs=xs, ys=ys,
             x=d.x, y=d.y, conf=d.conf, hits=1, last_seen=now_s, last_truncated=d.truncated))
 
     def _absorb(self, tr: _Track, d: Detection, now_s: float) -> None:
@@ -100,10 +102,15 @@ class OnboardTracker:
         tr.last_truncated = d.truncated
         if d.truncated:
             return
+        was_empty = len(tr.xs) == 0
         tr.xs.append(d.x)
         tr.ys.append(d.y)
-        tr.x = a * float(np.median(tr.xs)) + (1.0 - a) * tr.x
-        tr.y = a * float(np.median(tr.ys)) + (1.0 - a) * tr.y
+        if was_empty:
+            tr.x = d.x
+            tr.y = d.y
+        else:
+            tr.x = a * float(np.median(tr.xs)) + (1.0 - a) * tr.x
+            tr.y = a * float(np.median(tr.ys)) + (1.0 - a) * tr.y
 
     def update(self, dets: Sequence[Detection], now_s: float) -> None:
         """Expire tracks unseen for longer than the TTL, then associate this frame's detections."""
@@ -137,6 +144,10 @@ class OnboardTracker:
     def views(self) -> List[TrackView]:
         """Every live track, publishable or not, by marker_id."""
         return sorted((self._view(t) for t in self._tracks), key=lambda v: v.marker_id)
+
+    def live_count(self, now_s: float) -> int:
+        """Tracks still within the TTL at now_s."""
+        return sum(1 for t in self._tracks if now_s - t.last_seen <= self.cfg.track_ttl_s)
 
     def publishable(self, now_s: float) -> List[TrackView]:
         """Tracks with at least min_publish_hits hits that are still within the TTL at now_s, by marker_id."""

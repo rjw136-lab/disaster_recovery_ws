@@ -72,3 +72,22 @@ def test_ncnn_runner_reexports():
     assert ncnn_runner.preprocess is onboard_yolo_runtime.preprocess
     assert ncnn_runner.NcnnDetector is onboard_yolo_runtime.NcnnDetector
     assert ncnn_runner.dec is onboard_yolo_decode
+
+
+def test_check_manifest_rejects_malformed_types():
+    from typing import Any
+    from disaster_recovery.onboard_yolo_runtime import check_manifest
+
+    bad_root: Any = []
+    assert check_manifest(bad_root)
+    for field, change in (
+        ('imgsz', {'imgsz': None}),
+        ('imgsz', {'imgsz': True}),
+        ('imgsz', {'imgsz': 'wide'}),
+        ('names', {'names': ['low_obstacle', 'person']}),
+        ('names', {'names': {'bad': 'low_obstacle'}}),
+    ):
+        manifest = _stage2_manifest()
+        manifest.update(change)
+        err = check_manifest(manifest)
+        assert err and field in err, (field, change, err)

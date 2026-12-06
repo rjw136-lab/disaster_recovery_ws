@@ -143,3 +143,54 @@ def test_rotate_camera_matches_projection(rot):
     for (u, v), (ur, vr) in zip(raw_px, turned_px):
         want = rotate_pixel(u, v, W, H, rot)
         assert ur == pytest.approx(want[0], abs=1e-6) and vr == pytest.approx(want[1], abs=1e-6)
+
+
+def test_analytic_pitch_yaw_and_lateral_signs():
+    """Independently check downward pitch, leftward yaw and right-pixel -> negative-y signs (not self-inverse)."""
+    # 1. Downward pitch 10 deg: optical axis (cx, cy) hits z = 0 at h / tan(10 deg) ahead of lens.
+    pitched = _projector(pitch_deg=10.0)
+    pt, reason = pitched.project_pixel(320.0, 240.0, W, H)
+    assert reason == '' and pt is not None
+    expected_r = 0.14 / math.tan(math.radians(10.0))
+    assert pt.x == pytest.approx(0.04 + expected_r, abs=1e-6)
+    assert pt.y == pytest.approx(0.0, abs=1e-9)
+
+    # 2. Level camera, pixel right (+x_n = 0.1) and below (+y_n = 0.1) centre -> base y < 0 (right).
+    level = _projector()
+    pt, reason = level.project_pixel(320.0 + 53.0, 240.0 + 53.0, W, H)
+    assert reason == '' and pt is not None
+    assert pt.x == pytest.approx(0.04 + 1.4, abs=1e-6)
+    assert pt.y == pytest.approx(-0.14, abs=1e-6)
+
+    # 3. Leftward yaw +15 deg with downward pitch 10 deg -> optical axis hits base y > 0 (left).
+    yawed = _projector(pitch_deg=10.0, yaw_deg=15.0)
+    pt, reason = yawed.project_pixel(320.0, 240.0, W, H)
+    assert reason == '' and pt is not None
+    assert pt.x == pytest.approx(0.04 + expected_r * math.cos(math.radians(15.0)), abs=1e-6)
+    assert pt.y == pytest.approx(expected_r * math.sin(math.radians(15.0)), abs=1e-6)
+    assert pt.y > 0.0
+
+
+def test_scaled_with_rotation_matches_raw_scale_then_rotate():
+    """Scaling a 640x480 camera to a half-size rotated 240x320 frame must match raw scaled() then rotate_camera()."""
+    from disaster_recovery.onboard_yolo_geometry import rotate_camera
+
+    ext = CameraExtrinsics(height_m=0.14, pitch_deg=4.0, yaw_deg=-1.0, offset_x_m=0.04)
+    dist = [-0.15, 0.02, 0.001, -0.0005, 0.0]
+    proj = GroundProjector(K, dist, ext, GroundGuards(), rotation_deg=270)
+    k_ref, dist_ref = rotate_camera(K.scaled(320, 240), dist, 270)
+    ref = GroundProjector(k_ref, dist_ref, ext, GroundGuards())
+
+    pt, reason = proj.project_pixel(120.0, 200.0, 240, 320)
+    ref_pt, ref_reason = ref.project_pixel(120.0, 200.0, 240, 320)
+    assert reason == '' and ref_reason == '' and pt is not None and ref_pt is not None
+    assert pt.x == pytest.approx(ref_pt.x, abs=1e-9)
+    assert pt.y == pytest.approx(ref_pt.y, abs=1e-9)
+
+
+def test_pixel_of_ground_point_rejects_behind_camera():
+    proj = _projector(pitch_deg=0.0)
+    with pytest.raises(ValueError):
+        proj.pixel_of_ground_point(-1.0, 0.0, W, H)
+    with pytest.raises(ValueError):
+        proj.pixel_of_ground_point(0.04, 0.0, W, H)

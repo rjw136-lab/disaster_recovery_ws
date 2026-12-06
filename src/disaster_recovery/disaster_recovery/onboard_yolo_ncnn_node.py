@@ -12,50 +12,56 @@ and never changes a controller parameter.
 """
 import json
 import math
+import os
+import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
-import cv2
-import numpy as np
-import rclpy
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.time import Time
-from sensor_msgs.msg import CompressedImage
-from std_msgs.msg import Header, String
-from tf2_ros import Buffer, TransformException, TransformListener
+# Keep OpenBLAS/MKL single-threaded before numpy/cv2 initialise BLAS pools on RPi 4 (§6.3).
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+os.environ.setdefault('MKL_NUM_THREADS', '1')
 
-from disaster_recovery.onboard_yolo_geometry import (
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.executors import ExternalShutdownException  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.time import Time  # noqa: E402
+from sensor_msgs.msg import CompressedImage  # noqa: E402
+from std_msgs.msg import Header, String  # noqa: E402
+from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
+
+from disaster_recovery.onboard_yolo_geometry import (  # noqa: E402
     CameraExtrinsics,
     GroundGuards,
     GroundProjector,
     ROTATIONS,
     base_to_odom,
-    rotate_camera,
     rotate_frame,
 )
-from disaster_recovery.onboard_yolo_runtime import (
+from disaster_recovery.onboard_yolo_runtime import (  # noqa: E402
     EXPECTED_NAMES,
     NcnnDetector,
     check_manifest,
     load_manifest,
     set_thread_env,
 )
-from disaster_recovery.onboard_yolo_supervisor import (
+from disaster_recovery.onboard_yolo_supervisor import (  # noqa: E402
     FailoverSupervisor,
     ThermalGovernor,
     read_temp_c,
     read_throttled,
 )
-from disaster_recovery.onboard_yolo_tracker import (
+from disaster_recovery.onboard_yolo_tracker import (  # noqa: E402
     Detection,
     OnboardTracker,
     TrackerConfig,
     build_payload,
     run_index_from_time,
 )
-from disaster_recovery.semantic_mapper_core import CameraIntrinsics
+from disaster_recovery.semantic_mapper_core import CameraIntrinsics  # noqa: E402
 
 MODEL_IMGSZ = 416
 THROTTLED_PATH = '/sys/devices/platform/soc/soc:firmware/get_throttled'
@@ -134,6 +140,28 @@ DetectorFactory = Callable[[str, int], DetectorLike]
 PoseProvider = Callable[[], Optional[Tuple[float, float, float]]]
 
 
+@dataclass(frozen=True)
+class _FrameJob:
+    raw_bytes: bytes
+    pose: Tuple[float, float, float]
+    stamp_s: float
+    start_s: float
+    epoch: int
+
+
+@dataclass(frozen=True)
+class _FrameResult:
+    epoch: int
+    stamp_s: float
+    start_s: float
+    dets: List[Detection]
+    drop_decode: bool
+    drop_horizon: int
+    drop_range: int
+    latencies_ms: Optional[Tuple[float, float, float]]
+    error: Optional[Exception]
+
+
 class OnboardYoloNode(Node):
     def __init__(self, detector_factory: Optional[DetectorFactory] = None,
                  pose_provider: Optional[PoseProvider] = None, **node_kwargs: Any):
@@ -162,6 +190,14 @@ class OnboardYoloNode(Node):
         self._throttled: Optional[str] = None
         self._lat_last: Dict[str, float] = {}
         self._lat_avg: Dict[str, float] = {}
+        self._active_epoch = 0
+        self._worker_lock = threading.Lock()
+        self._job_event = threading.Event()
+        self._pending_job: Optional[_FrameJob] = None
+        self._pending_result: Optional[_FrameResult] = None
+        self._worker_busy = False
+        self._stop_worker = False
+        self._worker: Optional[threading.Thread] = None
 
         self._sup = FailoverSupervisor(
             heartbeat_timeout_s=float(p['heartbeat_timeout_s']), failback_stable_s=float(p['failback_stable_s']),
@@ -180,18 +216,17 @@ class OnboardYoloNode(Node):
             marker_id_offset=int(p['marker_id_offset']), run_index=run_index_from_time(time.time())))
         # The camera is mounted sideways (#18): frames are turned upright like the Host's, and the intrinsics with them.
         self._rotation = int(p['rotation_angle'])
-        k_upright, dist_upright = rotate_camera(
+        rot_for_proj = self._rotation if self._rotation in ROTATIONS else 0
+        self._projector = GroundProjector(
             CameraIntrinsics(fx=float(p['fx']), fy=float(p['fy']), cx=float(p['cx']), cy=float(p['cy']),
                              width=int(p['image_width']), height=int(p['image_height'])),
-            [float(c) for c in p['dist_coeffs']], self._rotation if self._rotation in ROTATIONS else 0)
-        self._projector = GroundProjector(
-            k_upright,
-            dist_upright,
+            [float(c) for c in p['dist_coeffs']],
             CameraExtrinsics(height_m=float(p['camera_height_m']), pitch_deg=float(p['camera_pitch_deg']),
                              yaw_deg=float(p['camera_yaw_deg']), offset_x_m=float(p['camera_offset_x_m']),
                              offset_y_m=float(p['camera_offset_y_m'])),
             GroundGuards(min_depression_deg=float(p['min_depression_deg']), min_range_m=float(p['min_range_m']),
-                         max_range_m=float(p['max_range_m']), bottom_margin_px=int(p['bottom_margin_px'])))
+                         max_range_m=float(p['max_range_m']), bottom_margin_px=int(p['bottom_margin_px'])),
+            rotation_deg=rot_for_proj)
 
         reliable = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
         self._image_qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST,
@@ -209,11 +244,23 @@ class OnboardYoloNode(Node):
             self._tf_listener = TransformListener(self._tf_buffer, self)
             pose_provider = self._tf_pose
         self._pose_provider: PoseProvider = pose_provider
+        self._worker = threading.Thread(target=self._worker_loop, name='onboard_yolo_worker', daemon=True)
+        self._worker.start()
         self.create_subscription(Header, str(p['heartbeat_topic']), self._cb_heartbeat, reliable)
         self.create_timer(0.1, self._tick)
         self.get_logger().info(
             f"onboard YOLO ready (IDLE): rate {self._rate_hz} Hz, conf {p['conf_thres']}, "
             f"camera h {p['camera_height_m']} m pitch {p['camera_pitch_deg']} deg")
+
+    def destroy_node(self) -> bool:
+        if self._worker is not None:
+            with self._worker_lock:
+                self._stop_worker = True
+                self._pending_job = None
+            self._job_event.set()
+            self._worker.join(timeout=2.0)
+            self._worker = None
+        return super().destroy_node()
 
     # ------------------------------------------------------------------ state
     @property
@@ -264,6 +311,7 @@ class OnboardYoloNode(Node):
         return ''
 
     def _disable(self, reason: str) -> None:
+        self._active_epoch += 1
         self._state = 'DISABLED'
         self._reason = reason
         self._drop_image_sub()
@@ -276,15 +324,17 @@ class OnboardYoloNode(Node):
         self._latest = None
 
     def _enter_active(self, now: float) -> None:
+        self._active_epoch += 1
         self._tracker.reset()
         self._latest = None
-        self._next_due = now
+        self._next_due = now + 0.1
         self._image_sub = self.create_subscription(
             CompressedImage, str(self._p['image_topic']), self._cb_image, self._image_qos)
         self._state = 'ACTIVE'
         self.get_logger().warning('heartbeat lost: onboard YOLO ACTIVE')
 
     def _enter_idle(self) -> None:
+        self._active_epoch += 1
         self._drop_image_sub()
         self._state = 'IDLE'
         self.get_logger().info('heartbeat steady again: onboard YOLO IDLE')
@@ -293,8 +343,22 @@ class OnboardYoloNode(Node):
     def _cb_heartbeat(self, _msg: Any) -> None:
         self._sup.on_heartbeat(self._now())
 
+    def _frame_time(self, msg: Any, recv_s: float) -> float:
+        """Prefer non-zero header.stamp on the shared RPi clock; fall back to receive time if unset or > 60 s off."""
+        header = getattr(msg, 'header', None)
+        stamp = getattr(header, 'stamp', None)
+        if stamp is not None:
+            sec = int(getattr(stamp, 'sec', 0))
+            nsec = int(getattr(stamp, 'nanosec', 0))
+            if sec != 0 or nsec != 0:
+                stamp_s = float(sec) + float(nsec) * 1e-9
+                if abs(recv_s - stamp_s) <= 60.0:
+                    return stamp_s
+        return recv_s
+
     def _cb_image(self, msg: Any) -> None:
-        self._latest = (msg, self._now())
+        recv_s = self._now()
+        self._latest = (msg, self._frame_time(msg, recv_s))
 
     def _tf_pose(self) -> Optional[Tuple[float, float, float]]:
         """The latest odom -> base pose (x, y, yaw), or None when TF has none."""
@@ -307,7 +371,7 @@ class OnboardYoloNode(Node):
         return float(t.x), float(t.y), float(yaw)
 
     def _tick(self) -> None:
-        """10 Hz: thermal check once a second, failover state, then one frame when ACTIVE and due (§6.3)."""
+        """10 Hz non-blocking loop: thermal check, failover state, drain worker result, dispatch next frame (§6.3)."""
         if self._state == 'DISABLED':
             return
         now = self._now()
@@ -319,72 +383,140 @@ class OnboardYoloNode(Node):
         active = self._sup.update(now)
         if active and self._state == 'IDLE':
             self._enter_active(now)
-        elif not active and self._state == 'ACTIVE':
+            return
+        if not active and self._state == 'ACTIVE':
             self._enter_idle()
+        self._consume_result(now)
         if self._state != 'ACTIVE' or now < self._next_due:
             return
-        try:
-            self._process(now)
-            self._consecutive_errors = 0
-        except Exception as e:  # one bad frame must not stop the node; ten in a row disable it (§6.9)
-            self._drops['error'] += 1
-            self._consecutive_errors += 1
-            self.get_logger().warning(f'frame skipped after an error: {e!r}')
-            limit = int(self._p['max_consecutive_errors'])
-            if self._consecutive_errors >= limit:
-                self._disable(f'{limit} consecutive processing errors, last: {e!r}')
+        with self._worker_lock:
+            if self._worker_busy:
                 return
-        # A late frame does not queue more work: the next one starts at the next tick.
-        self._next_due = max(now + 1.0 / self._rate_hz, self._now())
+        self._dispatch_frame(now)
 
-    def _process(self, now: float) -> None:
-        """One frame in the order of design §6.3."""
-        p = self._p
+    def _dispatch_frame(self, now: float) -> None:
+        """Take the latest fresh frame and pose on the ROS thread, then hand heavy decode/NCNN work to the worker."""
         item, self._latest = self._latest, None
-        if item is None or now - item[1] > float(p['max_frame_age_s']):
+        if item is None or now - item[1] > float(self._p['max_frame_age_s']):
             self._drops['stale_frame'] += 1
+            self._next_due = now + 0.1
+            return
+        raw_bytes = bytes(item[0].data)
+        if not raw_bytes:
+            self._drops['decode'] += 1
+            self._next_due = now + 0.1
             return
         pose = self._pose_provider()  # fixed when the frame is taken, before the ~0.3 s inference (§6.5)
         if pose is None:
             self._drops['tf'] += 1
+            self._next_due = now + 0.1
             return
-        t0 = time.perf_counter()
-        bgr = cv2.imdecode(np.frombuffer(item[0].data, np.uint8), cv2.IMREAD_COLOR)
-        if bgr is None or bgr.size == 0:
-            self._drops['decode'] += 1
-            return
-        bgr = rotate_frame(bgr, self._rotation)
-        self._frames += 1
-        t1 = time.perf_counter()
-        assert self._detector is not None
-        boxes = self._detector.detect(bgr, float(p['conf_thres']), float(p['iou_thres']), int(p['max_det']))
-        t2 = time.perf_counter()
-        h, w = bgr.shape[:2]
-        dets: List[Detection] = []
-        for row in np.asarray(boxes, dtype=np.float64).reshape(-1, 6):
-            pt, reason = self._projector.project_box(row[:4].tolist(), w, h)
-            if pt is None:
-                self._drops[reason] += 1
+        job = _FrameJob(raw_bytes=raw_bytes, pose=pose, stamp_s=item[1], start_s=now, epoch=self._active_epoch)
+        with self._worker_lock:
+            self._pending_job = job
+            self._worker_busy = True
+        self._job_event.set()
+
+    def _worker_loop(self) -> None:
+        while True:
+            self._job_event.wait()
+            self._job_event.clear()
+            with self._worker_lock:
+                if self._stop_worker:
+                    return
+                job = self._pending_job
+                self._pending_job = None
+            if job is None:
                 continue
-            ox, oy = base_to_odom(pt.x, pt.y, pose)
-            dets.append(Detection(class_id=int(row[5]), x=ox, y=oy, conf=float(row[4]), truncated=pt.truncated))
-        self._tracker.update(dets, now)
+            res = self._run_job(job)
+            with self._worker_lock:
+                self._pending_result = res
+                self._worker_busy = False
+
+    def _run_job(self, job: _FrameJob) -> _FrameResult:
+        """Decode, rotate, infer and project on the worker thread so /heartbeat callbacks are never blocked."""
+        p = self._p
+        try:
+            if not job.raw_bytes:
+                return _FrameResult(job.epoch, job.stamp_s, job.start_s, [], True, 0, 0, None, None)
+            t0 = time.perf_counter()
+            bgr = cv2.imdecode(np.frombuffer(job.raw_bytes, np.uint8), cv2.IMREAD_COLOR)
+            if bgr is None or bgr.size == 0:
+                return _FrameResult(job.epoch, job.stamp_s, job.start_s, [], True, 0, 0, None, None)
+            bgr = rotate_frame(bgr, self._rotation)
+            t1 = time.perf_counter()
+            assert self._detector is not None
+            boxes = self._detector.detect(bgr, float(p['conf_thres']), float(p['iou_thres']), int(p['max_det']))
+            t2 = time.perf_counter()
+            h, w = bgr.shape[:2]
+            dets: List[Detection] = []
+            drop_horizon = 0
+            drop_range = 0
+            for row in np.asarray(boxes, dtype=np.float64).reshape(-1, 6):
+                pt, reason = self._projector.project_box(row[:4].tolist(), w, h)
+                if pt is None:
+                    if reason == 'horizon':
+                        drop_horizon += 1
+                    elif reason == 'range':
+                        drop_range += 1
+                    continue
+                ox, oy = base_to_odom(pt.x, pt.y, job.pose)
+                dets.append(Detection(class_id=int(row[5]), x=ox, y=oy, conf=float(row[4]), truncated=pt.truncated))
+            t3 = time.perf_counter()
+            lat = (1000.0 * (t1 - t0), 1000.0 * (t2 - t1), 1000.0 * (t3 - t2))
+            return _FrameResult(job.epoch, job.stamp_s, job.start_s, dets, False, drop_horizon, drop_range, lat, None)
+        except Exception as e:  # one bad frame must not stop the node; ten in a row disable it (§6.9)
+            return _FrameResult(job.epoch, job.stamp_s, job.start_s, [], False, 0, 0, None, e)
+
+    def _consume_result(self, now: float) -> None:
+        with self._worker_lock:
+            res = self._pending_result
+            self._pending_result = None
+        if res is None:
+            return
+        if self._state != 'ACTIVE' or res.epoch != self._active_epoch:
+            return
+        if res.error is not None:
+            self._drops['error'] += 1
+            self._consecutive_errors += 1
+            self.get_logger().warning(f'frame skipped after an error: {res.error!r}')
+            limit = int(self._p['max_consecutive_errors'])
+            if self._consecutive_errors >= limit:
+                self._disable(f'{limit} consecutive processing errors, last: {res.error!r}')
+                return
+            self._next_due = max(res.start_s + 1.0 / self._rate_hz, now)
+            return
+        if res.drop_decode:
+            self._drops['decode'] += 1
+            self._next_due = now + 0.1
+            return
+        self._consecutive_errors = 0
+        self._frames += 1
+        self._drops['horizon'] += res.drop_horizon
+        self._drops['range'] += res.drop_range
+        t_track0 = time.perf_counter()
+        self._tracker.update(res.dets, now)
         views = self._tracker.publishable(now)
-        if views:
+        if views and self._sup.should_publish(now):
             msg = String()
-            msg.data = build_payload(views, self._names, self._radii, frame_id=str(p['odom_frame']))
+            msg.data = build_payload(views, self._names, self._radii, frame_id=str(self._p['odom_frame']))
             self._pub_out.publish(msg)
             self._published += 1
-        t3 = time.perf_counter()
-        for stage, sec in zip(LATENCY_STAGES, (t1 - t0, t2 - t1, t3 - t2, t3 - t0)):
-            ms = 1000.0 * sec
-            self._lat_last[stage] = ms
-            prev = self._lat_avg.get(stage)
-            self._lat_avg[stage] = ms if prev is None else LATENCY_EMA_ALPHA * ms + (1.0 - LATENCY_EMA_ALPHA) * prev
+        t_track1 = time.perf_counter()
+        if res.latencies_ms is not None:
+            dec_ms, inf_ms, proj_ms = res.latencies_ms
+            post_ms = proj_ms + 1000.0 * (t_track1 - t_track0)
+            for stage, ms in zip(LATENCY_STAGES, (dec_ms, inf_ms, post_ms, dec_ms + inf_ms + post_ms)):
+                self._lat_last[stage] = ms
+                prev = self._lat_avg.get(stage)
+                self._lat_avg[stage] = ms if prev is None else LATENCY_EMA_ALPHA * ms + (1.0 - LATENCY_EMA_ALPHA) * prev
+        # A late frame does not queue more work: the next one starts at the next tick.
+        self._next_due = max(res.start_s + 1.0 / self._rate_hz, now)
 
     def _publish_status(self) -> None:
         """1 Hz, every state (design §6.8); latency averages are an EMA with alpha 0.2."""
-        age = self._sup.seconds_since_heartbeat(self._now())
+        now = self._now()
+        age = self._sup.seconds_since_heartbeat(now)
         doc = {
             'state': self._state,
             'reason': self._reason,
@@ -396,7 +528,7 @@ class OnboardYoloNode(Node):
                 'last': {k: round(v, 2) for k, v in self._lat_last.items()},
                 'avg': {k: round(v, 2) for k, v in self._lat_avg.items()},
             },
-            'tracks': len(self._tracker),
+            'tracks': self._tracker.live_count(now),
             'published': self._published,
             'drops': dict(self._drops),
             'heartbeat_age_s': None if age is None else round(age, 3),

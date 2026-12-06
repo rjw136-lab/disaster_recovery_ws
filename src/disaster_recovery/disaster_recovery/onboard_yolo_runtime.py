@@ -26,11 +26,26 @@ def load_manifest(model_dir: str) -> Dict[str, Any]:
 def check_manifest(manifest: Mapping[str, Any], imgsz: int = 416,
                    names: Mapping[int, str] = EXPECTED_NAMES) -> Optional[str]:
     """None when the manifest is the model the node expects, else an error text that names the wrong field."""
-    if int(manifest.get('imgsz', -1)) != int(imgsz):
-        return f"imgsz is {manifest.get('imgsz')!r}, expected {imgsz}"
+    if not isinstance(manifest, Mapping):
+        return f"manifest is {type(manifest).__name__}, expected mapping"
+    raw_imgsz = manifest.get('imgsz', -1)
+    if isinstance(raw_imgsz, bool):
+        return f"imgsz is {raw_imgsz!r}, expected {imgsz}"
+    try:
+        got_imgsz = int(raw_imgsz)
+    except (TypeError, ValueError):
+        return f"imgsz is {raw_imgsz!r}, expected {imgsz}"
+    if got_imgsz != int(imgsz):
+        return f"imgsz is {raw_imgsz!r}, expected {imgsz}"
     if manifest.get('precision') != 'fp32':
         return f"precision is {manifest.get('precision')!r}, expected 'fp32'"
-    got_names = {int(k): str(v) for k, v in dict(manifest.get('names') or {}).items()}
+    raw_names = manifest.get('names')
+    if not isinstance(raw_names, Mapping):
+        return f"names is {raw_names!r}, expected {dict(names)}"
+    try:
+        got_names = {int(k): str(v) for k, v in raw_names.items()}
+    except (TypeError, ValueError):
+        return f"names are {raw_names!r}, expected {dict(names)}"
     if got_names != dict(names):
         return f"names are {got_names}, expected {dict(names)}"
     for key in ('input_blobs', 'output_blobs'):

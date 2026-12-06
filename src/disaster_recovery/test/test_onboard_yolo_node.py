@@ -7,10 +7,13 @@ failback after 0.4 s with gaps under 0.3 s, 10 Hz processing).
 """
 import array
 import json
+import math
 import os
+import subprocess
 import sys
+import threading
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
@@ -52,16 +55,19 @@ class FakeDetector:
 
 
 class Harness(Node):
-    def __init__(self):
+    def __init__(self, image: Optional[np.ndarray] = None):
         super().__init__('onboard_yolo_test_harness')
         self.hb_on = True
+        self.img_on = True
+        self.stamp_offset_s: Optional[float] = None
         self.out: List[str] = []
         self.status: List[Dict[str, Any]] = []
         self._hb = self.create_publisher(Header, '/hb_test', _RELIABLE)
         self._img = self.create_publisher(CompressedImage, '/img_test', 10)
         self.create_subscription(String, '/out_test', lambda m: self.out.append(m.data), _RELIABLE)
         self.create_subscription(String, '/status_test', lambda m: self.status.append(json.loads(m.data)), 10)
-        ok, jpg = cv2.imencode('.jpg', np.zeros((480, 640, 3), np.uint8))
+        img = np.zeros((480, 640, 3), np.uint8) if image is None else image
+        ok, jpg = cv2.imencode('.jpg', img)
         assert ok
         self._jpg = array.array('B', jpg.tobytes())
         self.create_timer(0.05, self._beat)
@@ -72,8 +78,14 @@ class Harness(Node):
             self._hb.publish(Header())
 
     def _frame(self):
+        if not self.img_on:
+            return
         msg = CompressedImage()
         msg.format = 'jpeg'
+        if self.stamp_offset_s is not None:
+            now_ns = self.get_clock().now().nanoseconds + int(self.stamp_offset_s * 1e9)
+            msg.header.stamp.sec = int(max(0, now_ns) // 1_000_000_000)
+            msg.header.stamp.nanosec = int(max(0, now_ns) % 1_000_000_000)
         msg.data = self._jpg
         self._img.publish(msg)
 
@@ -85,12 +97,13 @@ def ros(tmp_path):
     temp.write_text('50000')
     made = []
 
-    def make(factory=lambda model_dir, threads: FakeDetector(), **over):
+    def make(factory=lambda model_dir, threads: FakeDetector(), pose_provider=None, image=None, **over):
         params = dict(_BASE, thermal_zone_path=str(temp))
         params.update(over)
-        node = OnboardYoloNode(detector_factory=factory, pose_provider=lambda: (0.0, 0.0, 0.0),
+        pose_fn = (lambda: (0.0, 0.0, 0.0)) if pose_provider is None else pose_provider
+        node = OnboardYoloNode(detector_factory=factory, pose_provider=pose_fn,
                                parameter_overrides=[Parameter(k, value=v) for k, v in params.items()])
-        harness = Harness()
+        harness = Harness(image=image)
         ex = SingleThreadedExecutor()
         ex.add_node(node)
         ex.add_node(harness)
@@ -185,24 +198,238 @@ def test_first_message_after_three_hits_matches_controller_cache(ros):
 
 
 def test_frames_are_turned_upright_before_detection(ros):
-    """The camera is mounted sideways (#18): with the default rotation_angle 270 the detector gets the Host's view."""
+    """The camera is mounted sideways (#18): 270 deg CCW turns top-left into bottom-left and projects to 2.04 m."""
     assert PARAM_DEFAULTS['rotation_angle'] == 270
+    raw = np.zeros((480, 640, 3), np.uint8)
+    raw[5:25, 10:30] = 255  # raw (u=20, v=15) -> 270 CCW (ur=15, vr=619); 90 CW would land at (464, 20)
 
-    class Recording(FakeDetector):
-        shapes: List[Any] = []
+    class UprightCheck(FakeDetector):
+        def __init__(self):
+            self.shapes: List[Any] = []
+            self.ccw_hits = 0
 
         def detect(self, bgr, conf_thres, iou_thres, max_det):
             self.shapes.append(bgr.shape)
-            return super().detect(bgr, conf_thres, iou_thres, max_det)
+            if bgr.shape == (640, 480, 3) and int(bgr[619, 15, 0]) > 200 and int(bgr[20, 464, 0]) < 50:
+                self.ccw_hits += 1
+            # In upright 480x640 (cx=240, cy=319, fy=530): y2 = 319 + 530*0.07 = 356.1 -> x = 2.04 m, y = 0.
+            return np.array([[220.0, 330.0, 260.0, 356.1, 0.9, 0.0]], np.float32)
 
-    det = Recording()
-    node, harness, spin = ros(factory=lambda model_dir, threads: det, rotation_angle=270)
+    det = UprightCheck()
+    node, harness, spin = ros(factory=lambda model_dir, threads: det, image=raw, rotation_angle=270)
     spin(0.6)
     harness.hb_on = False
-    spin(1.2)
+    end = time.monotonic() + 3.0
+    while not harness.out and time.monotonic() < end:
+        spin(0.05)
     assert node.state == 'ACTIVE' and det.shapes and set(det.shapes) == {(640, 480, 3)}
+    assert det.ccw_hits == len(det.shapes)
+    assert harness.out, '270 deg upright box did not publish'
+    (obj,) = json.loads(harness.out[0])['objects']
+    assert obj['x'] == pytest.approx(2.04, abs=0.02) and obj['y'] == pytest.approx(0.0, abs=0.02)
 
 
 def test_bad_rotation_disables(ros):
     node, _, _ = ros(rotation_angle=45)
     assert node.state == 'DISABLED' and 'rotation_angle' in node.disabled_reason
+
+
+def test_blas_thread_env_set_before_numpy_and_cv2_import():
+    """Importing the node module sets OPENBLAS_NUM_THREADS and MKL_NUM_THREADS before numpy/cv2 initialise BLAS."""
+    pkg_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    env = {k: v for k, v in os.environ.items() if k not in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')}
+    code = (
+        f"import os, sys; sys.path.insert(0, {pkg_dir!r})\n"
+        "seen = {}\n"
+        "class Hook:\n"
+        "    def find_spec(self, name, path, target=None):\n"
+        "        if name in ('numpy', 'cv2') and name not in seen:\n"
+        "            seen[name] = (os.environ.get('OPENBLAS_NUM_THREADS'), os.environ.get('MKL_NUM_THREADS'))\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Hook())\n"
+        "import disaster_recovery.onboard_yolo_ncnn_node\n"
+        "assert seen.get('numpy') == ('1', '1'), seen\n"
+        "assert seen.get('cv2') == ('1', '1'), seen\n"
+    )
+    res = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_slow_inference_does_not_block_heartbeat_failback(ros):
+    """Blocked inference in the worker must not starve /heartbeat callbacks or publish after returning to IDLE."""
+    in_detect = threading.Event()
+    release_detect = threading.Event()
+
+    class BlockedDetector(FakeDetector):
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            in_detect.set()
+            release_detect.wait(timeout=5.0)
+            return super().detect(bgr, conf_thres, iou_thres, max_det)
+
+    node, harness, spin = ros(factory=lambda model_dir, threads: BlockedDetector(), min_publish_hits=1)
+    try:
+        spin(0.5)
+        harness.hb_on = False
+        end = time.monotonic() + 3.0
+        while not in_detect.is_set() and time.monotonic() < end:
+            spin(0.05)
+        assert in_detect.is_set(), 'worker never entered detect()'
+        harness.hb_on = True
+        end = time.monotonic() + 2.5
+        while node.state != 'IDLE' and time.monotonic() < end:
+            spin(0.05)
+        assert node.state == 'IDLE', 'blocked inference prevented heartbeat failback'
+        release_detect.set()
+        spin(0.3)
+        assert harness.out == [], 'in-flight inference published after returning to IDLE'
+    finally:
+        release_detect.set()
+
+
+def test_failback_suppresses_dual_publish_while_heartbeat_fresh(ros):
+    """During the failback hysteresis window, keep tracking ACTIVE but stop publishing while heartbeats are fresh."""
+    node, harness, spin = ros(failback_stable_s=1.2, failback_max_gap_s=0.3)
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 3.0
+    while not harness.out and time.monotonic() < end:
+        spin(0.05)
+    assert node.state == 'ACTIVE' and harness.out
+    harness.hb_on = True
+    spin(0.25)
+    assert node.state == 'ACTIVE'
+    n_after_hb = len(harness.out)
+    spin(0.6)
+    assert node.state == 'ACTIVE' and len(harness.out) == n_after_hb
+    spin(0.8)
+    assert node.state == 'IDLE'
+
+
+def test_idle_unsubscribes_image_and_enter_active_has_no_bogus_stale_frame(ros):
+    node, harness, spin = ros()
+    spin(0.4)
+    assert node.state == 'IDLE' and node._image_sub is None
+    harness.hb_on = False
+    end = time.monotonic() + 3.0
+    while node._frames < 3 and time.monotonic() < end:
+        spin(0.05)
+    assert node.state == 'ACTIVE' and node._image_sub is not None
+    assert node._drops['stale_frame'] == 0
+    harness.hb_on = True
+    end = time.monotonic() + 2.0
+    while node.state != 'IDLE' and time.monotonic() < end:
+        spin(0.05)
+    assert node.state == 'IDLE' and node._image_sub is None
+
+
+def test_ten_consecutive_errors_disables_node(ros):
+    class FailingDetector(FakeDetector):
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            raise RuntimeError('inference boom')
+
+    node, harness, spin = ros(factory=lambda model_dir, threads: FailingDetector(),
+                              max_consecutive_errors=10, rate_hz=20.0)
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 4.0
+    while node.state != 'DISABLED' and time.monotonic() < end:
+        spin(0.05)
+    assert node.state == 'DISABLED'
+    assert '10 consecutive' in node.disabled_reason
+    assert node._drops['error'] == 10 and node._image_sub is None and harness.out == []
+
+
+def test_drops_missing_tf(ros):
+    node, harness, spin = ros(pose_provider=lambda: None)
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 2.0
+    while node._drops['tf'] < 1 and time.monotonic() < end:
+        spin(0.05)
+    assert node._drops['tf'] >= 1 and harness.out == []
+
+
+def test_drops_empty_and_corrupt_jpeg(ros):
+    node, harness, spin = ros()
+    harness._jpg = array.array('B', b'')
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 2.0
+    while node._drops['decode'] < 1 and time.monotonic() < end:
+        spin(0.05)
+    harness._jpg = array.array('B', b'not-a-jpeg')
+    end = time.monotonic() + 2.0
+    while node._drops['decode'] < 2 and time.monotonic() < end:
+        spin(0.05)
+    assert node._drops['decode'] >= 2 and node._drops['error'] == 0 and node.state == 'ACTIVE'
+
+
+def test_drops_stale_header_stamp(ros):
+    node, harness, spin = ros(max_frame_age_s=0.5)
+    harness.stamp_offset_s = -2.0
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 2.5
+    while node._drops['stale_frame'] < 3 and time.monotonic() < end:
+        spin(0.05)
+    assert node._drops['stale_frame'] >= 3 and node._frames == 0
+
+
+def test_early_drops_do_not_reset_consecutive_errors(ros):
+    class FailingDetector(FakeDetector):
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            raise RuntimeError('inference boom')
+
+    calls = 0
+
+    def intermittent_pose():
+        nonlocal calls
+        calls += 1
+        return None if calls % 2 == 0 else (0.0, 0.0, 0.0)
+
+    node, harness, spin = ros(factory=lambda model_dir, threads: FailingDetector(),
+                              pose_provider=intermittent_pose, max_consecutive_errors=4, rate_hz=20.0)
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 4.0
+    while node.state != 'DISABLED' and time.monotonic() < end:
+        spin(0.05)
+    assert node.state == 'DISABLED'
+    assert node._drops['tf'] >= 2 and node._drops['error'] == 4
+
+
+def test_thermal_backoff_and_recovery_in_node(ros, tmp_path):
+    temp = tmp_path / 'thermal_test'
+    temp.write_text('78000\n')
+    node, _, spin = ros(thermal_zone_path=str(temp), rate_hz=2.5, backoff_rate_hz=1.5)
+    spin(0.3)
+    assert node._rate_hz == pytest.approx(1.5)
+    temp.write_text('68000\n')
+    spin(1.2)
+    assert node._rate_hz == pytest.approx(2.5)
+
+
+def test_contract_ch2_person_and_nonzero_corr_se2(ros):
+    class PersonDetector(FakeDetector):
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            return np.array([[300.0, 200.0, 340.0, 277.1, 0.85, 1.0]], np.float32)
+
+    node, harness, spin = ros(factory=lambda model_dir, threads: PersonDetector())
+    spin(0.4)
+    harness.hb_on = False
+    end = time.monotonic() + 3.0
+    while not harness.out and time.monotonic() < end:
+        spin(0.05)
+    assert harness.out
+    (obj,) = json.loads(harness.out[0])['objects']
+    assert obj['class_id'] == 1 and obj['class_name'] == 'person' and obj['channel'] == 2
+    assert obj['radius'] == pytest.approx(0.55)
+
+    from disaster_recovery.recovery_controller import SemanticObjectCache
+    cache = SemanticObjectCache()
+    cache.update_from_json(harness.out[0], corr_se2=(1.0, -0.5, math.pi / 2.0))
+    ch1, ch2 = cache.get_channel_tuples()
+    assert ch1 == [] and len(ch2) == 1
+    x, y, r = ch2[0]
+    assert x == pytest.approx(1.0, abs=0.02) and y == pytest.approx(-0.5 + 2.04, abs=0.02)
+    assert r == pytest.approx(0.55)

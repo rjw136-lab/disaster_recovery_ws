@@ -38,13 +38,21 @@ class FailoverSupervisor:
             self._streak_start = now_s
         self._last_hb = now_s
 
+    def should_publish(self, now_s: float) -> bool:
+        """True when ACTIVE and not in a fresh-heartbeat failback window (always True under force_active)."""
+        if self.force_active:
+            return True
+        if not self._active:
+            return False
+        return self._last_hb is None or now_s - self._last_hb > self.failback_max_gap_s
+
     def update(self, now_s: float) -> bool:
         """True while ACTIVE."""
         if self.force_active:
             return True
         if self._active:
             if (self._last_hb is not None and self._streak_start is not None
-                    and now_s - self._streak_start >= self.failback_stable_s
+                    and self._last_hb - self._streak_start >= self.failback_stable_s
                     and now_s - self._last_hb <= self.failback_max_gap_s):
                 self._active = False
         else:
@@ -53,6 +61,7 @@ class FailoverSupervisor:
                 ref = self.start_s
             if ref is not None and now_s - ref > self.heartbeat_timeout_s:
                 self._active = True
+                self._streak_start = None
         return self._active
 
 

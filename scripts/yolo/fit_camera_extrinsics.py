@@ -135,7 +135,10 @@ def fit_extrinsics(marks: Sequence[Mark], intrinsics: CameraIntrinsics, dist_coe
         if theta[0] <= 0.0:
             return None
         proj = _projector(theta, intrinsics, dist, offset_x_m, offset_y_m)
-        pred = [proj.pixel_of_ground_point(m[2], m[3], w, h) for m in marks]
+        try:
+            pred = [proj.pixel_of_ground_point(m[2], m[3], w, h) for m in marks]
+        except ValueError:
+            return None
         return (np.array(pred, dtype=np.float64) - uv).reshape(-1)
 
     def ground_res(theta: np.ndarray) -> Optional[np.ndarray]:
@@ -225,19 +228,33 @@ def main(argv: Optional[List[str]] = None) -> int:
     marks = [(*geo.rotate_pixel(u, v, k_raw.width, k_raw.height, rotation), x, y) for u, v, x, y in raw_marks]
     ext, residuals = fit_extrinsics(marks, k, dist, off_x, off_y)
 
-    rows = []
+    rows: List[Dict[str, Any]] = []
+    has_near_mark = False
     for (u, v, x, y), res in zip(raw_marks, residuals):
         rng = math.hypot(x, y)
+        if rng <= PASS_WITHIN_M:
+            has_near_mark = True
         flag = rng <= PASS_WITHIN_M and not res <= PASS_RESIDUAL_M
         rows.append({"u": u, "v": v, "x_m": x, "y_m": y, "range_m": round(rng, 3),
                      "residual_m": None if not math.isfinite(res) else round(float(res), 4), "flag": flag})
-    passed = not any(r["flag"] for r in rows)
+    enough_marks = len(rows) >= 3
+    all_finite = all(r["residual_m"] is not None for r in rows)
+    passed = enough_marks and has_near_mark and all_finite and not any(r["flag"] for r in rows)
     print(f"camera_height_m: {ext.height_m:.4f}\ncamera_pitch_deg: {ext.pitch_deg:.3f}\n"
           f"camera_yaw_deg: {ext.yaw_deg:.3f}\ncamera_offset_x_m: {off_x:.3f}\ncamera_offset_y_m: {off_y:.3f}")
     for r in rows:
         mark = "  <-- over 3 cm within 2 m" if r["flag"] else ""
         print(f"  tape ({r['x_m']:+.2f}, {r['y_m']:+.2f}) m  residual {r['residual_m']} m{mark}")
-    print("PASS" if passed else "FAIL: a mark within 2 m is off by more than 3 cm; calibrate the lens distortion")
+    if passed:
+        print("PASS")
+    elif not enough_marks:
+        print(f"FAIL: need at least 3 tape marks (got {len(rows)})")
+    elif not has_near_mark:
+        print(f"FAIL: no tape mark within {PASS_WITHIN_M:.1f} m to verify the 3 cm criterion")
+    elif not all_finite:
+        print("FAIL: at least one tape mark failed to project onto the floor")
+    else:
+        print("FAIL: a mark within 2 m is off by more than 3 cm; calibrate the lens distortion")
 
     if args.out_png:
         if img is None:
