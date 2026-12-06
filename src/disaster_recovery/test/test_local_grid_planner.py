@@ -9,8 +9,12 @@ Unit tests for Proposed Layer-2 Planner:
 
 import collections
 import math
+import time
+import types
 import numpy as np
+import pytest
 
+import disaster_recovery.local_grid_planner as lgp
 from disaster_recovery.local_grid_planner import (
     RollingLocalGrid,
     ProposedRecoveryPlanner,
@@ -458,7 +462,7 @@ def test_stepB4_axial_sweep_band_blocks_diagonal_subgoal_penetration():
         ly = dx[m] * sa + dy[m] * ca
         return np.column_stack((lx, ly)).astype(np.float32)
 
-    ax, ay, bx, by = 1.50 - 0.933, 2.65, 1.50 + 0.933, 2.65
+    ax, ay, bx = 1.50 - 0.933, 2.65, 1.50 + 0.933
     gauntlet_trk = TrackedObstacle(
         track_id=1,
         x=1.50,
@@ -503,10 +507,14 @@ def test_stepB4_axial_sweep_band_blocks_diagonal_subgoal_penetration():
     c_ix, c_iy = planner.grid.world_to_grid(1.50, 2.65)
     assert float(soft_dyn[c_ix, c_iy]) > 3.70, f"Expected w_band ~3.8 at rail center, got {soft_dyn[c_ix, c_iy]:.3f}"
     k_ix, k_iy = planner.grid.world_to_grid(1.50, 2.65 + 0.44)
-    assert float(soft_dyn[k_ix, k_iy]) > 0.80, f"Expected elevated axial band soft_cost at 0.44 m, got {soft_dyn[k_ix, k_iy]:.3f}"
+    assert float(soft_dyn[k_ix, k_iy]) > 0.80, (
+        f"Expected elevated axial band soft_cost at 0.44 m, got {soft_dyn[k_ix, k_iy]:.3f}"
+    )
     assert planner.grid._last_axial_core_mask is not None and bool(planner.grid._last_axial_core_mask[k_ix, k_iy])
     o_ix, o_iy = planner.grid.world_to_grid(1.50, 2.65 + 0.56)
-    assert float(soft_dyn[o_ix, o_iy]) == 0.0, f"Expected 0 soft_cost outside 0.52 m band, got {soft_dyn[o_ix, o_iy]:.3f}"
+    assert float(soft_dyn[o_ix, o_iy]) == 0.0, (
+        f"Expected 0 soft_cost outside 0.52 m band, got {soft_dyn[o_ix, o_iy]:.3f}"
+    )
 
     def _chord_min_lat_along_rail(
         x0: float, y0: float, x1: float, y1: float, ax: float, ay: float, bx: float
@@ -805,9 +813,599 @@ def test_empty_semantic_lists_identical_to_none_and_zero_overhead():
     )
     assert res_none == res_empty
     assert planner_none.last_path_ij == planner_empty.last_path_ij
+    assert planner_none._astar_cache_maps is not None and planner_empty._astar_cache_maps is not None
     assert np.array_equal(planner_none._astar_cache_maps[0], planner_empty._astar_cache_maps[0])
     assert np.array_equal(planner_none._astar_cache_maps[1], planner_empty._astar_cache_maps[1])
 
 
+# --- #52: characterisation of branches no scenario reaches, before refactor stage S2 splits them -------------------
+# Expected values were recorded from 9546ad9 and are compared to 1e-12; bit identity is the replay gate's job.
+
+def _pinned(value):
+    """An expected number, or tuple of numbers, compared to 1e-12; None stays None."""
+    return None if value is None else pytest.approx(value, rel=1e-12, abs=1e-12)
 
 
+class _TickingClock:
+    """perf_counter stand-in: advances a fixed step on every read and counts the reads."""
+
+    def __init__(self, step_s: float) -> None:
+        self.t = 1000.0
+        self.step_s = step_s
+        self.reads = 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        self.t += self.step_s
+        return self.t
+
+
+def _planner_at_origin(disks=(), walls=(), **kwargs):
+    """A planner whose 6 m grid is centred on the world origin (cell (75, 75)) and cost maps built around (0, 0).
+
+    ``disks`` holds (x, y, r_in, r_out): cells whose centre lies r_in..r_out m from (x, y) become occupied.
+    ``walls`` holds (x0, x1, y0, y1): cells whose centre lies in that box become occupied.
+    """
+    planner = ProposedRecoveryPlanner(**kwargs)
+    grid = planner.grid
+    grid._recenter(0.0, 0.0)
+    cx = (grid.origin_ix + np.arange(grid.n) + 0.5) * grid.res
+    cy = (grid.origin_iy + np.arange(grid.n) + 0.5) * grid.res
+    for x, y, r_in, r_out in disks:
+        d = np.hypot(cx[:, None] - x, cy[None, :] - y)
+        grid.occ[(d >= r_in) & (d <= r_out)] = 1.0
+    for x0, x1, y0, y1 in walls:
+        grid.occ[np.ix_((cx >= x0) & (cx <= x1), (cy >= y0) & (cy <= y1))] = 1.0
+    hard, soft = grid.build_cost_maps(0.0, 0.0)
+    return planner, hard, soft
+
+
+def _waypoints(points):
+    return [Waypoint(x, y, 0.0) for x, y in points]
+
+
+def _plan(planner, hard, soft, points, **kwargs):
+    """_plan_topological_astar from (0, 0), by default with budgets far too large to cut any search short."""
+    kwargs.setdefault("deadline", time.perf_counter() + 60.0)
+    kwargs.setdefault("fallback_budget_sec", 1.0)
+    return planner._plan_topological_astar(0.0, 0.0, _waypoints(points), hard, soft, **kwargs)
+
+
+def _path_summary(result):
+    path, idx = result
+    return (idx, None) if path is None else (idx, len(path), path[0], path[-1])
+
+
+def test_astar_empty_list_and_expired_deadline():
+    """#52: no breadcrumbs gives (None, None); a deadline already past skips pass A and goes to the fallback.
+
+    The expired deadline stops the candidate loop before any A* search, so the fallback's first choice, the
+    trailing breadcrumb m-2 = 1, is planned within the fallback budget.
+    """
+    planner, hard, soft = _planner_at_origin()
+    assert _plan(planner, hard, soft, []) == (None, None)
+    result = _plan(
+        planner, hard, soft, [(-1.0, 0.5), (0.8, 0.6), (1.4, -0.4)],
+        allow_shortcuts=False, deadline=time.perf_counter() - 1.0,
+    )
+    assert _path_summary(result) == (1, 21, (75, 75), (95, 90))
+
+
+def test_astar_trailing_breadcrumbs_outside_rejoin_radius():
+    """#52: the last two breadcrumbs stay candidates outside the rejoin radius as long as they are inside the grid.
+
+    With shortcut_rejoin_dist_m = 0.8 m, both lie 1.5 m away; the stack top sits on an occupied blob. (a) m-2 is
+    free, so pass A plans to it. (b) With m-2 buried too, pass A sets the blocked top aside and pass B plans to the
+    nearest free cell beside it.
+    """
+    points = [(-5.0, 0.0), (1.5, 0.0), (1.2, 0.9)]
+    planner, hard, soft = _planner_at_origin([(1.2, 0.9, 0.0, 0.12)], shortcut_rejoin_dist_m=0.8)
+    assert hard[planner.grid.world_to_grid(1.2, 0.9)]  # precondition: the stack top is blocked
+    assert _path_summary(_plan(planner, hard, soft, points)) == (1, 38, (75, 75), (112, 75))
+    planner, hard, soft = _planner_at_origin(
+        [(1.2, 0.9, 0.0, 0.12), (1.5, 0.0, 0.0, 0.12)], shortcut_rejoin_dist_m=0.8
+    )
+    assert _path_summary(_plan(planner, hard, soft, points)) == (2, 41, (75, 75), (108, 94))
+
+
+def test_astar_pass_b_relaxes_buried_stack_top():
+    """#52: pass B moves a buried stack top to the nearest free cell within 0.60 m (15 cells) and plans to it.
+
+    A 0.32 m occupied disk around the top blocks every cell within 6 cells of it, so the free cell lies on ring 7;
+    breadcrumb 0 is outside the grid, so pass A has only the blocked top to look at.
+    """
+    planner, hard, soft = _planner_at_origin([(1.2, 0.0, 0.0, 0.32)])
+    top = planner.grid.world_to_grid(1.2, 0.0)
+    assert top == (105, 75)
+    assert planner._nearest_free_cell(hard, top, max_radius_cells=6) is None  # precondition: buried past 6 cells
+    assert _path_summary(_plan(planner, hard, soft, [(-4.0, 0.0), (1.2, 0.0)])) == (1, 44, (75, 75), (111, 82))
+
+
+def test_astar_fallback_projects_far_breadcrumb():
+    """#52: with every breadcrumb outside the grid, the fallback projects m-2 = 4 onto the grid and plans to it.
+
+    Breadcrumb 4 at (5, 3) m is scaled by 2.65 / 5 onto (2.65, 1.59) m; the fallback order (m-2, m-3, m-5, m-1)
+    tries it first.
+    """
+    planner, hard, soft = _planner_at_origin()
+    points = [(-9.0, 1.0), (-8.0, -3.0), (7.0, 6.0), (-6.0, 6.0), (5.0, 3.0), (0.5, -7.0)]
+    assert _path_summary(_plan(planner, hard, soft, points)) == (4, 67, (75, 75), (141, 114))
+
+
+def test_astar_returns_none_when_everything_blocked():
+    """#52: a closed ring of rock 0.30-0.36 m around the robot leaves every breadcrumb unreachable."""
+    planner, hard, soft = _planner_at_origin([(0.0, 0.0, 0.30, 0.36)])
+    points = [(-1.5, 0.0), (1.0, 1.0), (1.5, -0.5)]
+    assert not any(hard[planner.grid.world_to_grid(x, y)] for x, y in points)  # precondition: the goals are free
+    assert _plan(planner, hard, soft, points) == (None, None)
+
+
+def test_nearest_free_cell_and_project_into_grid():
+    """#52: the two goal-relaxation helpers on hand-made masks and points."""
+    planner = ProposedRecoveryPlanner()
+    planner.grid._recenter(0.0, 0.0)
+    free = np.zeros((150, 150), dtype=bool)
+    block = free.copy()
+    block[38:43, 48:53] = True
+    assert planner._nearest_free_cell(free, (40, 50)) == (40, 50)
+    assert planner._nearest_free_cell(block, (40, 50)) == (37, 50)  # ring 3: the first of the four cells 3 away
+    assert planner._nearest_free_cell(np.ones((150, 150), dtype=bool), (40, 50), max_radius_cells=2) is None
+    assert planner._nearest_free_cell(free, (0, 0)) == (1, 1)  # clipped one cell inside the edge
+    assert planner._project_into_grid(0.0, 0.0, 1.0, 0.5) == (100, 87)
+    assert planner._project_into_grid(0.0, 0.0, 10.0, -4.0) == (141, 48)  # scaled by 2.65 / 10
+
+
+def test_astar_budget_with_ticking_clock(monkeypatch):
+    """#52: under a clock that advances 1 ms per read, the 35 ms plan budget cuts a long detour short.
+
+    A wall at x = 0.45..0.55 m, y = -2.4..2.4 m hides breadcrumb 0 at (1.5, 0) m: given time, A* reaches it the
+    long way round. Under the ticking clock its candidate slice is half of the budget, the search stops there, and
+    breadcrumb 1 behind the robot is planned within the rest. The number of clock reads pins the bookkeeping.
+    """
+    planner, hard, soft = _planner_at_origin(walls=[(0.45, 0.55, -2.4, 2.4)])
+    points = [(1.5, 0.0), (-0.6, 0.3)]
+    assert _path_summary(_plan(planner, hard, soft, points)) == (0, 139, (75, 75), (112, 75))  # precondition
+    clock = _TickingClock(0.001)
+    monkeypatch.setattr(lgp, "time", types.SimpleNamespace(perf_counter=clock))
+    result = planner._plan_topological_astar(0.0, 0.0, _waypoints(points), hard, soft)
+    assert _path_summary(result) == (1, 16, (75, 75), (60, 82))
+    assert clock.reads == 22
+
+
+def _tick(planner, stack, now, rx=0.0, ry=0.0, rth=0.0, scan=None, start_pose=None, **kwargs):
+    """One planner.step at (rx, ry, rth) with the keywords of the tests above: v_max 0.20, w_max 0.65."""
+    return planner.step(
+        rx=rx, ry=ry, rth=rth, waypoint_stack=stack, start_pose=start_pose, scan_pts=scan,
+        v_max=0.20, w_max=0.65, now_sec=now, wp_reach_radius=0.10, docking_dist_th=0.45, **kwargs,
+    )
+
+
+def _sector_scan(front, left, right, rear):
+    """Robot-frame scan with one hit per clearance sector: ahead, 60 deg left, 60 deg right and behind (m)."""
+    c, s = math.cos(math.radians(60.0)), math.sin(math.radians(60.0))
+    return np.array([[front, 0.0], [left * c, left * s], [right * c, -right * s], [-rear, 0.0]], dtype=np.float32)
+
+
+def _polar(r, deg):
+    return (r * math.cos(math.radians(deg)), r * math.sin(math.radians(deg)))
+
+
+def _check_tick(result, tag, v, w, subgoal):
+    assert result[0] == tag
+    assert result[1:3] == _pinned((v, w))
+    assert result[3] == _pinned(subgoal)
+
+
+def test_step_empty_stack_arrives_or_reinserts_start():
+    """#52: an empty breadcrumb stack falls back to the start pose, or arrives when there is none.
+
+    (a) A start pose 1.3 m away becomes the only breadcrumb and is planned to. (b) Without a start pose the tick
+    reports ARRIVED and clears the mode and stuck reason left by earlier ticks.
+    """
+    planner = ProposedRecoveryPlanner()
+    home = Waypoint(1.2, 0.5, 0.0)
+    stack: collections.deque = collections.deque()
+    result = _tick(planner, stack, 10.0, start_pose=home)
+    assert list(stack) == [home]
+    _check_tick(result, "ASTAR_TRACK", 0.14142135623730953, 0.65, (0.5, 0.5))
+
+    planner = ProposedRecoveryPlanner()
+    planner.planner_mode, planner.last_stuck_reason = "STUCK", "DISP"
+    _check_tick(_tick(planner, collections.deque(), 10.0), "ARRIVED", 0.0, 0.0, None)
+    assert (planner.planner_mode, planner.last_stuck_reason) == ("NORMAL", "NONE")
+
+
+def test_step_oscillation_history_edge_cases():
+    """#52: the oscillation history restarts when time runs backwards and takes v = w = 0 for a zero time step.
+
+    (a) Three ticks at 10.0-10.2 s, then one at 9.0 s: the history is cleared before the new sample goes in.
+    (b) A second tick at the same time stamp, 5 cm and 0.1 rad further on, has no time step to divide by.
+    """
+    planner = ProposedRecoveryPlanner()
+    stack = collections.deque([Waypoint(-2.0, 0.0, 0.0), Waypoint(2.0, 0.0, 0.0)])
+    for now in (10.0, 10.1, 10.2):
+        _tick(planner, stack, now, start_pose=stack[0])
+    assert len(planner._osc_hist) == 3  # precondition
+    _tick(planner, stack, 9.0, start_pose=stack[0])
+    assert len(planner._osc_hist) == 1
+    assert planner._osc_hist[0][0] == _pinned(9.0)
+
+    planner = ProposedRecoveryPlanner()
+    stack = collections.deque([Waypoint(-2.0, 0.0, 0.0), Waypoint(2.0, 0.0, 0.0)])
+    _tick(planner, stack, 5.0, start_pose=stack[0])
+    _tick(planner, stack, 5.0, rx=0.05, rth=0.1, start_pose=stack[0])
+    assert planner._osc_hist[-1] == _pinned((5.0, 0.05, 0.0, 0.1, 0.0, 0.0))
+
+
+def test_step_repeated_escape_at_same_spot():
+    """#52: a second escape where the first one started counts as a repeat.
+
+    The ticks of test_planner_blocks_forward_ramming_and_triggers_unstuck_escape start the first escape at
+    (1.51, 0). After it ends, the robot is still there with an open scan and the displacement watchdog fires again:
+    the repeat (count 1, odd, sides balanced) flips the turn, reverses for 1.05 s of a 2.25 s escape, and the new
+    virtual barrier 0.19 m ahead pushes the oldest of eight live ones out.
+    """
+    planner = ProposedRecoveryPlanner(unstuck_window_sec=2.0, unstuck_min_disp_m=0.06)
+    stack = collections.deque([Waypoint(0.0, 0.0, 0.0), Waypoint(2.0, 0.0, 0.0)])
+    wall_y = np.linspace(-0.35, 0.10, 15)
+    wall_pts = np.column_stack((np.full_like(wall_y, 0.16), wall_y)).astype(np.float32)
+    _tick(planner, stack, 10.0, rx=1.5, scan=wall_pts, start_pose=stack[0])
+    assert _tick(planner, stack, 12.5, rx=1.51, scan=wall_pts, start_pose=stack[0])[0] == "ESCAPE"
+    assert planner._repeat_escape_count == 0 and planner._escape_until < 14.6  # precondition: first escape, over
+    planner._virtual_obstacles = [(-2.0, -2.0 + 0.1 * k, 100.0) for k in range(8)]
+    result = _tick(planner, stack, 14.6, rx=1.52, scan=_sector_scan(1.8, 1.8, 1.8, 1.8), start_pose=stack[0])
+    _check_tick(result, "ESCAPE", -0.14, -0.2, None)
+    assert planner.last_stuck_reason == "DISP"
+    assert planner._repeat_escape_count == 1
+    assert len(planner._virtual_obstacles) == 8
+    assert planner._virtual_obstacles[0] == _pinned((-2.0, -1.9, 100.0))
+    assert planner._virtual_obstacles[-1] == _pinned((1.71, 0.0, 23.6))
+    assert planner._escape_reverse_dur == _pinned(1.05)
+    assert planner._escape_until - 14.6 == _pinned(2.25)
+    assert planner._escape_turn_dir == _pinned(-1.0)
+
+
+def test_step_escape_stall_escalation():
+    """#52: an escape without a stall anchor sets one; a stall at escalation 2 with balanced sides flips the turn.
+
+    (a) An escape entered with _escape_stall_since unset records time, place and heading. (b) 0.8 s later at the
+    same pose the stall escalates (2 -> 3), extends the escape by 0.75 s and, both sides open and equal, reverses
+    the turn; the escalated escape pivots at w_max while creeping forward.
+    """
+    planner = ProposedRecoveryPlanner()
+    stack = collections.deque([Waypoint(-1.0, 0.0, 0.0), Waypoint(2.0, 0.0, 0.0)])
+    scan = _sector_scan(1.8, 1.8, 1.8, 1.8)
+    planner._escape_start, planner._escape_until = 10.0, 11.5
+    assert planner._escape_stall_since is None  # precondition
+    result = _tick(planner, stack, 10.0, rx=1.0, rth=0.3, scan=scan, start_pose=stack[0])
+    _check_tick(result, "ESCAPE", -0.14, 0.2, None)
+    assert planner._escape_stall_since == _pinned(10.0)
+    assert planner._escape_stall_xy == _pinned((1.0, 0.0))
+    assert planner._escape_stall_th == _pinned(0.3)
+
+    planner._escape_escalation_level = 2
+    result = _tick(planner, stack, 10.8, rx=1.0, rth=0.3, scan=scan, start_pose=stack[0])
+    _check_tick(result, "ESCAPE", 0.06, -0.65, None)
+    assert planner._escape_turn_dir == _pinned(-1.0)
+    assert planner._escape_escalation_level == 3
+    assert planner._escape_until == _pinned(12.25)
+    assert planner._escape_ext_used == _pinned(0.75)
+    assert len(stack) == 2  # the top, 1.0 m away, is kept
+
+
+def test_step_phase2b_repeat_escape_slow_reverse():
+    """#52: Phase 2-B after two repeated escapes.
+
+    (a) The stall that escalates 1 -> 2 pops the stack top 0.7 m away and bans shortcuts for 8 s (#53: only on the
+    escalating tick; both sides open and equal, the turn reverses).
+    (b) At escalation 0 with the rear open the reverse phase runs at -0.09 m/s instead of -0.14 m/s.
+    """
+    def escaping(level, stalled_since=None):
+        planner = ProposedRecoveryPlanner(phase2b_mode=True)
+        planner._repeat_escape_count, planner._escape_escalation_level = 2, level
+        planner._escape_start, planner._escape_until = 20.0, 22.0
+        if stalled_since is not None:
+            planner._escape_stall_since, planner._escape_stall_xy = stalled_since, (1.0, 0.0)
+            planner._escape_stall_th = 0.0
+        stack = collections.deque([Waypoint(0.0, 0.0, 0.0), Waypoint(1.7, 0.0, 0.0)])
+        result = _tick(planner, stack, 20.0, rx=1.0, scan=_sector_scan(1.8, 1.8, 1.8, 1.8), start_pose=stack[0])
+        return planner, stack, result
+
+    planner, stack, result = escaping(1, stalled_since=19.2)
+    _check_tick(result, "ESCAPE", 0.06, -0.65, None)
+    assert planner._escape_escalation_level == 2
+    assert len(stack) == 1
+    assert planner._no_shortcut_until == _pinned(28.0)
+
+    planner, stack, result = escaping(0)
+    _check_tick(result, "ESCAPE", -0.09, 0.2, None)
+    assert len(stack) == 2
+
+
+def test_step_escape_pops_one_breadcrumb_per_escalation():
+    """#53: the tick that reaches escalation 2 pops the stack top once; later ticks at that level pop nothing.
+
+    The robot stalls at (1.0, 0) with breadcrumbs 0.6, 0.7 and 0.9 m ahead (none inside the 0.55 m reach prune).
+    The escalating tick drops the 0.6 m top. The next two ticks, still at escalation 2 with the stall timer just
+    restarted, used to drop the 0.7 m breadcrumb as well (and stop only at 0.9 m > 0.85 m); they must keep it.
+    """
+    planner = ProposedRecoveryPlanner()
+    home = Waypoint(-1.0, 0.0, 0.0)
+    stack = collections.deque([home, Waypoint(1.9, 0.0, 0.0), Waypoint(1.7, 0.0, 0.0), Waypoint(1.6, 0.0, 0.0)])
+    scan = _sector_scan(1.8, 1.8, 1.8, 1.8)
+    planner._escape_start, planner._escape_until = 9.0, 11.5
+    planner._escape_escalation_level = 1
+    planner._escape_stall_since, planner._escape_stall_xy, planner._escape_stall_th = 9.2, (1.0, 0.0), 0.0
+
+    assert _tick(planner, stack, 10.0, rx=1.0, scan=scan, start_pose=home)[0] == "ESCAPE"
+    assert planner._escape_escalation_level == 2
+    assert [wp.x for wp in stack] == [-1.0, 1.9, 1.7]
+    for now in (10.1, 10.2):
+        assert _tick(planner, stack, now, rx=1.0, scan=scan, start_pose=home)[0] == "ESCAPE"
+        assert planner._escape_escalation_level == 2
+        assert [wp.x for wp in stack] == [-1.0, 1.9, 1.7]
+
+
+def _first_escape_in_corridor(half, speed_at, cbf_max_slack, ticks=80):
+    """Drive along walls at y = +-half m, heading +x, at speed_at(tick) m/s whatever the planner commands.
+
+    The planner has the real robot's settings (recovery_params_real.yaml: 4 cm cells, 0.095 m inflation, a 4.5 s
+    unstuck window, 0.06 m minimum displacement, Phase 2-B); the robot moves as if the shield or the motors held it
+    to that speed. Breadcrumbs lie ahead every 0.6 m, home 3.6 m ahead. Returns (seconds, stuck reason) of the
+    first ESCAPE tick, or None after `ticks` ticks at 10 Hz.
+    """
+    planner = ProposedRecoveryPlanner(size_m=6.0, resolution_m=0.04, inflation_radius_m=0.095,
+                                      unstuck_window_sec=4.5, unstuck_min_disp_m=0.06, phase2b_mode=True)
+    xs = np.arange(-1.0, 4.0, 0.02)
+    walls = np.concatenate([np.column_stack([xs, np.full_like(xs, half)]),
+                            np.column_stack([xs, np.full_like(xs, -half)])])
+    home = Waypoint(3.6, 0.0, 0.0)
+    stack = collections.deque([home] + [Waypoint(x, 0.0, 0.0) for x in (3.0, 2.4, 1.8, 1.2, 0.6)])
+    rx = 0.0
+    for k in range(ticks):
+        rel = walls - np.array([rx, 0.0])
+        scan = rel[np.hypot(rel[:, 0], rel[:, 1]) < 3.4].astype(np.float32)
+        tag = _tick(planner, stack, 10.0 + 0.1 * k, rx=rx, scan=scan, start_pose=home,
+                    cbf_intervened=cbf_max_slack > 0.0, cbf_max_slack=cbf_max_slack,
+                    applied_v=speed_at(k), applied_w=0.0)[0]
+        if tag == "ESCAPE":
+            return round(0.1 * k, 1), planner.last_stuck_reason
+        rx += 0.1 * speed_at(k)
+    return None
+
+
+@pytest.mark.parametrize("half, cbf_max_slack", [(0.14, 0.0), (0.15, 0.01)])
+def test_side_pin_spares_steady_creep_in_narrow_corridor(half, cbf_max_slack):
+    """#53: creeping steadily at 0.04 m/s through a 0.28 m corridor, or a 0.30 m one under a CBF lock, is progress.
+
+    The side pin used to demand 0.22 m within 3.0 s (2.5 s under a CBF lock), a 0.073 m/s (0.088 m/s) floor, and
+    reversed this creep out of the corridor at 3.0 s (2.5 s). Over 8 s the robot covers 0.32 m and never escapes.
+    """
+    assert _first_escape_in_corridor(half, lambda k: 0.04, cbf_max_slack) is None
+
+
+@pytest.mark.parametrize("half, cbf_max_slack, pin_sec", [(0.14, 0.0, 3.0), (0.15, 0.01, 2.5)])
+def test_side_pin_fires_when_creep_stops_in_narrow_corridor(half, cbf_max_slack, pin_sec):
+    """#53: the same creep stopping after 2 s (0.10 m) is a side pin no later than the pin time after the stop.
+
+    The 4.5 s watchdog cannot catch it before 9 s: its first window ends after 0.10 m of travel.
+    """
+    escape = _first_escape_in_corridor(half, lambda k: 0.05 if k < 20 else 0.0, cbf_max_slack)
+    assert escape is not None
+    assert escape[1] == "SIDE_PIN"
+    assert escape[0] <= 2.0 + pin_sec
+
+
+def test_side_pin_fires_on_bounded_reciprocation():
+    """#53: rocking +-0.07 m (2 s period) beside a wall 0.12 m away gains no ground after its first swing.
+
+    The 2026-12-01 field stall rocked like this, up to 0.12 m net within a 3 s window, for about 27 s. The side pin
+    must fire by 4 s, 3.0 s after the swing's farthest gain; restarting the pin on every 0.06 m of motion would
+    restart it on every swing and never fire.
+    """
+    planner = ProposedRecoveryPlanner()
+    fired = None
+    for k in range(60):
+        t = 0.1 * k
+        rx = 1.0 + 0.07 * math.sin(math.pi * t)
+        side_pin = planner._step_stuck_detectors(rx, 0.0, 100.0 + t, 0.0, 0.0, 1.0, 0.12)[3]
+        if side_pin:
+            fired = t
+            break
+    assert fired is not None
+    assert fired <= 4.0
+
+
+def test_step_front_contact_reason():
+    """#52: a front contact held 0.3 s (past 0.20 s, short of the 0.45 s escape) marks the tick STUCK/FRONT_CONTACT.
+
+    The wall of test_front_pin_emits_negative_unpin_velocity sits 0.12 m ahead; the side pin has not lasted 1 s
+    and two samples cannot oscillate, so the pre-stuck reason is the front contact.
+    """
+    planner = ProposedRecoveryPlanner()
+    stack = collections.deque([Waypoint(0.0, 0.0, 0.0), Waypoint(2.0, 0.0, 0.0)])
+    wall_y = np.linspace(-0.20, 0.20, 15)
+    scan = np.column_stack((np.full_like(wall_y, 0.12), wall_y)).astype(np.float32)
+    _tick(planner, stack, 1.0, rx=1.5, scan=scan, start_pose=stack[0])
+    _tick(planner, stack, 1.3, rx=1.5, scan=scan, start_pose=stack[0])
+    assert (planner.planner_mode, planner.last_stuck_reason) == ("STUCK", "FRONT_CONTACT")
+
+
+def test_step_tight_pass_replan_is_adopted(monkeypatch):
+    """#52: when pass 1 finds no path, the tight-inflation pass 2 result is adopted and flagged.
+
+    The instance's A* returns (None, None) on its first call and plans normally on the second, on the tight maps.
+    """
+    planner = ProposedRecoveryPlanner()
+    calls = [0]
+
+    def first_call_fails(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 1:
+            return None, None
+        return ProposedRecoveryPlanner._plan_topological_astar(planner, *args, **kwargs)
+
+    monkeypatch.setattr(planner, "_plan_topological_astar", first_call_fails)
+    stack = collections.deque([Waypoint(1.2, 0.4, 0.0)])
+    result = _tick(planner, stack, 10.0, start_pose=Waypoint(-5.0, 0.0, 0.0))
+    assert calls[0] == 2
+    assert planner.last_used_tight_pass is True
+    _check_tick(result, "ASTAR_TRACK", 0.15314097295792223, 0.65, (0.5, 0.42))
+
+
+def test_step_prunes_buried_stack_top():
+    """#52: a stack top within 0.70 m that the scan puts on rock is popped when no shortcut was taken.
+
+    A scan hit marks the top breadcrumb 0.5 m ahead as occupied. A* takes breadcrumb 0, 2 m behind: too far
+    (>= 1.35 m) for the shortcut pop, so the buried-top rule removes the top.
+    """
+    planner = ProposedRecoveryPlanner()
+    stack = collections.deque([Waypoint(-2.0, 0.0, 0.0), Waypoint(0.5, 0.0, 0.0)])
+    result = _tick(planner, stack, 10.0, scan=np.array([[0.5, 0.0]], dtype=np.float32), start_pose=stack[0])
+    assert planner._last_chosen_idx == 0  # precondition
+    assert len(stack) == 1
+    _check_tick(result, "ROTATE_ALIGN", 0.0, 0.65, (-0.46, 0.02))
+
+
+def test_step_astar_failure_fallback_branches(monkeypatch):
+    """#52: the tick after A* has failed (on both passes), one case per branch of the fallback.
+
+    Sector clearances in m are (front, left, right, rear); the breadcrumb is at (1.0, -0.3), to the right.
+    (a) Open space: drive at the breadcrumb, v capped at 0.65 v_max. (b) Blocked, no latched turn, left wider by
+    >= 0.10: turn left. (b') Sides within 0.10: turn toward the breadcrumb. (c) Latched left, right wider by
+    > 0.16: switch right. (d) The mirror image. (e) Rear blocked, front >= 0.24: creep forward, turn harder.
+    (e') Neither backing nor creeping is safe: pivot in place.
+    """
+    blocked = "ASTAR_BLOCKED"
+    cases = [
+        # (front, left, right, rear), heading, latched turn; expected tick, turn, forward heading, reason
+        ((1.5, 1.5, 1.5, 1.5), -0.25, None,
+         ("ASTAR_TRACK", 0.13, -0.07254939033626742, (1.0, -0.3)), None, -0.25, "NONE"),
+        ((0.20, 0.40, 0.25, 1.5), 0.0, None, ("ESCAPE", -0.09, 0.55, None), 1.0, None, blocked),
+        ((0.20, 0.40, 0.35, 1.5), 0.0, None, ("ESCAPE", -0.09, -0.55, None), -1.0, None, blocked),
+        ((0.20, 0.25, 0.45, 1.5), 0.0, 1.0, ("ESCAPE", -0.09, -0.55, None), -1.0, None, blocked),
+        ((0.20, 0.45, 0.25, 1.5), 0.0, -1.0, ("ESCAPE", -0.09, 0.55, None), 1.0, None, blocked),
+        ((0.30, 0.40, 0.40, 0.12), 0.0, None, ("ESCAPE", 0.055, -0.65, None), -1.0, None, blocked),
+        ((0.30, 0.40, 0.40, 0.20), 0.0, None, ("ESCAPE", 0.0, -0.55, None), -1.0, None, blocked),
+    ]
+    for sectors, rth, latched, tick, turn, forward, reason in cases:
+        planner = ProposedRecoveryPlanner()
+        monkeypatch.setattr(planner, "_plan_topological_astar", lambda *args, **kwargs: (None, None))
+        planner._fallback_turn_dir = latched
+        stack = collections.deque([Waypoint(-2.0, 0.0, 0.0), Waypoint(1.0, -0.3, 0.0)])
+        _check_tick(_tick(planner, stack, 10.0, rth=rth, scan=_sector_scan(*sectors), start_pose=stack[0]), *tick)
+        assert planner._fallback_turn_dir == _pinned(turn)
+        assert planner._last_fwd_pose_dir == _pinned(forward)
+        assert planner.last_stuck_reason == reason
+
+
+def test_step_front_pin_pivot_while_tracking():
+    """#52: with an A* path but an obstacle within 0.165 m ahead, the tick pivots instead of driving.
+
+    (a) The subgoal lies 0.70 rad left, at least 0.25 rad off, so the pivot follows it, although a hit 0.17 m away
+    at 80 deg makes the left sector the narrower one. (b) The subgoal lies 0.20 rad right, within 0.25 rad, so the
+    wider sector decides: left, against the subgoal side. (c) With the obstacle within 0.14 m and 0.30 m free
+    behind, the pivot also backs off at -0.06 m/s.
+    """
+    cases = [
+        # robot-frame scan hits, breadcrumb y, subgoal at least 0.25 rad off; expected tick
+        ([(0.15, -0.10), _polar(0.17, 80.0), (-3.0, 0.0)], 0.8, True, ("ROTATE_ALIGN", 0.0, 0.55, (0.5, 0.42))),
+        ([(0.15, 0.10), _polar(0.17, -60.0), (-3.0, 0.0)], -0.1, False, ("ROTATE_ALIGN", 0.0, 0.55, (0.5, -0.1))),
+        ([(0.13, 0.10), (-0.30, 0.0)], 0.0, True, ("ROTATE_ALIGN", -0.06, -0.55, (0.34, -0.1))),
+    ]
+    for hits, goal_y, steep, tick in cases:
+        planner = ProposedRecoveryPlanner()
+        stack = collections.deque([Waypoint(1.5, goal_y, 0.0)])
+        scan = np.array(hits, dtype=np.float32)
+        result = _tick(planner, stack, 10.0, scan=scan, start_pose=Waypoint(-5.0, 0.0, 0.0))
+        sub = planner.last_subgoal
+        assert planner.last_clearances[0] < 0.165 and sub is not None  # precondition: front pin with an A* path
+        assert (abs(math.atan2(sub[1], sub[0])) >= 0.25) == steep  # precondition: which pivot rule applies
+        _check_tick(result, *tick)
+
+
+def test_step_budget_with_ticking_clock(monkeypatch):
+    """#52: one replanning tick under a clock that advances 1 ms per read.
+
+    A wall at x = 0.25..0.35 m across the grid has a 0.16 m gap at y = 0: closed at the normal 0.085 m inflation,
+    open at the tight 0.058 m. Pass 1 searches the near side until its 35 ms (and its fallback's 5 ms) run out;
+    pass 2, on the tight maps, threads the gap before the 65 ms total runs out, and its path is adopted.
+    """
+    planner, _, _ = _planner_at_origin(walls=[(0.25, 0.35, -3.0, -0.09), (0.25, 0.35, 0.09, 3.0)])
+    clock = _TickingClock(0.001)
+    monkeypatch.setattr(lgp, "time", types.SimpleNamespace(perf_counter=clock))
+    stack = collections.deque([Waypoint(0.7, 0.0, 0.0)])
+    result = _tick(planner, stack, 10.0, start_pose=Waypoint(-5.0, 0.0, 0.0))
+    _check_tick(result, "ASTAR_TRACK", 0.1987767469347238, 0.19365013705431738, (0.18, 0.02))
+    assert planner.last_used_tight_pass is True
+    assert clock.reads == 64
+
+
+def test_cost_maps_rare_branches():
+    """#52: build_cost_maps on inputs the scenarios never produce.
+
+    (a) A semantic obstacle, a hazard and a parked track 10 m away lie outside the grid and are skipped; a track
+    leaving the grid at x = 2.7 m keeps a sweep band whose middle and far probe points lie outside it, and with no
+    breadcrumbs the band direction runs from the robot to the sweep centre. (b) The same track unconfirmed adds
+    nothing. (c) An explicit path direction (1, 0) sets the band direction. (d) Two breadcrumbs on one spot give
+    no tangent, so the direction runs from the robot to the first of them.
+    """
+    from disaster_recovery.dynamic_tracker import TrackedObstacle
+
+    def track(x, vx, confirmed=True):
+        return TrackedObstacle(
+            track_id=1, x=x, y=0.5, vx=vx, vy=0.0, radius=0.18,
+            P_4x4=np.diag([0.002, 0.002, 0.01, 0.01]).astype(np.float64),
+            last_update_stamp=10.0, age=25, hits=25, is_confirmed=confirmed,
+        )
+
+    def maps(**kwargs):
+        grid = RollingLocalGrid(size_m=6.0, resolution_m=0.04, inflation_radius_m=0.085)
+        grid._recenter(0.0, 0.0)
+        hard, soft = grid.build_cost_maps(0.0, 0.0, **kwargs)
+        core = grid._last_axial_core_mask
+        flags = (int(hard.sum()), grid._last_axial_band_active, None if core is None else int(core.sum()))
+        return flags, (float(soft.sum()), float(soft.max()))
+
+    far = [(10.0, 0.0, 0.1)]
+    flags, soft = maps(
+        semantic_obstacles=far, semantic_hazards=far, dynamic_obstacles=[track(10.0, 0.0), track(2.7, 0.6)]
+    )
+    assert flags == (0, True, 200)
+    assert soft == _pinned((649.0906982421875, 3.799999952316284))
+
+    flags, soft = maps(dynamic_obstacles=[track(2.7, 0.6, confirmed=False)])
+    assert flags == (0, False, None)
+    assert soft == _pinned((0.0, 0.0))
+
+    flags, soft = maps(dynamic_obstacles=[track(1.0, 0.4)], path_dir=(1.0, 0.0))
+    assert flags == (0, True, 500)
+    assert soft == _pinned((1542.1336669921875, 3.799999952316284))
+
+    flags, soft = maps(
+        dynamic_obstacles=[track(1.0, 0.4)], waypoint_list=[Waypoint(1.0, 1.0, 0.0), Waypoint(1.0, 1.0, 0.0)]
+    )
+    assert flags == (0, True, 500)
+    assert soft == _pinned((1542.1336669921875, 3.799999952316284))
+
+
+@pytest.mark.parametrize("phase2b", [False, True])
+def test_update_scan_gives_the_same_grids_whatever_their_memory_layout(phase2b: bool) -> None:
+    # update_scan writes the ray-carved cells through flat views of the grids (#52, Task 19): grids that are not
+    # C-contiguous must come out of it bit for bit as C-contiguous ones do, across a recenter too.
+    angles = np.linspace(-math.pi, math.pi, 90, endpoint=False)
+    ranges = 0.6 + 1.4 * (0.5 + 0.5 * np.sin(3.0 * angles))
+    pts = np.column_stack((ranges * np.cos(angles), ranges * np.sin(angles))).astype(np.float32)
+    grids = [RollingLocalGrid(size_m=6.0, resolution_m=0.10, inflation_radius_m=0.15, phase2b_mode=phase2b)
+             for _ in range(2)]
+    for grid in grids:
+        grid.update_scan(0.0, 0.0, 0.0, pts)
+    grids[1].occ = np.asfortranarray(grids[1].occ)
+    grids[1].observed_free = np.asfortranarray(grids[1].observed_free)
+    for rx, ry, rth in ((0.05, 0.0, 0.1), (0.4, 0.3, 0.5), (0.45, 0.3, 0.6)):
+        for grid in grids:
+            grid.update_scan(rx, ry, rth, pts)
+    for name in ("occ", "observed_free"):
+        c_grid, other = getattr(grids[0], name), getattr(grids[1], name)
+        assert other.dtype == c_grid.dtype == np.float32
+        assert other.tobytes() == c_grid.tobytes()

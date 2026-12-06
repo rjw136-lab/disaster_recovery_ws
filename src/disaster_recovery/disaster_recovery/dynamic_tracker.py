@@ -24,13 +24,17 @@ Design constraints & mathematical pipeline:
 
 from dataclasses import dataclass
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
 import numpy as np
 
 PATCH_SIZE = 12
 PATCH_SPAN_M = 1.8
 CH3_MAX_R_INFL = 0.28
+# A scan taken farther than this from the odometry origin cannot be placed on the grid: its float32/int32 cell indices
+# lose whole cells past a few hundred km and went out of range from 1e9 m (IndexError; past 1e307 m _recenter_grid
+# raised OverflowError). update() treats such a scan like one with a NaN pose (#50 review 3).
+_MAX_PLACEABLE_POSE_ABS_M = 1.0e5
 
 
 def _build_ego_grid_xy() -> Tuple[np.ndarray, np.ndarray]:
@@ -190,7 +194,7 @@ def fit_pca_and_harmonic_imm(
     w_max: float = 2.20,
     max_amplitude_m: float = 2.20,
     prev_omega: float = 0.0,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
     """
     Estimate principal 1D oscillation axis `u_hat` via 2x2 PCA on recent position history
     and fit parallel (a) 1D CV and (b) 1D Harmonic models with BIC-adjusted residual
@@ -423,7 +427,7 @@ def fit_pca_and_harmonic_imm(
 
 def predict_track_trajectory(
     track: TrackedObstacle,
-    taus: Sequence[float],
+    taus: Union[Sequence[float], np.ndarray],
     beta: float = 0.35,
     q_acc_base: float = 0.30,
     enable_harmonic: bool = True,
@@ -868,16 +872,6 @@ def _hungarian_min_cost(cost: np.ndarray) -> List[Tuple[int, int]]:
     return pairs
 
 
-def _build_dilation_offsets(radius_cells: int) -> Tuple[np.ndarray, np.ndarray]:
-    dis: List[int] = []
-    djs: List[int] = []
-    for di in range(-radius_cells, radius_cells + 1):
-        for dj in range(-radius_cells, radius_cells + 1):
-            dis.append(di)
-            djs.append(dj)
-    return np.asarray(dis, dtype=np.int32), np.asarray(djs, dtype=np.int32)
-
-
 class DynamicObstacleTracker:
     """
     Stage 1 dynamic obstacle detector, damped-CV Kalman tracker, and Ch3 predictor.
@@ -971,8 +965,8 @@ class DynamicObstacleTracker:
         self.ch3_weights = tuple(float(w) for w in ch3_weights)
         self.ch3_eps = float(ch3_eps)
 
-        self.static_occ = np.zeros((self.n, self.n), dtype=np.float32)
-        self.observed_free = np.zeros((self.n, self.n), dtype=np.float32)
+        self.static_occ: np.ndarray = np.zeros((self.n, self.n), dtype=np.float32)
+        self.observed_free: np.ndarray = np.zeros((self.n, self.n), dtype=np.float32)
         self.grid_initialized = False
         self.origin_ix = 0
         self.origin_iy = 0
@@ -1046,10 +1040,34 @@ class DynamicObstacleTracker:
         self.last_spike_ratio = 0.0
         self.last_scan_corrupted = False
 
+    def _angles_finite_f32(
+        self, n_rays: int, angle_min: float, angle_increment: Optional[float]
+    ) -> bool:
+        """True iff angle_min + arange(n_rays, float32) * float32(inc) stays finite (#58)."""
+        a_min = float(angle_min)
+        if not math.isfinite(a_min):
+            return False
+        if angle_increment is None:
+            return n_rays > 0
+        inc = float(angle_increment)
+        if not math.isfinite(inc):
+            return False
+        if n_rays <= 0:
+            return True
+        with np.errstate(over="ignore", invalid="ignore"):
+            inc_f32 = np.float32(inc)
+            if not np.isfinite(inc_f32):
+                return False
+            last = a_min + np.float32(n_rays - 1) * inc_f32
+            return bool(np.isfinite(last))
+
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         inc = (2.0 * math.pi / n_rays) if angle_increment is None else float(angle_increment)
+        if not self._angles_finite_f32(n_rays, angle_min, angle_increment):
+            nan_arr = np.full(n_rays, np.nan, dtype=np.float32)
+            return nan_arr, nan_arr.copy(), inc
         if (
             n_rays != self._cached_ray_count
             or abs(angle_min - self._cached_angle_min) > 1e-7
@@ -1520,7 +1538,8 @@ class DynamicObstacleTracker:
                     rad = trk.radius + 0.04
                     masked_by_dyn |= ((wx_valid - trk.x) ** 2 + (wy_valid - trk.y) ** 2) <= (rad * rad)
 
-            update_mask = (~masked_by_dyn) & (ix_valid >= 0) & (ix_valid < self.n) & (iy_valid >= 0) & (iy_valid < self.n)
+            update_mask = ((~masked_by_dyn) & (ix_valid >= 0) & (ix_valid < self.n)
+                           & (iy_valid >= 0) & (iy_valid < self.n))
             if np.any(update_mask):
                 ix_u = ix_valid[update_mask]
                 iy_u = iy_valid[update_mask]
@@ -1567,8 +1586,8 @@ class DynamicObstacleTracker:
             prev_omega=(trk.imm_omega if (trk.imm_valid and trk.imm_mu_harm >= 0.80) else 0.0),
         )
         trk.imm_valid = bool(fit["valid"])
-        trk.imm_u_hat = fit["u_hat"]  # type: ignore[assignment]
-        trk.imm_p_c = fit["p_c"]  # type: ignore[assignment]
+        trk.imm_u_hat = fit["u_hat"]
+        trk.imm_p_c = fit["p_c"]
         trk.imm_amp = float(fit["amp"])
         trk.imm_omega = float(fit["omega"])
         trk.imm_phi = float(fit["phi"])
@@ -1594,6 +1613,31 @@ class DynamicObstacleTracker:
         n_det = len(detections)
 
         # 1. Predict all existing tracks using exact damped-CV F(dt) and adaptive q_acc Q(dt)
+        pred_states, pred_covs = self._kf_predict(dt, freeze_velocity, track_ids)
+
+        matched_trk: Set[int] = set()
+        matched_det: Set[int] = set()
+
+        # 2. Gated minimum-cost Mahalanobis bipartite matching
+        if n_trk > 0 and n_det > 0:
+            self._kf_match(
+                detections, dt, stamp_sec, freeze_velocity, allow_confirm, rot_guard_active, track_ids, n_trk, n_det,
+                pred_states, pred_covs, matched_trk, matched_det
+            )
+
+        # 3. Coast unmatched tracks up to max_coast_ticks (2 ticks)
+        self._kf_coast(stamp_sec, track_ids, pred_states, pred_covs, matched_trk)
+
+        # 4. Initialize tentative tracks for unmatched detections
+        self._kf_spawn(detections, stamp_sec, allow_confirm, matched_det)
+
+    def _kf_predict(
+        self,
+        dt: float,
+        freeze_velocity: bool,
+        track_ids: List[int],
+    ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray]]:
+        """Section 1: damped-CV prediction of every track over dt (F(dt), q_acc-scaled Q(dt)); tracks unchanged."""
         pred_states: Dict[int, np.ndarray] = {}
         pred_covs: Dict[int, np.ndarray] = {}
         dt_key = round(dt, 4)
@@ -1614,166 +1658,188 @@ class DynamicObstacleTracker:
                 s_p[3] = trk.vy
             pred_states[tid] = s_p
             pred_covs[tid] = P_p
+        return pred_states, pred_covs
 
-        matched_trk = set()
-        matched_det = set()
+    def _kf_match(
+        self,
+        detections: List[Tuple[float, float, float]],
+        dt: float,
+        stamp_sec: float,
+        freeze_velocity: bool,
+        allow_confirm: bool,
+        rot_guard_active: bool,
+        track_ids: List[int],
+        n_trk: int,
+        n_det: int,
+        pred_states: Dict[int, np.ndarray],
+        pred_covs: Dict[int, np.ndarray],
+        matched_trk: Set[int],
+        matched_det: Set[int],
+    ) -> None:
+        """Section 2: gated Mahalanobis matching; KF update, confirmation and IMM refit of each matched track."""
+        big_cost = 1e6
+        cost_mat = np.full((n_trk, n_det), big_cost, dtype=np.float64)
+        gate_d2 = self.gating_dist_m * self.gating_dist_m
+        inv_S_list: List[Optional[np.ndarray]] = [None] * n_trk
+        r_var = self.meas_noise_std_m * self.meas_noise_std_m
+        for r_i, tid in enumerate(track_ids):
+            s_p = pred_states[tid]
+            P_p = pred_covs[tid]
+            s00 = float(P_p[0, 0]) + r_var
+            s01 = float(P_p[0, 1])
+            s11 = float(P_p[1, 1]) + r_var
+            det_S = s00 * s11 - s01 * s01
+            if det_S <= 1e-12:
+                continue
+            inv_det = 1.0 / det_S
+            i00 = s11 * inv_det
+            i01 = -s01 * inv_det
+            i11 = s00 * inv_det
+            inv_S_list[r_i] = np.array([[i00, i01], [i01, i11]], dtype=np.float64)
+            px_p = float(s_p[0])
+            py_p = float(s_p[1])
+            for c_j, (zx, zy, z_r) in enumerate(detections):
+                yx = zx - px_p
+                yy = zy - py_p
+                d2 = yx * yx + yy * yy
+                if d2 > gate_d2:
+                    continue
+                maha2 = yx * (i00 * yx + i01 * yy) + yy * (i01 * yx + i11 * yy)
+                if maha2 <= 25.0:
+                    cost_mat[r_i, c_j] = maha2 + 0.5 * d2
 
-        # 2. Gated minimum-cost Mahalanobis bipartite matching
-        if n_trk > 0 and n_det > 0:
-            big_cost = 1e6
-            cost_mat = np.full((n_trk, n_det), big_cost, dtype=np.float64)
-            gate_d2 = self.gating_dist_m * self.gating_dist_m
-            inv_S_list: List[Optional[np.ndarray]] = [None] * n_trk
-            r_var = self.meas_noise_std_m * self.meas_noise_std_m
-            for r_i, tid in enumerate(track_ids):
+        for r_i, c_j in _hungarian_min_cost(cost_mat):
+            if cost_mat[r_i, c_j] < 100.0:
+                tid = track_ids[r_i]
+                matched_trk.add(tid)
+                matched_det.add(c_j)
+                zx, zy, z_r = detections[c_j]
+                trk = self.tracks[tid]
                 s_p = pred_states[tid]
                 P_p = pred_covs[tid]
-                s00 = float(P_p[0, 0]) + r_var
-                s01 = float(P_p[0, 1])
-                s11 = float(P_p[1, 1]) + r_var
-                det_S = s00 * s11 - s01 * s01
-                if det_S <= 1e-12:
-                    continue
-                inv_det = 1.0 / det_S
-                i00 = s11 * inv_det
-                i01 = -s01 * inv_det
-                i11 = s00 * inv_det
-                inv_S_list[r_i] = np.array([[i00, i01], [i01, i11]], dtype=np.float64)
-                px_p = float(s_p[0])
-                py_p = float(s_p[1])
-                for c_j, (zx, zy, z_r) in enumerate(detections):
-                    yx = zx - px_p
-                    yy = zy - py_p
-                    d2 = yx * yx + yy * yy
-                    if d2 > gate_d2:
-                        continue
-                    maha2 = yx * (i00 * yx + i01 * yy) + yy * (i01 * yx + i11 * yy)
-                    if maha2 <= 25.0:
-                        cost_mat[r_i, c_j] = maha2 + 0.5 * d2
 
-            for r_i, c_j in _hungarian_min_cost(cost_mat):
-                if cost_mat[r_i, c_j] < 100.0:
-                    tid = track_ids[r_i]
-                    matched_trk.add(tid)
-                    matched_det.add(c_j)
-                    zx, zy, z_r = detections[c_j]
-                    trk = self.tracks[tid]
-                    s_p = pred_states[tid]
-                    P_p = pred_covs[tid]
+                y = np.array([zx - float(s_p[0]), zy - float(s_p[1])], dtype=np.float64)
+                inv_S = cast(np.ndarray, inv_S_list[r_i])
+                nis = float(y @ inv_S @ y)
 
-                    y = np.array([zx - float(s_p[0]), zy - float(s_p[1])], dtype=np.float64)
-                    inv_S = inv_S_list[r_i]
-                    nis = float(y @ inv_S @ y)
+                # Innovation-triggered 3x q_acc expansion if turnaround jump exceeds 95% chi2 threshold
+                if nis > 6.0 and trk.q_acc_scale < self.q_acc_adapt_mult:
+                    s0 = np.array([trk.x, trk.y, trk.vx, trk.vy], dtype=np.float64)
+                    _, P_p = propagate_state_cov(
+                        s0,
+                        trk.P_4x4,
+                        dt,
+                        beta=self.beta,
+                        q_acc=self.q_acc_base * self.q_acc_adapt_mult,
+                    )
+                    s00 = float(P_p[0, 0]) + r_var
+                    s01 = float(P_p[0, 1])
+                    s11 = float(P_p[1, 1]) + r_var
+                    inv_det = 1.0 / max(s00 * s11 - s01 * s01, 1e-12)
+                    inv_S = np.array([[s11 * inv_det, -s01 * inv_det], [-s01 * inv_det, s00 * inv_det]],
+                                     dtype=np.float64)
 
-                    # Innovation-triggered 3x q_acc expansion if turnaround jump exceeds 95% chi2 threshold
-                    if nis > 6.0 and trk.q_acc_scale < self.q_acc_adapt_mult:
-                        s0 = np.array([trk.x, trk.y, trk.vx, trk.vy], dtype=np.float64)
-                        _, P_p = propagate_state_cov(
-                            s0,
-                            trk.P_4x4,
-                            dt,
-                            beta=self.beta,
-                            q_acc=self.q_acc_base * self.q_acc_adapt_mult,
+                K = P_p[:, :2] @ inv_S
+                if freeze_velocity:
+                    K_use = K.copy()
+                    K_use[2:, :] = 0.0
+                    s_new = s_p + K_use @ y
+                    s_new[2] = trk.vx
+                    s_new[3] = trk.vy
+                    H = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=np.float64)
+                    I_KH = np.eye(4, dtype=np.float64) - K_use @ H
+                    R_mat = np.diag([r_var, r_var])
+                    P_new = I_KH @ P_p @ I_KH.T + K_use @ R_mat @ K_use.T
+                    P_new = 0.5 * (P_new + P_new.T)
+                else:
+                    s_new = s_p + K @ y
+                    P_new = P_p - K @ (P_p[:2, :])
+                    P_new = 0.5 * (P_new + P_new.T)
+
+                vx_new, vy_new = float(s_new[2]), float(s_new[3])
+                new_hist = (trk.vel_history + ((vx_new, vy_new),))[-3:]
+                # Reversal check across last 3 velocity estimates
+                has_reversal = False
+                if len(new_hist) >= 2:
+                    for idx_h in range(len(new_hist) - 1):
+                        dot_v = (
+                            new_hist[idx_h][0] * new_hist[idx_h + 1][0]
+                            + new_hist[idx_h][1] * new_hist[idx_h + 1][1]
                         )
-                        s00 = float(P_p[0, 0]) + r_var
-                        s01 = float(P_p[0, 1])
-                        s11 = float(P_p[1, 1]) + r_var
-                        inv_det = 1.0 / max(s00 * s11 - s01 * s01, 1e-12)
-                        inv_S = np.array([[s11 * inv_det, -s01 * inv_det], [-s01 * inv_det, s00 * inv_det]], dtype=np.float64)
+                        if dot_v < 0.0:
+                            has_reversal = True
+                            break
+                next_scale = self.q_acc_adapt_mult if (has_reversal or nis > 6.0) else 1.0
 
-                    K = P_p[:, :2] @ inv_S
-                    if freeze_velocity:
-                        K_use = K.copy()
-                        K_use[2:, :] = 0.0
-                        s_new = s_p + K_use @ y
-                        s_new[2] = trk.vx
-                        s_new[3] = trk.vy
-                        H = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=np.float64)
-                        I_KH = np.eye(4, dtype=np.float64) - K_use @ H
-                        R_mat = np.diag([r_var, r_var])
-                        P_new = I_KH @ P_p @ I_KH.T + K_use @ R_mat @ K_use.T
-                        P_new = 0.5 * (P_new + P_new.T)
-                    else:
-                        s_new = s_p + K @ y
-                        P_new = P_p - K @ (P_p[:2, :])
-                        P_new = 0.5 * (P_new + P_new.T)
+                trk.x = float(s_new[0])
+                trk.y = float(s_new[1])
+                trk.vx = vx_new
+                trk.vy = vy_new
+                trk.radius = 0.7 * trk.radius + 0.3 * float(z_r)
+                trk.P_4x4 = P_new
+                trk.last_update_stamp = float(stamp_sec)
+                trk.age += 1
+                trk.hits += 1
+                if allow_confirm or trk.is_confirmed:
+                    trk.consecutive_hits += 1
+                else:
+                    trk.consecutive_hits = 0
+                trk.missed_ticks = 0
+                trk.q_acc_scale = next_scale
+                trk.vel_history = new_hist
+                t_cutoff = float(stamp_sec) - self.imm_history_window_sec
+                trimmed_hist = tuple(
+                    item for item in trk.pos_history if item[0] >= t_cutoff
+                )
+                trk.pos_history = (trimmed_hist + ((float(stamp_sec), float(zx), float(zy)),))[-40:]
+                cur_spd = trk.speed
+                if cur_spd > trk.max_speed_seen:
+                    trk.max_speed_seen = cur_spd
+                net_disp = math.hypot(trk.x - trk.birth_x, trk.y - trk.birth_y)
+                if net_disp > trk.max_disp_seen:
+                    trk.max_disp_seen = net_disp
+                diam_m = 2.0 * float(trk.radius)
+                req_disp_m = (
+                    max(self.confirm_min_disp_m, 0.25)
+                    if rot_guard_active
+                    else self.confirm_min_disp_m
+                )
+                if (
+                    allow_confirm
+                    and not trk.is_confirmed
+                    and trk.consecutive_hits >= self.confirm_min_hits
+                    and cur_spd >= self.confirm_min_speed_mps
+                    and net_disp >= req_disp_m
+                    and self.confirm_min_diameter_m <= diam_m <= self.confirm_max_diameter_m
+                ):
+                    trk.is_confirmed = True
+                elif (
+                    trk.is_confirmed
+                    and trk.hits >= 6
+                    and trk.max_disp_seen < 0.08
+                    and trk.max_speed_seen < 0.16
+                ):
+                    # Demote stationary debris/furniture mis-confirmed by transient sensor noise
+                    trk.is_confirmed = False
 
-                    vx_new, vy_new = float(s_new[2]), float(s_new[3])
-                    new_hist = (trk.vel_history + ((vx_new, vy_new),))[-3:]
-                    # Reversal check across last 3 velocity estimates
-                    has_reversal = False
-                    if len(new_hist) >= 2:
-                        for idx_h in range(len(new_hist) - 1):
-                            dot_v = (
-                                new_hist[idx_h][0] * new_hist[idx_h + 1][0]
-                                + new_hist[idx_h][1] * new_hist[idx_h + 1][1]
-                            )
-                            if dot_v < 0.0:
-                                has_reversal = True
-                                break
-                    next_scale = self.q_acc_adapt_mult if (has_reversal or nis > 6.0) else 1.0
-
-                    trk.x = float(s_new[0])
-                    trk.y = float(s_new[1])
-                    trk.vx = vx_new
-                    trk.vy = vy_new
-                    trk.radius = 0.7 * trk.radius + 0.3 * float(z_r)
-                    trk.P_4x4 = P_new
-                    trk.last_update_stamp = float(stamp_sec)
-                    trk.age += 1
-                    trk.hits += 1
-                    if allow_confirm or trk.is_confirmed:
-                        trk.consecutive_hits += 1
-                    else:
-                        trk.consecutive_hits = 0
-                    trk.missed_ticks = 0
-                    trk.q_acc_scale = next_scale
-                    trk.vel_history = new_hist
-                    t_cutoff = float(stamp_sec) - self.imm_history_window_sec
-                    trimmed_hist = tuple(
-                        item for item in trk.pos_history if item[0] >= t_cutoff
-                    )
-                    trk.pos_history = (trimmed_hist + ((float(stamp_sec), float(zx), float(zy)),))[-40:]
-                    cur_spd = trk.speed
-                    if cur_spd > trk.max_speed_seen:
-                        trk.max_speed_seen = cur_spd
-                    net_disp = math.hypot(trk.x - trk.birth_x, trk.y - trk.birth_y)
-                    if net_disp > trk.max_disp_seen:
-                        trk.max_disp_seen = net_disp
-                    diam_m = 2.0 * float(trk.radius)
-                    req_disp_m = (
-                        max(self.confirm_min_disp_m, 0.25)
-                        if rot_guard_active
-                        else self.confirm_min_disp_m
-                    )
+                if trk.is_confirmed and len(trk.pos_history) >= 3:
                     if (
-                        allow_confirm
-                        and not trk.is_confirmed
-                        and trk.consecutive_hits >= self.confirm_min_hits
-                        and cur_spd >= self.confirm_min_speed_mps
-                        and net_disp >= req_disp_m
-                        and self.confirm_min_diameter_m <= diam_m <= self.confirm_max_diameter_m
+                        (not trk.imm_valid)
+                        or trk.imm_mu_harm < 0.80
+                        or len(trk.pos_history) <= 14
+                        or (trk.hits % 2 == 0)
                     ):
-                        trk.is_confirmed = True
-                    elif (
-                        trk.is_confirmed
-                        and trk.hits >= 6
-                        and trk.max_disp_seen < 0.08
-                        and trk.max_speed_seen < 0.16
-                    ):
-                        # Demote stationary debris/furniture mis-confirmed by transient sensor noise
-                        trk.is_confirmed = False
+                        self._update_track_imm(trk)
 
-                    if trk.is_confirmed and len(trk.pos_history) >= 3:
-                        if (
-                            (not trk.imm_valid)
-                            or trk.imm_mu_harm < 0.80
-                            or len(trk.pos_history) <= 14
-                            or (trk.hits % 2 == 0)
-                        ):
-                            self._update_track_imm(trk)
-
-        # 3. Coast unmatched tracks up to max_coast_ticks (2 ticks)
+    def _kf_coast(
+        self,
+        stamp_sec: float,
+        track_ids: List[int],
+        pred_states: Dict[int, np.ndarray],
+        pred_covs: Dict[int, np.ndarray],
+        matched_trk: Set[int],
+    ) -> None:
+        """Section 3: coast each unmatched track on its prediction; drop those missed beyond their coast limit."""
         to_remove: List[int] = []
         for tid in track_ids:
             if tid in matched_trk:
@@ -1797,7 +1863,14 @@ class DynamicObstacleTracker:
         for tid in to_remove:
             del self.tracks[tid]
 
-        # 4. Initialize tentative tracks for unmatched detections
+    def _kf_spawn(
+        self,
+        detections: List[Tuple[float, float, float]],
+        stamp_sec: float,
+        allow_confirm: bool,
+        matched_det: Set[int],
+    ) -> None:
+        """Section 4: start a tentative track at every unmatched detection."""
         init_v2 = self.init_vel_std_mps * self.init_vel_std_mps
         sig_p2 = self.meas_noise_std_m * self.meas_noise_std_m
         for c_j, (zx, zy, z_r) in enumerate(detections):
@@ -1863,6 +1936,20 @@ class DynamicObstacleTracker:
         self.last_scan_corrupted = is_corrupt
         allow_confirm = not is_corrupt
 
+        # A non-finite scan timestamp cannot advance dt or anchor _last_scan_stamp (storing NaN/inf would
+        # corrupt subsequent dt or trigger a spurious backward-clock wipe on the next finite scan). Coast as a
+        # missed scan without mutating _last_scan_stamp (#58).
+        if not math.isfinite(stamp_f):
+            self._extrap_cache_stamp = None
+            self._extrap_cache_states.clear()
+            self.last_did_update = True
+            self.scan_update_count += 1
+            stamp_use = self._last_scan_stamp if self._last_scan_stamp is not None else 0.0
+            self._kf_step_and_associate(
+                [], 0.20, stamp_use, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
+            )
+            return list(self.tracks.values())
+
         # Mid-tick 5 Hz gating check
         if self._last_scan_stamp is not None and abs(stamp_f - self._last_scan_stamp) <= 1e-9:
             self.last_did_update = False
@@ -1882,9 +1969,20 @@ class DynamicObstacleTracker:
         self.last_did_update = True
         self.scan_update_count += 1
 
-        self._recenter_grid(rx, ry)
+        # abs(NaN/inf) <= limit is False, so this also rejects a NaN/inf position.
+        pose_placeable = (
+            abs(float(rx)) <= _MAX_PLACEABLE_POSE_ABS_M
+            and abs(float(ry)) <= _MAX_PLACEABLE_POSE_ABS_M
+            and math.isfinite(float(rth))
+        )
+        if pose_placeable:
+            self._recenter_grid(rx, ry)
 
-        if raw_ranges is None or len(raw_ranges) < 3:
+        # A scan with no pose or no bearings (including finite angle_increment overflowing float32 LUT) cannot be
+        # placed in the world (#50, #58). Treat such a scan as a missed scan, like an empty one.
+        n_raw = len(raw_ranges) if raw_ranges is not None else 0
+        angles_finite = n_raw >= 3 and self._angles_finite_f32(n_raw, angle_min, angle_increment)
+        if raw_ranges is None or n_raw < 3 or not (pose_placeable and angles_finite):
             self._kf_step_and_associate(
                 [], dt, stamp_f, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
             )
@@ -1970,7 +2068,7 @@ class DynamicObstacleTracker:
                     n_free = int(free_mask_all[s_i:e_i].sum())
                     matches_confirmed = bool(cand_near_trk[s_i:e_i].any())
                 else:
-                    (sl, el), (s0, e0) = wrap_se  # type: ignore[misc]
+                    (sl, el), (s0, e0) = cast(Tuple[Tuple[int, int], Tuple[int, int]], wrap_se)
                     n_free = int(free_mask_all[sl:el].sum()) + int(free_mask_all[s0:e0].sum())
                     matches_confirmed = bool(cand_near_trk[sl:el].any() or cand_near_trk[s0:e0].any())
                 if (n_free / float(n_cl)) < 0.50 and not matches_confirmed:
@@ -1987,7 +2085,7 @@ class DynamicObstacleTracker:
                     start_v_pos = int(non_static_sel[seg_se[0]])
                     end_v_pos = int(non_static_sel[seg_se[1] - 1])
                 else:
-                    (sl, el), (s0, e0) = wrap_se  # type: ignore[misc]
+                    (sl, el), (s0, e0) = cast(Tuple[Tuple[int, int], Tuple[int, int]], wrap_se)
                     start_v_pos = int(non_static_sel[sl])
                     end_v_pos = int(non_static_sel[e0 - 1])
                 if self._is_static_wall_fragment(
@@ -2055,6 +2153,8 @@ class DynamicObstacleTracker:
         When `now_sec == _last_scan_stamp` (dt_extrap == 0), returns exact filter states.
         """
         if not self.tracks:
+            return []
+        if now_sec is not None and not math.isfinite(float(now_sec)):
             return []
 
         if now_sec is None or self._last_scan_stamp is None:
@@ -2322,13 +2422,18 @@ class DynamicObstacleTracker:
         ch3 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
         if not self.tracks:
             return ch3
+        if now_sec is not None and not math.isfinite(float(now_sec)):
+            return ch3
+        rx_f = float(rx)
+        ry_f = float(ry)
+        rth_f = float(rth)
+        if not (math.isfinite(rx_f) and math.isfinite(ry_f) and math.isfinite(rth_f)):
+            return ch3
 
         use_default_h = horizons is None and weights is None
         eps = float(self.ch3_eps)
-        c = math.cos(rth)
-        s = math.sin(rth)
-        rx_f = float(rx)
-        ry_f = float(ry)
+        c = math.cos(rth_f)
+        s = math.sin(rth_f)
 
         dt_extrap = 0.0
         cache_hit = (
@@ -2381,7 +2486,7 @@ class DynamicObstacleTracker:
                     P_cur = trk.P_4x4
                     if F_ext is not None:
                         s_cur = F_ext @ s_cur
-                        P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * Q_ext_base
+                        P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * cast(np.ndarray, Q_ext_base)
                         P_cur = 0.5 * (P_cur + P_cur.T)
                         if now_sec is not None:
                             self._extrap_cache_states[tid] = (s_cur, P_cur)
@@ -2424,14 +2529,15 @@ class DynamicObstacleTracker:
             if not trk.is_confirmed:
                 continue
             r_c = float(trk.radius)
-            if tid in self._extrap_cache_states and self._extrap_cache_stamp is not None and now_sec is not None and abs(float(now_sec) - self._extrap_cache_stamp) <= 1e-9:
+            if (tid in self._extrap_cache_states and self._extrap_cache_stamp is not None and now_sec is not None
+                    and abs(float(now_sec) - self._extrap_cache_stamp) <= 1e-9):
                 s_cur, P_cur = self._extrap_cache_states[tid]
             else:
                 s_cur = np.array([trk.x, trk.y, trk.vx, trk.vy], dtype=np.float64)
                 P_cur = trk.P_4x4
                 if F_ext is not None:
                     s_cur = F_ext @ s_cur
-                    P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * Q_ext_base
+                    P_cur = F_ext @ P_cur @ F_ext.T + trk.q_acc_scale * cast(np.ndarray, Q_ext_base)
                     P_cur = 0.5 * (P_cur + P_cur.T)
                     if now_sec is not None:
                         self._extrap_cache_states[tid] = (s_cur, P_cur)
