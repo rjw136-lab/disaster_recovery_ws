@@ -1,6 +1,7 @@
-"""Angle wrapping, quaternion yaw, motor deadzone compensation and the RL blend gate of the recovery controller."""
+"""Angle wrapping, quaternion yaw, motor deadzone compensation, the RL blend gate and the LaserScan range limits of
+the recovery controller."""
 import math
-from typing import Optional
+from typing import Any, Optional, Tuple
 
 import numpy as np
 
@@ -120,7 +121,22 @@ def compute_rl_blend_weight(
 
 
 def quaternion_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
-    """Extract Euler yaw angle from quaternion."""
+    """Extract Euler yaw angle from quaternion; return NaN if any component is non-finite (#58)."""
+    if not (math.isfinite(qx) and math.isfinite(qy) and math.isfinite(qz) and math.isfinite(qw)):
+        return math.nan
     siny_cosp = 2.0 * (qw * qz + qx * qy)
     cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
     return math.atan2(siny_cosp, cosy_cosp)
+
+
+def scan_range_limits(msg: Any) -> Optional[Tuple[float, float]]:
+    """(range_min, range_max) of a LaserScan, or None when the message carries no usable limits.
+
+    Usable means finite with 0 <= range_min < range_max. A message that leaves them unset (0.0, 0.0), non-finite or
+    reversed has no range to apply: discarding its returns against such limits would discard all of them (#57).
+    """
+    r_min = float(getattr(msg, "range_min", math.nan))
+    r_max = float(getattr(msg, "range_max", math.nan))
+    if math.isfinite(r_min) and math.isfinite(r_max) and 0.0 <= r_min < r_max:
+        return r_min, r_max
+    return None

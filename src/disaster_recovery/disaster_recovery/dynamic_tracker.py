@@ -1040,10 +1040,34 @@ class DynamicObstacleTracker:
         self.last_spike_ratio = 0.0
         self.last_scan_corrupted = False
 
+    def _angles_finite_f32(
+        self, n_rays: int, angle_min: float, angle_increment: Optional[float]
+    ) -> bool:
+        """True iff angle_min + arange(n_rays, float32) * float32(inc) stays finite (#58)."""
+        a_min = float(angle_min)
+        if not math.isfinite(a_min):
+            return False
+        if angle_increment is None:
+            return n_rays > 0
+        inc = float(angle_increment)
+        if not math.isfinite(inc):
+            return False
+        if n_rays <= 0:
+            return True
+        with np.errstate(over="ignore", invalid="ignore"):
+            inc_f32 = np.float32(inc)
+            if not np.isfinite(inc_f32):
+                return False
+            last = a_min + np.float32(n_rays - 1) * inc_f32
+            return bool(np.isfinite(last))
+
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         inc = (2.0 * math.pi / n_rays) if angle_increment is None else float(angle_increment)
+        if not self._angles_finite_f32(n_rays, angle_min, angle_increment):
+            nan_arr = np.full(n_rays, np.nan, dtype=np.float32)
+            return nan_arr, nan_arr.copy(), inc
         if (
             n_rays != self._cached_ray_count
             or abs(angle_min - self._cached_angle_min) > 1e-7
@@ -1912,6 +1936,20 @@ class DynamicObstacleTracker:
         self.last_scan_corrupted = is_corrupt
         allow_confirm = not is_corrupt
 
+        # A non-finite scan timestamp cannot advance dt or anchor _last_scan_stamp (storing NaN/inf would
+        # corrupt subsequent dt or trigger a spurious backward-clock wipe on the next finite scan). Coast as a
+        # missed scan without mutating _last_scan_stamp (#58).
+        if not math.isfinite(stamp_f):
+            self._extrap_cache_stamp = None
+            self._extrap_cache_states.clear()
+            self.last_did_update = True
+            self.scan_update_count += 1
+            stamp_use = self._last_scan_stamp if self._last_scan_stamp is not None else 0.0
+            self._kf_step_and_associate(
+                [], 0.20, stamp_use, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
+            )
+            return list(self.tracks.values())
+
         # Mid-tick 5 Hz gating check
         if self._last_scan_stamp is not None and abs(stamp_f - self._last_scan_stamp) <= 1e-9:
             self.last_did_update = False
@@ -1940,15 +1978,11 @@ class DynamicObstacleTracker:
         if pose_placeable:
             self._recenter_grid(rx, ry)
 
-        # A scan with no pose or no bearings cannot be placed in the world. NaN/inf angle metadata indexed the grid
-        # with int(NaN) (IndexError) and the trig cache compared NaN as "unchanged" (#50 review); a NaN/inf pose (the
-        # controller keeps the pose a scan arrived at, NaN while /odom was) raised ValueError/OverflowError in
-        # _recenter_grid, or IndexError for a NaN heading (#50 review 2), and so did a pose off the grid's index range
-        # (#50 review 3). Treat such a scan as a missed scan, like an empty one.
-        angles_finite = math.isfinite(float(angle_min)) and (
-            angle_increment is None or math.isfinite(float(angle_increment))
-        )
-        if raw_ranges is None or len(raw_ranges) < 3 or not (pose_placeable and angles_finite):
+        # A scan with no pose or no bearings (including finite angle_increment overflowing float32 LUT) cannot be
+        # placed in the world (#50, #58). Treat such a scan as a missed scan, like an empty one.
+        n_raw = len(raw_ranges) if raw_ranges is not None else 0
+        angles_finite = n_raw >= 3 and self._angles_finite_f32(n_raw, angle_min, angle_increment)
+        if raw_ranges is None or n_raw < 3 or not (pose_placeable and angles_finite):
             self._kf_step_and_associate(
                 [], dt, stamp_f, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
             )
@@ -2119,6 +2153,8 @@ class DynamicObstacleTracker:
         When `now_sec == _last_scan_stamp` (dt_extrap == 0), returns exact filter states.
         """
         if not self.tracks:
+            return []
+        if now_sec is not None and not math.isfinite(float(now_sec)):
             return []
 
         if now_sec is None or self._last_scan_stamp is None:
@@ -2386,13 +2422,18 @@ class DynamicObstacleTracker:
         ch3 = np.zeros((PATCH_SIZE, PATCH_SIZE), dtype=np.float32)
         if not self.tracks:
             return ch3
+        if now_sec is not None and not math.isfinite(float(now_sec)):
+            return ch3
+        rx_f = float(rx)
+        ry_f = float(ry)
+        rth_f = float(rth)
+        if not (math.isfinite(rx_f) and math.isfinite(ry_f) and math.isfinite(rth_f)):
+            return ch3
 
         use_default_h = horizons is None and weights is None
         eps = float(self.ch3_eps)
-        c = math.cos(rth)
-        s = math.sin(rth)
-        rx_f = float(rx)
-        ry_f = float(ry)
+        c = math.cos(rth_f)
+        s = math.sin(rth_f)
 
         dt_extrap = 0.0
         cache_hit = (

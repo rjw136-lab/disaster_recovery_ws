@@ -35,7 +35,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`89/100` (`89.0%`)** · 도착 `94/100` (`94.0%`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 양측 Fisher `p = 3.93×10⁻⁷`, 최종 안정화 후 `p = 1.11×10⁻⁷`, 벽체 필터·HOLD 상한 변경 포함) · Phase 3 Option 2 동적 2대 맵 `4/20` (`20.0%`, `p = 7.53×10⁻⁵`) · 강건성 3대 맵 `22/30` (`73.3%`, `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 측정 · RPi 4 미측정) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 17스위트)** | **`317/318 passed`**<br>(전체 19스위트 `340/343 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.262 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · SemCtrl `4` · SemMapper `18` = `317/318` (구버전 학습/환경 테스트 2건 실패 포함 전체 `340/343`) |
+| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 21스위트 `382/385 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.262 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 전체 `382/385`) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -916,11 +916,11 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 17스위트 `317/318 passed` / 전체 19스위트 `340/343 passed`)
+### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 21스위트 `382/385 passed`)
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
-# 핵심 런타임·안전·실주행 회귀 17개 스위트 (317/318 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
+# 핵심 런타임·안전·실주행 회귀 19개 스위트 (359/360 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
 python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_ads1115_mq2.py \
   src/disaster_recovery/test/test_cbf_safety_shield.py \
@@ -930,6 +930,7 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_lateral_stall_fixes.py \
   src/disaster_recovery/test/test_lidar_despike.py \
   src/disaster_recovery/test/test_local_grid_planner.py \
+  src/disaster_recovery/test/test_nonfinite_followups_58.py \
   src/disaster_recovery/test/test_phase4_batch_regression_fixes.py \
   src/disaster_recovery/test/test_policy_inputs.py \
   src/disaster_recovery/test/test_real_field_fixes.py \
@@ -937,10 +938,11 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_recovery_math.py \
   src/disaster_recovery/test/test_s2_api.py \
   src/disaster_recovery/test/test_s3_api.py \
+  src/disaster_recovery/test/test_scan_range_validity.py \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 19개 스위트 (340/343 passed; 세부 3건 실패 사유는 아래 표 참조)
+# 전체 21개 스위트 (382/385 passed; 세부 3건 실패 사유는 아래 표 참조)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
@@ -954,6 +956,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_lateral_stall_fixes.py` *(신규)* | **`57/57 PASS`** | 2-Circle 횡방향 특이점 스윕·수렴 · 회복 광선 래치 해제 · side-pin/진동 5 s 내 탈출 · `enforce_post_deadzone_safety`(행별 재검사) · `[PLANNER_DIAG]` 로그 · v 슬루 상자 정지 보장 · 틱 기억 만료·연속 안전 정지 초기화·제어기 NaN 자세/스캔 안전 정지(실제 트래커 포함)·Method A·`EMERGENCY_STOP`·teleop RL 워밍업 비유한 입력 가드·비유한 브레드크럼·링크 복구 시작점 차단·비유한 twist `0.0` 처리·범위 밖 자세 정지(`#47`·`#48`·`#50`) |
 | `test_lidar_despike.py` *(신규)* | **`1/1 PASS`** | Phase 2-B Layer-0 LiDAR despike 필터를 손계산 스캔으로 고정: 1·2광선 스파이크를 7광선 창의 75번째 백분위수로 치환, 장애물·초근접·결측·`2.2 m` 밖 값 보존, 입력 불변, 스캔 이음매를 넘는 원형 창(`#51`) |
 | `test_local_grid_planner.py` | **`40/40 PASS`** | `RollingLocalGrid` · 2D 분리형 거리 변환 · 2D A\* · 위상 지름길 · 축방향 스윕 밴드 · 시맨틱 비용맵 · 분할 전 특성화: A\* 2단계 탐색·대체 경로·시간 예산, `step` 도착·진동·탈출·전방 접촉·좁은 통과 재계획·매몰 경유점, 비용맵 드문 분기 · 격자 메모리 배치와 무관한 `update_scan` 결과(`#52`) · ESCAPE 에스컬레이션당 pop 1회 · 좁은 통로 꾸준한 저속 통과는 SIDE_PIN 아님, 멈춘 뒤·왕복은 고착(`#53`) |
+| `test_nonfinite_followups_58.py` *(신규)* | **`32/32 PASS`** | PR #1(`#50`) 5차 검수 비유한·오버플로 후속: `quaternion_to_yaw` 비유한 → `nan` 및 `cb_odometry` `_pose_usable()` 연동, `cb_remote_teleop` 비유한 Twist `(0,0)` 발행·`last_cmd` 보호, `cb_gas` 범위 밖 자세 차단, proposed 가드 `_fail_safe_stop` 기억 일치, 대형 `angle_increment`(`1e37`/`1e308`) 오버플로 3모듈(트래커·CBF·`cb_scan`) 방어, `dynamic_tracker` 비유한 시각 방어, CBF Ch1·동적 곱셈 오버플로 검사(`#58`) |
 | `test_phase4_batch_regression_fixes.py` | **`17/17 PASS`** | `Step A-2` 순수 관측 2분기 ICP(AST 검증) · `CrossingLaneScheduler` · Option 1 HOLD 상한 · `cb_reset_episode` |
 | `test_policy_inputs.py` *(신규)* | **`12/12 PASS`** | 재생 시나리오가 닿지 않는 정책 입력 고정: 빈 스캔 구간을 가까운 이웃으로 채우기, 사라진 근접 구간의 15틱 래치, 2·5채널 패치, 잘못된 모양의 Ch3 거부, TD3 상태 벡터의 무효·빈 스캔, 무효 광선, 빈 섹터(`#54`) |
 | `test_real_field_fixes.py` *(신규)* | **`9/9 PASS`** | 열린 공간 `soft_cost=5.0` 제거 · 열린 코너 A\* 기아 방지 · `ROTATE_ALIGN` 히스테리시스 · RL-A\* 조향 상쇄 가드 · `cancel_aruco_docking`·지연 완료 무시 · 비유효 `camera_info` 기각·해상도 스케일링 |
@@ -961,6 +964,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_recovery_math.py` *(신규)* | **`1/1 PASS`** | 스캔 방위각 일괄 정규화 `normalize_angles`가 `normalize_angle`과 원소별로 비트가 같은지: `±π` 경계·여러 바퀴·`±inf`·`nan`·`-0.0` 포함(`#51`) |
 | `test_s2_api.py` *(신규)* | **`3/3 PASS`** | 수치 핫패스 3개 모듈(`cbf_safety_shield`·`dynamic_tracker`·`local_grid_planner`)의 공개 이름 import, 패키지 내 단방향 의존, 진입점 시그니처 53개 고정(`#52`) |
 | `test_s3_api.py` *(신규)* | **`8/8 PASS`** | 정책 추론 2개 모듈(`rl_context_policy`·`td3_policy`)의 공개 이름 import, 패키지 내 단방향 의존, 패치 기하가 트래커와 같음, 진입점 시그니처 30개, torch 클래스 `state_dict` 키, torch를 막은 자식 프로세스의 import·ONNX 추론, `_wrap_angle`·에고 격자가 `recovery_math`·`dynamic_tracker`의 객체와 같음(`#54`) |
+| `test_scan_range_validity.py` *(신규)* | **`10/10 PASS`** | LaserScan 유효 범위(REP 117): `scan_range_limits`는 유한하고 `0 <= range_min < range_max`인 범위만 인정, 제어기 `cb_scan`은 `range_max` 초과 유한값만 `+inf`로(LDS-01 결측 `0.0`·초근접·`+inf`·NaN 유지, 범위 없는 메시지는 무변경), 연기 시뮬레이션의 스파이크·결측이 범위 유무와 무관하게 같은 광선에 같은 값, 블랙박스 최솟값은 `[range_min, range_max]` 안 값만(경계 포함, 범위 없으면 기존 `0.05 m` 하한)(`#57`) |
 | `test_semantic_controller.py` | **`4/4 PASS`** | 1ch/3ch/4ch ONNX 자동 판별 · 시맨틱 캐시 · 스위치 전환 |
 | `test_semantic_mapper.py` | **`18/18 PASS`** | 단안-LiDAR 투영 · Eq.3 보정 · 270° CCW · Alg.1/2 마커 승격 · `CameraIntrinsics.scaled`·`vertical_margin_px` 비례 스케일링 |
 | `test_phase4_cvar_env.py` | `15/16 passed` | 4-Ch CVaR 절차적 환경 (1건 실패: `test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr`, 튜닝 후 `sin_env_frac=0.77` vs 구 상한 `0.75`) |
@@ -1308,6 +1312,7 @@ disaster_recovery_ws/
         ├── test_lateral_stall_fixes.py  # 2-Circle 횡방향 특이점 · 회복 래치 · side-pin/진동 탈출 · 데드존 재검증 · 기억 만료/제어기·Method A·EMERGENCY_STOP·링크 복구 안전 정지 테스트 (57/57 PASS)
         ├── test_lidar_despike.py        # LiDAR despike 필터 손계산 스캔 고정 테스트 (1/1 PASS)
         ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 · 분할 전 특성화 · 메모리 배치 · 탈출 pop·측면 고착 테스트 (40/40 PASS)
+        ├── test_nonfinite_followups_58.py # PR #1(#50) 5차 검수 후속: 비유한 사원수·teleop Twist·cb_gas·proposed fail-safe 기억·대형 angle_increment·트래커 비유한 시각·CBF 곱셈 오버플로 테스트 (32/32 PASS)
         ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트 (17/17 PASS)
         ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트 (15/16 passed)
         ├── test_policy_inputs.py        # 정책 입력 특성화: 빈 구간 채우기·근접 래치·2·5채널 패치·TD3 무효 광선 테스트 (12/12 PASS)
@@ -1316,6 +1321,7 @@ disaster_recovery_ws/
         ├── test_recovery_math.py        # normalize_angles 원소별 비트 동일 테스트 (1/1 PASS)
         ├── test_s2_api.py               # 수치 핫패스 3개 모듈 import·의존·시그니처 계약 테스트 (3/3 PASS)
         ├── test_s3_api.py               # 정책 추론 2개 모듈 import·의존·시그니처·state_dict·torch 없는 추론 계약 테스트 (8/8 PASS)
+        ├── test_scan_range_validity.py  # LaserScan 유효 범위(REP 117): 제어기 범위 초과 → +inf · 연기 모델 불변 · 블랙박스 최솟값 테스트 (10/10 PASS)
         ├── test_semantic_controller.py  # 1ch/3ch/4ch ONNX 자동 판별, 시맨틱 캐시, 스위치 테스트 (4/4 PASS)
         ├── test_semantic_mapper.py      # 단안-LiDAR 투영, Eq.3 보정, Alg.1/2, intrinsics 스케일링 테스트 (18/18 PASS)
         └── test_semantic_rl_env.py      # 3ch 관측 공간, Modality Dropout 테스트 (8/9 passed)
