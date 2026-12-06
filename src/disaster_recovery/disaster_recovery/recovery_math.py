@@ -121,7 +121,9 @@ def compute_rl_blend_weight(
 
 
 def quaternion_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
-    """Extract Euler yaw angle from quaternion."""
+    """Extract Euler yaw angle from quaternion; return NaN if any component is non-finite (#58)."""
+    if not (math.isfinite(qx) and math.isfinite(qy) and math.isfinite(qz) and math.isfinite(qw)):
+        return math.nan
     siny_cosp = 2.0 * (qw * qz + qx * qy)
     cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
     return math.atan2(siny_cosp, cosy_cosp)

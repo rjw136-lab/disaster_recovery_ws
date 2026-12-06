@@ -108,6 +108,25 @@ def max_eigenvalue_2x2(cov_2x2: np.ndarray) -> float:
     return max(0.0, 0.5 * (a + c + disc))
 
 
+def _scan_angles_finite(n_rays: int, angle_min: float, angle_increment: Optional[float]) -> bool:
+    """True iff angle_min + k * inc stays finite for every ray k in [0, n_rays) (#58)."""
+    a_min = float(angle_min)
+    if not math.isfinite(a_min):
+        return False
+    if angle_increment is not None:
+        inc_raw = float(angle_increment)
+        if not math.isfinite(inc_raw):
+            return False
+        inc = inc_raw if inc_raw != 0.0 else (2.0 * math.pi / float(max(1, n_rays)))
+    else:
+        inc = 2.0 * math.pi / float(max(1, n_rays))
+    if n_rays > 1:
+        span = float(n_rays - 1) * inc
+        if not (math.isfinite(span) and math.isfinite(a_min + span)):
+            return False
+    return True
+
+
 def transform_scan_to_base_footprint(
     scan_ranges: Optional[Union[Sequence[float], np.ndarray]] = None,
     angle_min: float = 0.0,
@@ -171,6 +190,8 @@ def transform_scan_to_base_footprint(
         c_arr = cos_lut[valid]
         s_arr = sin_lut[valid]
     else:
+        if not _scan_angles_finite(n, angle_min, angle_increment):
+            return np.empty((0, 2), dtype=np.float64)
         inc = (float(angle_increment)
                if (angle_increment is not None and angle_increment != 0.0) else (2.0 * math.pi / float(n)))
         idx = np.flatnonzero(valid)
@@ -814,6 +835,9 @@ class DiscreteSoftCBFShield:
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> Tuple[np.ndarray, np.ndarray]:
+        if not _scan_angles_finite(n_rays, angle_min, angle_increment):
+            nan_arr = np.full(n_rays, np.nan, dtype=np.float64)
+            return nan_arr, nan_arr.copy()
         inc = (float(angle_increment)
                if (angle_increment is not None and angle_increment != 0.0) else (2.0 * math.pi / float(n_rays)))
         key = (int(n_rays), round(float(angle_min), 6), round(inc, 8))
@@ -1205,18 +1229,19 @@ class DiscreteSoftCBFShield:
         rx_f = float(rx)
         ry_f = float(ry)
 
+        # R5: NaN distance tests are False, so a non-finite obstacle would silently drop out of the QP.
+        # An obstacle (or scan bearing array) that cannot be placed flags a fail-safe stop in filter();
+        # other non-finite fields are replaced by conservative values and only flagged.
+        self._last_lateral_singularity = 0.0
+        self._last_obstacle_unplaceable = False
+        self._last_nonfinite_repaired = False
+
         # 1. LiDAR points: base_scan -> base_footprint TF + optional near-ray latch +
         #    5 Hz scan-pose ego-motion compensation + 0.10 m voxel nearest-16 downsampling
         static_pts = self._bc_static_points(
             rth, scan_ranges, angle_min, angle_increment, scan_pts_sensor, scan_pose, use_near_latch, cos_th, sin_th,
             rx_f, ry_f
         )
-        self._last_lateral_singularity = 0.0
-        # R5: NaN distance tests are False, so a non-finite obstacle would silently drop out of the QP.
-        # An obstacle that cannot be placed (position/radius) flags a fail-safe stop in filter();
-        # other non-finite fields are replaced by conservative values and only flagged.
-        self._last_obstacle_unplaceable = False
-        self._last_nonfinite_repaired = False
 
         # Collect non-LiDAR extra obstacles (typically 0..6 items) into compact tuples first
         aodt_static = compute_alpha(self.gamma_static, dt_use) / dt_use
@@ -1302,6 +1327,10 @@ class DiscreteSoftCBFShield:
         sin_lut = None
         ranges_use: Optional[Union[Sequence[float], np.ndarray]] = scan_ranges
         if scan_pts_sensor is None and scan_ranges is not None and len(scan_ranges) > 0:
+            if not _scan_angles_finite(len(scan_ranges), angle_min, angle_increment):
+                self._last_obstacle_unplaceable = True
+                self._last_rear_min_m = math.inf
+                return np.empty((0, 2), dtype=np.float64)
             cos_lut, sin_lut = self._get_trig_lut(len(scan_ranges), angle_min, angle_increment)
             if use_near_latch:
                 r_arr = (scan_ranges if (isinstance(scan_ranges, np.ndarray) and scan_ranges.dtype == np.float64)
@@ -1378,8 +1407,9 @@ class DiscreteSoftCBFShield:
                 self._last_obstacle_unplaceable = True
                 continue
             if d_c - r_safe <= 1.50:
-                if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb)
-                        and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
+                ex_f = self.l_f - xb
+                ex_r = -self.l_r - xb
+                if not (math.isfinite(ex_f * ex_f + yb * yb) and math.isfinite(ex_r * ex_r + yb * yb)):
                     self._last_obstacle_unplaceable = True
                     continue
                 extra_obs.append((xb, yb, 0.0, 0.0, r_safe, aodt_static, self.p_delta_static, 0.0, 0))
@@ -1525,8 +1555,9 @@ class DiscreteSoftCBFShield:
                     self._last_obstacle_unplaceable = True
                     continue
                 if d_o - r_safe <= 2.20:
-                    if not (math.isfinite((self.l_f - xb) ** 2 + yb * yb)
-                            and math.isfinite((-self.l_r - xb) ** 2 + yb * yb)):
+                    ex_f = self.l_f - xb
+                    ex_r = -self.l_r - xb
+                    if not (math.isfinite(ex_f * ex_f + yb * yb) and math.isfinite(ex_r * ex_r + yb * yb)):
                         self._last_obstacle_unplaceable = True
                         continue
                     extra_obs.append(
@@ -1813,9 +1844,7 @@ class DiscreteSoftCBFShield:
                 t0, v_in, w_in, (dt_val if (math.isfinite(dt_val) and dt_val > 0.0) else None), update_stats, now_sec
             )
         if scan_pts_sensor is None and scan_ranges is not None and len(scan_ranges) > 0:
-            if not math.isfinite(float(angle_min)) or (
-                angle_increment is not None and not math.isfinite(float(angle_increment))
-            ):
+            if not _scan_angles_finite(len(scan_ranges), angle_min, angle_increment):
                 return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
 
         (

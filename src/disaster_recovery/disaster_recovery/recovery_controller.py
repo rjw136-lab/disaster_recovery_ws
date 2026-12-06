@@ -795,8 +795,22 @@ class RecoveryController(Node):
         """Filter nominal control (v_nom, w_nom) through Stage 2 2-Circle Soft-CBF-QP."""
         if self.cbf_shield is None or not self.odom_initialized:
             return float(v_nom), float(w_nom)
-        ch1_obs, ch2_haz = self.semantic_cache.get_cbf_channel_tuples()
         dt_step = 1.0 / max(1.0, self.cbf_inner_loop_hz)
+        if not (self._pose_usable() and self._scan_angles_finite()):
+            # Out-of-range finite pose (> _POSE_ABS_LIMIT_M) or overflowing scan bearings: reuse the
+            # shield's _fail_safe_stop path instead of running an ordinary QP (#58).
+            res = self.cbf_shield.filter(
+                v_nom=float(v_nom),
+                w_nom=float(w_nom),
+                rx=math.nan,
+                ry=math.nan,
+                rth=math.nan,
+                dt=dt_step,
+                now_sec=now_sec,
+            )
+            self.latest_cbf_result = res
+            return res.v, res.w
+        ch1_obs, ch2_haz = self.semantic_cache.get_cbf_channel_tuples()
         has_ranges = bool(self.latest_raw_ranges)
         res = self.cbf_shield.filter(
             v_nom=float(v_nom),
@@ -1085,7 +1099,7 @@ class RecoveryController(Node):
     def cb_gas(self, msg: Float32):
         self.current_gas_level = float(msg.data)
         self.last_gas_time = self.get_clock().now()
-        if self.current_gas_level >= self.gas_threshold and self.odom_initialized:
+        if self.current_gas_level >= self.gas_threshold and self.odom_initialized and self._pose_usable():
             self.semantic_cache.record_local_gas_hazard(
                 x=self.current_x,
                 y=self.current_y,
@@ -1184,13 +1198,10 @@ class RecoveryController(Node):
         self.latest_scan_angle_min = float(getattr(msg, 'angle_min', 0.0))
         ang_inc = float(getattr(msg, 'angle_increment', 0.0))
         self.latest_scan_angle_increment = ang_inc if ang_inc != 0.0 else None
-        if not math.isfinite(self.latest_scan_angle_min) or (
-            self.latest_scan_angle_increment is not None
-            and not math.isfinite(self.latest_scan_angle_increment)
-        ):
-            # Keep the non-finite metadata: the CBF fails safe to (0, 0), and control_loop() stops every backtracking
-            # path and skips the RL warm-up (_scan_angles_finite) until the next valid scan. The flags keep any other
-            # reader conservative.
+        if not self._scan_angles_finite():
+            # Keep the unusable angle metadata: the CBF fails safe to (0, 0), and control_loop() stops every
+            # backtracking path and skips the RL warm-up (_scan_angles_finite) until the next valid scan. The flags
+            # keep any other reader conservative (#50, #58).
             self.latest_scan_pts = None
             self.obstacle_detected = True
             self.td3_obstacle_detected = True
@@ -1252,8 +1263,21 @@ class RecoveryController(Node):
     def cb_remote_teleop(self, msg: Twist):
         # Forward remote teleop to robot motors ONLY in normal teleop mode
         if self.state == SystemState.NORMAL_TELEOP:
-            self.last_cmd_v = float(msg.linear.x)
-            self.last_cmd_w = float(msg.angular.z)
+            v = float(msg.linear.x)
+            w = float(msg.angular.z)
+            other_finite = (
+                math.isfinite(float(getattr(msg.linear, 'y', 0.0)))
+                and math.isfinite(float(getattr(msg.linear, 'z', 0.0)))
+                and math.isfinite(float(getattr(msg.angular, 'x', 0.0)))
+                and math.isfinite(float(getattr(msg.angular, 'y', 0.0)))
+            )
+            if not (math.isfinite(v) and math.isfinite(w) and other_finite):
+                self.last_cmd_v = 0.0
+                self.last_cmd_w = 0.0
+                self.pub_cmd_vel.publish(Twist())
+                return
+            self.last_cmd_v = v
+            self.last_cmd_w = w
             self.pub_cmd_vel.publish(msg)
 
     def cb_dock_complete(self, msg: Bool):
@@ -1282,10 +1306,25 @@ class RecoveryController(Node):
         )
 
     def _scan_angles_finite(self) -> bool:
-        """False while the latest /scan has NaN/inf angle metadata. cb_scan() keeps that metadata so the CBF fails
-        safe, but the scan's ranges then have no bearings, and nothing may place them until the next valid scan."""
+        """False while the latest /scan has non-finite or overflowing angle metadata. cb_scan() keeps that metadata so
+        the CBF fails safe, but the scan's ranges then have no bearings, and nothing may place them until the next
+        valid scan (#50, #58)."""
+        a_min = float(self.latest_scan_angle_min)
         inc = self.latest_scan_angle_increment
-        return math.isfinite(float(self.latest_scan_angle_min)) and (inc is None or math.isfinite(float(inc)))
+        if not math.isfinite(a_min):
+            return False
+        if inc is None:
+            return True
+        inc_f = float(inc)
+        if not math.isfinite(inc_f):
+            return False
+        raw_ranges = getattr(self, "latest_raw_ranges", None)
+        n_rays = len(raw_ranges) if raw_ranges else 0
+        if n_rays > 1:
+            span = float(n_rays - 1) * inc_f
+            if not (math.isfinite(span) and math.isfinite(a_min + span)):
+                return False
+        return True
 
     def control_loop(self):
         """Timer callback. The sections run in this order within one tick, so a state that one section sets is
