@@ -29,6 +29,8 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, Float32
 from cv_bridge import CvBridge
 
+from disaster_recovery.recovery_math import scan_range_limits
+
 
 class BlackboxRecorderNode(Node):
     def __init__(self):
@@ -146,7 +148,12 @@ class BlackboxRecorderNode(Node):
         self.curr_gas = msg.data
 
     def cb_scan(self, msg: LaserScan):
-        valid = [r for r in msg.ranges if not (math.isnan(r) or math.isinf(r)) and r > 0.05]
+        # REP 117 (#57): a return outside [range_min, range_max] is not a distance. The LDS-01 driver sends 0.0 for no
+        # return and passes readings beyond 3.5 m unclamped; Gazebo sends +inf. Without usable limits only the 0.05 m
+        # floor applies, as before.
+        limits = scan_range_limits(msg)
+        lo, hi = limits if limits is not None else (0.0, math.inf)
+        valid = [r for r in msg.ranges if math.isfinite(r) and r > 0.05 and lo <= r <= hi]
         self.curr_min_scan = min(valid) if valid else 99.0
 
     def cb_image(self, msg: Image):

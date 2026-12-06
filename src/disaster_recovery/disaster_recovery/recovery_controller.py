@@ -71,6 +71,7 @@ from disaster_recovery.recovery_math import (
     apply_motor_deadzone,
     compute_rl_blend_weight,
     quaternion_to_yaw,
+    scan_range_limits,
 )
 from disaster_recovery.asset_paths import resolve_config_asset, resolve_semantic_rl_asset
 from disaster_recovery.semantic_object_cache import SemanticObjectCache
@@ -1131,6 +1132,13 @@ class RecoveryController(Node):
             return
 
         ranges = np.array(msg.ranges, dtype=np.float32)
+        # REP 117 (#57): a finite return beyond range_max is out of range, the same as no return within range, which
+        # Gazebo sends as +inf. The LDS-01 driver passes such readings unclamped (up to 65.535 m). 0.0 (the LDS-01's no
+        # return) and returns below range_min stay: the masks below and the policies keep them as a dropout and as an
+        # ultra-close obstacle on purpose. The smoke model below lands on the same rays with the same values either way.
+        limits = scan_range_limits(msg)
+        if limits is not None:
+            ranges[ranges > np.float32(limits[1])] = np.inf
         self._scan_tick_seq += 1
 
         # Simulate fire-smoke / airborne dust LiDAR backscatter & dropout during emergency return
