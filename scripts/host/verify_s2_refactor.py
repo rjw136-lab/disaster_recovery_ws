@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Replay harness for the S2 hot-path refactor (#52): cbf_safety_shield, dynamic_tracker and local_grid_planner.
+"""Replay harness for the S2 hot-path refactor (#52): cbf_safety_shield, dynamic_tracker and local_grid_planner;
+with ``--stage s3`` for the S3 policy refactor (#54): rl_context_policy and td3_policy.
+
+``--stage`` (before the command, default s2) picks the modules, TARGETS and capture scenarios below; child processes
+inherit it, and a capture records its stage, which replay and lines check. A target is a method, a static method or a
+module function. Static methods and module functions are stored as ``(None, args, kwargs)`` and replayed through the
+module. The recorder replaces module functions on their module before the controller is imported, so the names the
+controller imports from there are the recording ones too. ONNX sessions (``onnxruntime.InferenceSession``) do not
+pickle; a capture stores each model once as ``models/<sha256>.onnx`` beside the streams and pickles a session as its
+key (model sha256, thread counts, optimisation level, providers). A replay makes one session per key from there, and
+the digest of a session is its key.
 
 ``capture`` runs the closed-loop proposed scenarios of ``verify_rc_refactor.py`` (and, with --pytest, a test run) and
 stores every call of the TARGETS below as a pickle of ``(self, args, kwargs)`` taken just before the call. Calls a
@@ -26,11 +36,11 @@ root, as for verify_rc_refactor.py: the directory that holds ``disaster_recovery
   compare --ref REF --base B1 B2 [B3 ...] --cand C1 C2 [C3 ...] [--prev P1 P2 [P3 ...] --gain-target T]
           [--noise-trim N] [--gate-modules [M ...]]               digests equal REF; time limit, noise, gain
   lines --src SRC --capture DIR --target T [--top 15]             share of a target's time per source line
-  coverage --src SRC --tests DIR --out FILE [--floor FILE]        lines of the S2 files the scenarios and tests run
+  coverage --src SRC --tests DIR --out FILE [--floor FILE]        lines of the stage's files the scenarios, tests run
   astdiff --base SRC --cand SRC [--expect-changed K ...] [--allow-missing K ...] [--show]
-                                                                  S2 definitions compared modulo annotations, casts
+                                                                  stage definitions compared modulo annotations, casts
   splitcheck --base SRC --cand SRC                                split-off methods hold their parent's statements
-  pytest --src SRC [--slow-clock F] [--cov-out FILE] -- ARGS      pytest with SRC's S2 modules
+  pytest --src SRC [--slow-clock F] [--cov-out FILE] -- ARGS      pytest with SRC's stage modules
 
 Scenarios and replays freeze time.perf_counter, as ``verify_rc_refactor.py trace`` does, so the planner's A* budgets
 never cut a search short. Test runs slow the clock down instead (--slow-clock): a wait for a deadline still ends, but
@@ -42,6 +52,7 @@ Commands that run package code re-execute themselves with PYTHONHASHSEED=0 when 
 import argparse
 import ast
 import collections
+import copyreg
 import difflib
 import functools
 import gc
@@ -58,7 +69,7 @@ import sys
 import tempfile
 import time
 import types
-from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -66,10 +77,15 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # imported as a 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import verify_rc_refactor as rc_tool
 
-S2_MODULES = ("cbf_safety_shield", "dynamic_tracker", "local_grid_planner")
-S2_FILES = tuple(name + ".py" for name in S2_MODULES)
-# (module, class, method): the entry points the controller calls and the heavy methods below them.
-TARGETS: Tuple[Tuple[str, str, str], ...] = (
+
+class _Stage(NamedTuple):
+    modules: Tuple[str, ...]
+    targets: Tuple[Tuple[str, str, str], ...]  # (module, class or "" for a module function, name)
+    scenarios: Tuple[str, ...]  # the scenarios capture runs by default
+
+
+# Per stage, the entry points the controller calls and the heavy methods below them.
+S2_TARGETS: Tuple[Tuple[str, str, str], ...] = (
     ("cbf_safety_shield", "DiscreteSoftCBFShield", "filter"),
     ("cbf_safety_shield", "DiscreteSoftCBFShield", "build_constraints"),
     ("cbf_safety_shield", "DiscreteSoftCBFShield", "enforce_post_deadzone_safety"),
@@ -84,8 +100,49 @@ TARGETS: Tuple[Tuple[str, str, str], ...] = (
     ("local_grid_planner", "RollingLocalGrid", "update_scan"),
     ("local_grid_planner", "RollingLocalGrid", "build_cost_maps"),
 )
-TARGET_KEYS = tuple(".".join(target) for target in TARGETS)
-CAPTURE_SCENARIOS = ("proposed_dynamic", "proposed_nonfinite", "proposed_gas", "proposed_rl")
+S3_TARGETS: Tuple[Tuple[str, str, str], ...] = (
+    ("rl_context_policy", "ContextRLStudentPolicy", "predict"),
+    ("rl_context_policy", "ContextRLStudentPolicy", "observe"),
+    ("rl_context_policy", "ContextRLStudentPolicy", "_build_step_and_patch"),
+    ("rl_context_policy", "ContextRLStudentPolicy", "project_semantic_channels"),
+    ("td3_policy", "TD3LocalAvoidancePolicy", "predict"),
+    ("td3_policy", "", "extract_state_vector"),
+    ("td3_policy", "", "check_line_of_sight_clear"),
+    ("td3_policy", "", "compute_expert_avoidance_action"),
+)
+STAGES: Dict[str, _Stage] = {
+    "s2": _Stage(("cbf_safety_shield", "dynamic_tracker", "local_grid_planner"), S2_TARGETS,
+                 ("proposed_dynamic", "proposed_nonfinite", "proposed_gas", "proposed_rl")),
+    "s3": _Stage(("rl_context_policy", "td3_policy"), S3_TARGETS,
+                 ("proposed_rl", "proposed_rl_phase4", "baseline_translate_aruco")),
+}
+
+
+def _target_key(target: Tuple[str, str, str]) -> str:
+    """module.Class.name, or module.name for a module function."""
+    return ".".join(part for part in target if part)
+
+
+STAGE = "s2"
+STAGE_MODULES = STAGES[STAGE].modules
+STAGE_FILES = tuple(name + ".py" for name in STAGE_MODULES)
+TARGETS = STAGES[STAGE].targets
+TARGET_KEYS = tuple(_target_key(target) for target in TARGETS)
+CAPTURE_SCENARIOS = STAGES[STAGE].scenarios
+
+
+def _set_stage(name: str) -> None:
+    """Bind the module globals above to stage ``name``."""
+    global STAGE, STAGE_MODULES, STAGE_FILES, TARGETS, TARGET_KEYS, CAPTURE_SCENARIOS
+    stage = STAGES[name]
+    STAGE = name
+    STAGE_MODULES = stage.modules
+    STAGE_FILES = tuple(module + ".py" for module in stage.modules)
+    TARGETS = stage.targets
+    TARGET_KEYS = tuple(_target_key(target) for target in stage.targets)
+    CAPTURE_SCENARIOS = stage.scenarios
+
+
 PYTEST_SOURCE = "pytest"
 PYTEST_ARGS = ("-p", "no:anyio", "-p", "no:cacheprovider", "-q")
 _PERF_NS = time.perf_counter_ns  # the real clock, kept before anything slows it down
@@ -115,9 +172,9 @@ def _ensure_hashseed() -> None:
 
 
 def _run_tool(args: List[str], domain: int, quiet: bool) -> int:
-    """Run this script in a child process with the fixed hash seed and its own ROS domain."""
+    """Run this script in a child process with the fixed hash seed, its own ROS domain and this stage."""
     env = dict(os.environ, PYTHONHASHSEED="0", ROS_DOMAIN_ID=str(domain), ROS_LOCALHOST_ONLY="1")
-    cmd = [sys.executable, os.path.abspath(__file__)] + args
+    cmd = [sys.executable, os.path.abspath(__file__), "--stage", STAGE] + args
     sys.stdout.flush()
     if not quiet:
         return subprocess.run(cmd, env=env, check=False).returncode
@@ -127,15 +184,15 @@ def _run_tool(args: List[str], domain: int, quiet: bool) -> int:
     return proc.returncode
 
 
-def _import_s2(src: str) -> Dict[str, types.ModuleType]:
+def _import_stage(src: str) -> Dict[str, types.ModuleType]:
     sys.path.insert(0, src)
-    mods = {name: importlib.import_module("disaster_recovery." + name) for name in S2_MODULES}
-    _check_s2(src, mods)
+    mods = {name: importlib.import_module("disaster_recovery." + name) for name in STAGE_MODULES}
+    _check_stage(src, mods)
     return mods
 
 
-def _check_s2(src: str, mods: Dict[str, types.ModuleType]) -> None:
-    """The S2 modules in sys.modules must still be the copies under SRC (a test could have imported others)."""
+def _check_stage(src: str, mods: Dict[str, types.ModuleType]) -> None:
+    """The stage modules in sys.modules must still be the copies under SRC (a test could have imported others)."""
     root = os.path.realpath(src) + os.sep
     for name, mod in mods.items():
         path = os.path.realpath(str(mod.__file__))
@@ -181,10 +238,10 @@ def _slow_down_clock(factor: float) -> None:
 
 
 def _coverage_report(src: str, hits: Dict[str, Set[int]]) -> Dict[str, Any]:
-    """Executable lines of the function and method bodies of the S2 files (as in verify_rc_refactor.py coverage)."""
+    """Executable lines of the function and method bodies of the stage files (as in verify_rc_refactor.py coverage)."""
     files: Dict[str, Any] = {}
     functions: Dict[str, List[int]] = {}
-    for fn in S2_FILES:
+    for fn in STAGE_FILES:
         path = os.path.join(src, "disaster_recovery", fn)
         with open(path, "r", encoding="utf-8") as f:
             source = f.read()
@@ -205,6 +262,82 @@ def _print_coverage(report: Dict[str, Any]) -> None:
         share = 100.0 * row["covered"] / max(1, row["executable"])
         print(f"== {fn}: {row['covered']}/{row['executable']} executable lines of function bodies run "
               f"({share:.1f} %), {len(row['missed'])} missed")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# ONNX sessions
+# --------------------------------------------------------------------------------------------------------------------
+_MODEL_DIR: Optional[str] = None
+_SESSION_KEYS: Dict[int, Tuple[Any, str]] = {}  # id(session) -> (session, key); the session is kept alive
+_SESSIONS: Dict[str, Any] = {}  # key -> the one session replays use
+
+
+def _is_session(obj: Any) -> bool:
+    kind = type(obj)
+    return kind.__name__ == "InferenceSession" and kind.__module__.startswith("onnxruntime")
+
+
+def _session_model(sess: Any) -> bytes:
+    data = getattr(sess, "_model_bytes", None)
+    if data:
+        return bytes(data)
+    with open(str(getattr(sess, "_model_path")), "rb") as f:
+        return f.read()
+
+
+def _session_key(sess: Any) -> str:
+    """sha256 of the model / intra-op threads / inter-op threads / optimisation level / providers."""
+    known = _SESSION_KEYS.get(id(sess))
+    if known is not None and known[0] is sess:
+        return known[1]
+    opts = sess.get_session_options()
+    key = "/".join([hashlib.sha256(_session_model(sess)).hexdigest(), str(opts.intra_op_num_threads),
+                    str(opts.inter_op_num_threads), str(int(opts.graph_optimization_level)),
+                    ",".join(sess.get_providers())])
+    _SESSION_KEYS[id(sess)] = (sess, key)
+    return key
+
+
+def _session_from_key(key: str) -> Any:
+    """The session of ``key`` made from the model directory's copy of its model, one per key."""
+    sess = _SESSIONS.get(key)
+    if sess is None:
+        import onnxruntime as ort
+
+        sha, intra, inter, level, providers = key.split("/")
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = int(intra)
+        opts.inter_op_num_threads = int(inter)
+        opts.graph_optimization_level = ort.GraphOptimizationLevel(int(level))
+        sess = ort.InferenceSession(os.path.join(str(_MODEL_DIR), sha + ".onnx"), sess_options=opts,
+                                    providers=providers.split(","))
+        _SESSIONS[key] = sess
+        _SESSION_KEYS[id(sess)] = (sess, key)
+    return sess
+
+
+def _reduce_session(sess: Any) -> Tuple[Callable[[str], Any], Tuple[str]]:
+    if _MODEL_DIR is None:
+        raise pickle.PicklingError("an ONNX session pickles only after _use_model_dir")
+    key = _session_key(sess)
+    path = os.path.join(_MODEL_DIR, key.split("/", 1)[0] + ".onnx")
+    if not os.path.exists(path):
+        os.makedirs(_MODEL_DIR, exist_ok=True)
+        with open(path + ".part", "wb") as f:
+            f.write(_session_model(sess))
+        os.replace(path + ".part", path)
+    return _session_from_key, (key,)
+
+
+def _use_model_dir(path: str) -> None:
+    """Pickle ONNX sessions by key, with their models stored once in PATH, and make them again from there."""
+    global _MODEL_DIR
+    _MODEL_DIR = os.path.abspath(path)
+    try:
+        from onnxruntime import InferenceSession
+    except ImportError:  # no session to pickle
+        return
+    copyreg.pickle(InferenceSession, _reduce_session)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -310,6 +443,8 @@ def _feed_mutable(put: Callable[[bytes], None], obj: Any, memo: Dict[int, int]) 
     elif isinstance(obj, types.MethodType):
         _put_sized(put, b"m", _qualname(obj.__func__).encode())
         _feed(put, obj.__self__, memo)
+    elif _is_session(obj):
+        _put_sized(put, b"X", _session_key(obj).encode())
     else:
         _feed_object(put, obj, memo)
 
@@ -359,7 +494,8 @@ def _digest(obj: Any) -> str:
 # capture
 # --------------------------------------------------------------------------------------------------------------------
 class _Recorder:
-    """Appends ``(target, nodeid, pickle((self, args, kwargs)))`` to a pickle stream before every target call.
+    """Appends ``(target, nodeid, pickle((self, args, kwargs)))`` to a pickle stream before every target call; self is
+    None for a static method or a module function.
 
     Scenarios keep every call. A test run keeps, per (test, target), calls 1-3 and then every ``every``-th, at most
     ``limit`` of them (0: no limit). It is also a pytest plugin: the hooks below name the running test.
@@ -382,7 +518,7 @@ class _Recorder:
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         self.nodeid = ""
 
-    def record(self, target: str, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> None:
+    def record(self, target: str, args: Tuple[Any, ...], kwargs: Dict[str, Any], bound: bool = True) -> None:
         key = (self.nodeid, target)
         n = self.per_test.get(key, 0) + 1
         self.per_test[key] = n
@@ -392,7 +528,8 @@ class _Recorder:
         if self.limit and self.kept_per_test.get(key, 0) >= self.limit:
             return
         try:
-            blob = pickle.dumps((args[0], args[1:], kwargs), protocol=5)
+            call = (args[0], args[1:], kwargs) if bound else (None, args, kwargs)
+            blob = pickle.dumps(call, protocol=5)
         except Exception:  # an instance with a patched-in lambda, a local class, ...
             self.skipped[target] = self.skipped.get(target, 0) + 1
             return
@@ -401,23 +538,28 @@ class _Recorder:
         pickle.dump((target, self.nodeid, blob), self.out, protocol=5)
 
 
-def _recording(target: str, func: Callable[..., Any], rec: _Recorder) -> Callable[..., Any]:
+def _recording(target: str, func: Callable[..., Any], rec: _Recorder, bound: bool) -> Callable[..., Any]:
     @functools.wraps(func)
     def _wrapper(*args: Any, **kwargs: Any) -> Any:
-        rec.record(target, args, kwargs)
+        rec.record(target, args, kwargs, bound)
         return func(*args, **kwargs)
 
     return _wrapper
 
 
 def _install_recorder(mods: Dict[str, types.ModuleType], rec: _Recorder) -> None:
-    """Replace each target on its class, so that calls through ``self`` inside the package are recorded too."""
-    for module_name, cls_name, method in TARGETS:
-        cls = getattr(mods[module_name], cls_name)
-        func = cls.__dict__.get(method)
-        if not isinstance(func, types.FunctionType):
-            raise SystemExit(f"{module_name}.{cls_name}.{method} is not a plain method")
-        setattr(cls, method, _recording(f"{module_name}.{cls_name}.{method}", func, rec))
+    """Replace each target where it is defined: a method or static method on its class, so that calls through
+    ``self`` or the class inside the package are recorded too, and a module function on its module."""
+    for target in TARGETS:
+        module_name, cls_name, name = target
+        owner: Any = getattr(mods[module_name], cls_name) if cls_name else mods[module_name]
+        func = owner.__dict__.get(name)
+        if cls_name and isinstance(func, staticmethod):
+            setattr(owner, name, staticmethod(_recording(_target_key(target), func.__func__, rec, bound=False)))
+        elif isinstance(func, types.FunctionType):
+            setattr(owner, name, _recording(_target_key(target), func, rec, bound=bool(cls_name)))
+        else:
+            raise SystemExit(f"{_target_key(target)} is not a plain method, static method or module function")
 
 
 def _run_pytest(src: str, mods: Dict[str, types.ModuleType], args: List[str], slow_clock: float,
@@ -432,13 +574,14 @@ def _run_pytest(src: str, mods: Dict[str, types.ModuleType], args: List[str], sl
         code = int(pytest.main(args, plugins=plugins))
     finally:
         sys.settrace(None)
-    _check_s2(src, mods)
+    _check_stage(src, mods)
     return code
 
 
 def _capture_child(src: str, source: str, out: str, summary: str, tests: Optional[str], every: int, limit: int,
                    slow_clock: float) -> None:
-    mods = _import_s2(src)
+    mods = _import_stage(src)
+    _use_model_dir(os.path.join(os.path.dirname(os.path.abspath(out)), "models"))
     result: Dict[str, Any] = {}
     with open(out, "wb") as stream:
         if source == PYTEST_SOURCE:
@@ -449,8 +592,9 @@ def _capture_child(src: str, source: str, out: str, summary: str, tests: Optiona
             rec = _Recorder(stream, 1, 0)
             _install_recorder(mods, rec)
             res = rc_tool._run_child(src, source, "trace")
-            result.update(ticks_run=res["ticks_run"], error=res["error"], rl_loaded=res["rl_loaded"])
-    _check_s2(src, mods)
+            result.update(ticks_run=res["ticks_run"], error=res["error"], rl_loaded=res["rl_loaded"],
+                          rl_channels=res["rl_channels"])
+    _check_stage(src, mods)
     result.update(calls=rec.calls, skipped=rec.skipped, seen=rec.seen)
     _write_json(summary, result)
 
@@ -466,8 +610,8 @@ def cmd_capture(src: str, out: str, scenarios: Optional[List[str]], tests: Optio
     tests_dir = None
     if tests:
         tests_dir = os.path.realpath(tests if os.path.isdir(tests) else os.path.dirname(tests))
-    index: Dict[str, Any] = {"src": os.path.realpath(src), "python": sys.version.split()[0], "numpy": np.__version__,
-                             "tests": tests_dir, "sources": {}}
+    index: Dict[str, Any] = {"stage": STAGE, "src": os.path.realpath(src), "python": sys.version.split()[0],
+                             "numpy": np.__version__, "tests": tests_dir, "sources": {}}
     jobs: List[Tuple[str, List[str]]] = [(name, []) for name in names]
     if tests:
         jobs.append((PYTEST_SOURCE, ["--tests", tests, "--every", str(every), "--max", str(limit),
@@ -490,7 +634,8 @@ def cmd_capture(src: str, out: str, scenarios: Optional[List[str]], tests: Optio
             print(f"{source}: {sum(res['calls'].values())} calls stored, {skipped} not picklable, "
                   f"{entry['bytes'] / 1e6:.0f} MB, {time.time() - t0:.0f} s"
                   + (f", pytest exit {res['pytest_exit']}" if source == PYTEST_SOURCE else
-                     f", {res['ticks_run']} ticks, error={res['error']}, rl_loaded={res['rl_loaded']}"), flush=True)
+                     f", {res['ticks_run']} ticks, error={res['error']}, rl_loaded={res['rl_loaded']}"
+                     f", rl_channels={res['rl_channels']}"), flush=True)
             if skipped and source != PYTEST_SOURCE:
                 print(f"{source}: SCENARIO CALLS NOT PICKLABLE {res['skipped']}")
                 status = 1
@@ -523,10 +668,33 @@ def _sources(index: Dict[str, Any], capture: str) -> Iterator[Tuple[str, str]]:
         yield source, os.path.join(capture, info["file"])
 
 
-def _call(target: str, blob: bytes) -> Tuple[Any, Any, Tuple[Any, ...], Dict[str, Any], int]:
+def _load_index(capture: str) -> Dict[str, Any]:
+    """The capture's index, which must be of this stage (captures without one are S2's); its sessions' models."""
+    index: Dict[str, Any] = _load_json(os.path.join(capture, "index.json"))
+    stage = index.get("stage", "s2")
+    if stage != STAGE:
+        raise SystemExit(f"{capture} holds a capture of stage {stage}, not {STAGE}: run with --stage {stage}")
+    _use_model_dir(os.path.join(capture, "models"))
+    return index
+
+
+def _resolve(target: str, obj: Any, mods: Dict[str, types.ModuleType]) -> Callable[..., Any]:
+    """The callable of a stored call: the method of ``obj``, else the static method or module function of target."""
+    parts = target.split(".")
+    owner: Any = obj
+    if obj is None:
+        owner = mods[parts[0]]
+        for name in parts[1:-1]:
+            owner = getattr(owner, name)
+    func: Callable[..., Any] = getattr(owner, parts[-1])
+    return func
+
+
+def _call(target: str, blob: bytes,
+          mods: Dict[str, types.ModuleType]) -> Tuple[Any, Any, Tuple[Any, ...], Dict[str, Any], int]:
     """Run one stored call on fresh objects: (outcome, self, args, kwargs, nanoseconds), gc off while it runs."""
     obj, args, kwargs = pickle.loads(blob)
-    method = getattr(obj, target.rsplit(".", 1)[1])
+    method = _resolve(target, obj, mods)
     gc.disable()
     t0 = _PERF_NS()
     try:
@@ -539,8 +707,8 @@ def _call(target: str, blob: bytes) -> Tuple[Any, Any, Tuple[Any, ...], Dict[str
 
 
 def cmd_replay(src: str, capture: str, out: str, repeat: int, cov: Optional[str]) -> int:
-    index = _load_json(os.path.join(capture, "index.json"))
-    mods = _import_s2(src)
+    index = _load_index(capture)
+    mods = _import_stage(src)
     if index.get("tests"):
         sys.path.append(index["tests"])  # classes the tests define, for unpickling
     files = _module_files(mods)
@@ -554,15 +722,15 @@ def cmd_replay(src: str, capture: str, out: str, repeat: int, cov: Optional[str]
             i = counters.get(target, 0)
             counters[target] = i + 1
             setattr(time, "perf_counter", rc_tool._frozen_perf_counter)
-            outcome, obj, args, kwargs, elapsed = _call(target, blob)
+            outcome, obj, args, kwargs, elapsed = _call(target, blob, mods)
             digest = _digest((outcome, obj, args, kwargs))
             del outcome, obj, args, kwargs
             times = [elapsed]
             for _ in range(repeat - 1 if timed else 0):
-                times.append(_call(target, blob)[4])
+                times.append(_call(target, blob, mods)[4])
             if cov is not None:
                 obj, args, kwargs = pickle.loads(blob)
-                method = getattr(obj, target.rsplit(".", 1)[1])
+                method = _resolve(target, obj, mods)
                 _trace_lines(files, hits)
                 try:
                     method(*args, **kwargs)
@@ -572,7 +740,7 @@ def cmd_replay(src: str, capture: str, out: str, repeat: int, cov: Optional[str]
                     sys.settrace(None)
             records.append([source, target, i, nodeid, digest, statistics.median(times) if timed else None])
         print(f"{source}: {sum(counters.values())} calls replayed in {time.time() - t_start:.0f} s", flush=True)
-    _check_s2(src, mods)
+    _check_stage(src, mods)
     _write_json(out, {"src": os.path.realpath(src), "capture": os.path.realpath(capture), "numpy": np.__version__,
                       "repeat": repeat, "records": records})
     print(f"{len(records)} records written to {out}")
@@ -745,8 +913,8 @@ def cmd_lines(src: str, capture: str, target: str, top: int) -> int:
     if target not in TARGET_KEYS:
         print(f"unknown target {target}; choose from {list(TARGET_KEYS)}")
         return 1
-    index = _load_json(os.path.join(capture, "index.json"))
-    mods = _import_s2(src)
+    index = _load_index(capture)
+    mods = _import_stage(src)
     setattr(time, "perf_counter", rc_tool._frozen_perf_counter)
     totals: Dict[Tuple[str, int], int] = {}
     n_calls = 0
@@ -757,7 +925,7 @@ def cmd_lines(src: str, capture: str, target: str, top: int) -> int:
             if rec_target != target:
                 continue
             obj, args, kwargs = pickle.loads(blob)
-            method = getattr(obj, target.rsplit(".", 1)[1])
+            method = _resolve(target, obj, mods)
             timer = _LineTimer(_module_files(mods), totals)
             sys.settrace(timer.global_trace)
             try:
@@ -781,20 +949,20 @@ def cmd_lines(src: str, capture: str, target: str, top: int) -> int:
 # --------------------------------------------------------------------------------------------------------------------
 def _cov_child(src: str, name: str, out: str) -> None:
     setattr(time, "perf_counter", rc_tool._frozen_perf_counter)
-    mods = _import_s2(src)
+    mods = _import_stage(src)
     hits: Dict[str, Set[int]] = {}
     _trace_lines(_module_files(mods), hits)
     try:
         res = rc_tool._run_child(src, name, "bench")
     finally:
         sys.settrace(None)
-    _check_s2(src, mods)
+    _check_stage(src, mods)
     _write_json(out, {"ticks_run": res["ticks_run"], "error": res["error"],
                       "lines": {fn: sorted(lines) for fn, lines in hits.items()}})
 
 
 def _pytest_child(src: str, slow_clock: float, cov_out: Optional[str], result: str, args: List[str]) -> None:
-    mods = _import_s2(src)
+    mods = _import_stage(src)
     hits: Optional[Dict[str, Set[int]]] = {} if cov_out else None
     code = _run_pytest(src, mods, args, slow_clock, [], hits)
     if cov_out and hits is not None:
@@ -819,7 +987,7 @@ def cmd_pytest(src: str, slow_clock: Optional[float], domain: int, cov_out: Opti
     code = _spawn_pytest(src, factor, domain, cov_out, args or [os.path.join(src, "test")] + list(PYTEST_ARGS))
     if cov_out:
         _print_coverage(_load_json(cov_out))
-    print(f"pytest exit {code} (S2 modules from {src}, clock slowed x{factor:g})")
+    print(f"pytest exit {code} ({STAGE} modules from {src}, clock slowed x{factor:g})")
     return code
 
 
@@ -895,7 +1063,7 @@ def _definitions(src: str) -> Dict[str, Tuple[str, str]]:
     """Normalised (dump, text) keyed <file>:<module> (statements outside def and class; typing imports are dropped
     by the normaliser), <file>:<Class> (bases, decorators, statements outside methods) and <file>:<qualname>."""
     defs: Dict[str, Tuple[str, str]] = {}
-    for fn in S2_FILES:
+    for fn in STAGE_FILES:
         module_stmts: List[ast.stmt] = []
         for node in _normalized(src, fn).body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -943,9 +1111,11 @@ def _methods(tree: ast.Module) -> Dict[str, Dict[str, ast.FunctionDef]]:
             for node in tree.body if isinstance(node, ast.ClassDef)}
 
 
-def _calls_self(node: ast.AST, name: str) -> bool:
+def _calls_self(node: ast.AST, name: str, cls_name: str) -> bool:
+    """Whether ``node`` calls method ``name`` through self, or through its class (a static piece)."""
     return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == name
-               and isinstance(n.func.value, ast.Name) and n.func.value.id == "self" for n in ast.walk(node))
+               and isinstance(n.func.value, ast.Name) and n.func.value.id in ("self", cls_name)
+               for n in ast.walk(node))
 
 
 def _contains(have: List[str], want: List[str]) -> bool:
@@ -976,17 +1146,18 @@ def _locate(piece: ast.FunctionDef, parent: ast.FunctionDef) -> Optional[str]:
 def cmd_splitcheck(base: str, cand: str) -> int:
     status = 0
     pieces = 0
-    for fn in S2_FILES:
+    for fn in STAGE_FILES:
         prev_classes, cand_classes = _methods(_normalized(base, fn)), _methods(_normalized(cand, fn))
         for cls_name, cand_methods in cand_classes.items():
             prev_methods = prev_classes.get(cls_name, {})
             for piece in (name for name in cand_methods if name not in prev_methods):
                 pieces += 1
                 parents = [name for name, node in cand_methods.items()
-                           if name in prev_methods and _calls_self(node, piece)]
+                           if name in prev_methods and _calls_self(node, piece, cls_name)]
                 if len(parents) != 1:
                     status = 1
-                    print(f"FAIL {fn}:{cls_name}.{piece}: called through self by {len(parents)} existing methods "
+                    print(f"FAIL {fn}:{cls_name}.{piece}: called through self or {cls_name} by {len(parents)} existing "
+                          f"methods "
                           f"{parents}, not exactly one")
                     continue
                 where = _locate(cand_methods[piece], prev_methods[parents[0]])
@@ -1009,11 +1180,13 @@ def _after_dashes(args: List[str]) -> List[str]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--stage", choices=sorted(STAGES), default="s2", help="the refactor stage (default: s2)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("capture")
     p.add_argument("--src", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--scenario", action="extend", nargs="+", help=f"default: {' '.join(CAPTURE_SCENARIOS)}")
+    p.add_argument("--scenario", action="extend", nargs="+",
+                   help="; ".join(f"{name} default: {' '.join(stage.scenarios)}" for name, stage in STAGES.items()))
     p.add_argument("--pytest", help="also capture a test run of this test folder or file")
     p.add_argument("--pytest-every", type=int, default=10)
     p.add_argument("--pytest-max", type=int, default=12, help="calls kept per test and target; 0: no limit")
@@ -1024,7 +1197,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--capture", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--repeat", type=int, default=7)
-    p.add_argument("--cov", help="also write the lines of the S2 files the replayed calls run")
+    p.add_argument("--cov", help="also write the lines of the stage files the replayed calls run")
     p = sub.add_parser("compare")
     p.add_argument("--ref", required=True)
     p.add_argument("--base", nargs="+", required=True)
@@ -1082,6 +1255,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--cov-out")
     p.add_argument("pytest_args", nargs=argparse.REMAINDER)
     a = parser.parse_args(argv)
+    _set_stage(a.stage)
     if a.cmd in ("capture", "replay", "lines", "coverage", "pytest"):
         _ensure_hashseed()
     if a.cmd in ("compare", "astdiff", "splitcheck"):

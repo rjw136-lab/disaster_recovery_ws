@@ -104,6 +104,12 @@ SCENARIOS: Dict[str, Dict[str, Any]] = {
     "proposed_rl": {"params": dict(PROPOSED, recovery_strategy="proposed_rl", enable_teleop_rl_warmup=True,
                                    enable_lidar_slip_residual=True),
                     "mover": CROSSING_MOVER, "semantic": True, "restore_s": 62.0},
+    # The robot's start-up (robot_onboard_real.launch.py): recovery_params_real.yaml, which loads the 4-channel
+    # real_tb3_policy_student_phase4.onnx, with the launch's enable_phase4 switching these three on (#54).
+    "proposed_rl_phase4": {"params_file": "recovery_params_real.yaml",
+                           "params": {"use_semantic_rl_policy": True, "enable_dynamic_tracker": True,
+                                      "enable_cbf_safety_shield": True},
+                           "mover": CROSSING_MOVER, "semantic": True, "restore_s": 62.0},
 }
 
 
@@ -337,7 +343,7 @@ def _run_child(src: str, name: str, mode: str) -> Dict[str, Any]:
     if not module_file.startswith(os.path.realpath(src) + os.sep):
         raise SystemExit(f"imported {module_file}, not the copy under {src}")
     spec = SCENARIOS[name]
-    args = ["--ros-args", "--params-file", os.path.join(src, "config", "recovery_params.yaml")]
+    args = ["--ros-args", "--params-file", os.path.join(src, "config", spec.get("params_file", "recovery_params.yaml"))]
     for key, value in spec["params"].items():
         args += ["-p", f"{key}:={_ros_value(value)}"]
     rclpy.init(args=args)
@@ -488,6 +494,7 @@ def _run_child(src: str, name: str, mode: str) -> Dict[str, Any]:
         sys.settrace(None)
     out: Dict[str, Any] = {"module": module_file, "ticks_run": k + 1, "error": error, "period": period,
                            "rl_loaded": getattr(node, "context_rl_policy", None) is not None,
+                           "rl_channels": int(getattr(getattr(node, "context_rl_policy", None), "patch_channels", 0)),
                            "numpy": np.__version__}
     if profiler is not None:
         profiler.disable()
