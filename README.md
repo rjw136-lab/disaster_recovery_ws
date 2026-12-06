@@ -1228,6 +1228,7 @@ disaster_recovery_ws/
 │   ├── 차세대_고도화_시맨틱_SLAM_및_RL_재학습_계획.md
 │   ├── Phase4_후속_연구_방향_검토_및_설계.md
 │   ├── Phase4_재검증_연구설계_및_구현계획.md
+│   ├── 2026-12-06_온보드_YOLO26n_3단계_노드_설계.md # RPi 4 온보드 YOLO26n 비상 탐지 노드 설계 (단절 전환·지면 역투영·추적)
 │   ├── Disaster_Recovery_TurtleBot3_Integration_Report.{md,docx}
 │   ├── .nojekyll                        # GitHub Pages 정적 HTML 직접 서빙 설정
 │   ├── demos/
