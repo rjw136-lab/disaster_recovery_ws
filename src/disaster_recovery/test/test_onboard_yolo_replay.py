@@ -96,7 +96,7 @@ def test_cli_writes_outputs(tmp_path, monkeypatch):
     out = tmp_path / 'out'
     monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: FakeDetector())
     assert rp.main(['--session', session, '--model-dir', 'unused', '--out-dir', str(out),
-                    '--camera-height', '0.14']) == 0
+                    '--camera-height', '0.14', '--rotation', '0']) == 0
     for name in ('timeline.json', 'replay.mp4', 'birdseye.png', 'summary.json'):
         assert (out / name).is_file() and (out / name).stat().st_size > 0, name
     summary = json.loads((out / 'summary.json').read_text())
@@ -109,3 +109,20 @@ def test_cli_refuses_uncalibrated_camera(tmp_path, monkeypatch):
     monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: FakeDetector())
     with pytest.raises(SystemExit, match='camera_height_m'):
         rp.main(['--session', _session(tmp_path / 's'), '--model-dir', 'unused', '--out-dir', str(tmp_path / 'o')])
+
+
+def test_replay_turns_frames_upright(tmp_path, monkeypatch):
+    """Capture sessions hold the sideways camera's raw JPEGs (#18); by default the replay turns them like the node."""
+    shapes = []
+
+    class Recording(FakeDetector):
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            shapes.append(bgr.shape)
+            return super().detect(bgr, conf_thres, iou_thres, max_det)
+
+    monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: Recording())
+    assert rp.main(['--session', _session(tmp_path / 's', n=3), '--model-dir', 'unused',
+                    '--out-dir', str(tmp_path / 'o'), '--camera-height', '0.14']) == 0
+    assert shapes and set(shapes) == {(640, 480, 3)}
+    summary = json.loads((tmp_path / 'o' / 'summary.json').read_text())
+    assert summary['rotation_angle'] == 270

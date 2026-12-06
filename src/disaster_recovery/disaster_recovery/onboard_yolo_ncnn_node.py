@@ -30,7 +30,10 @@ from disaster_recovery.onboard_yolo_geometry import (
     CameraExtrinsics,
     GroundGuards,
     GroundProjector,
+    ROTATIONS,
     base_to_odom,
+    rotate_camera,
+    rotate_frame,
 )
 from disaster_recovery.onboard_yolo_runtime import (
     EXPECTED_NAMES,
@@ -92,6 +95,7 @@ PARAM_DEFAULTS: Dict[str, Any] = {
     'cx': 320.0,
     'cy': 240.0,
     'dist_coeffs': [0.0, 0.0, 0.0, 0.0, 0.0],
+    'rotation_angle': 270,
     'camera_height_m': 0.0,
     'camera_pitch_deg': 0.0,
     'camera_yaw_deg': 0.0,
@@ -174,10 +178,15 @@ class OnboardYoloNode(Node):
             gates_m={0: float(p['assoc_gate_low_obstacle_m']), 1: float(p['assoc_gate_person_m'])},
             min_publish_hits=int(p['min_publish_hits']), low_conf_hits_threshold=int(p['low_conf_hits_threshold']),
             marker_id_offset=int(p['marker_id_offset']), run_index=run_index_from_time(time.time())))
-        self._projector = GroundProjector(
+        # The camera is mounted sideways (#18): frames are turned upright like the Host's, and the intrinsics with them.
+        self._rotation = int(p['rotation_angle'])
+        k_upright, dist_upright = rotate_camera(
             CameraIntrinsics(fx=float(p['fx']), fy=float(p['fy']), cx=float(p['cx']), cy=float(p['cy']),
                              width=int(p['image_width']), height=int(p['image_height'])),
-            [float(c) for c in p['dist_coeffs']],
+            [float(c) for c in p['dist_coeffs']], self._rotation if self._rotation in ROTATIONS else 0)
+        self._projector = GroundProjector(
+            k_upright,
+            dist_upright,
             CameraExtrinsics(height_m=float(p['camera_height_m']), pitch_deg=float(p['camera_pitch_deg']),
                              yaw_deg=float(p['camera_yaw_deg']), offset_x_m=float(p['camera_offset_x_m']),
                              offset_y_m=float(p['camera_offset_y_m'])),
@@ -223,6 +232,8 @@ class OnboardYoloNode(Node):
         p = self._p
         if not float(p['camera_height_m']) > 0.0:
             return 'camera extrinsics not calibrated (camera_height_m <= 0)'
+        if self._rotation not in ROTATIONS:
+            return f'rotation_angle {self._rotation} is not one of {ROTATIONS}'
         model_dir = str(p['model_dir'])
         threads = int(p['num_threads'])
         factory = detector_factory
@@ -342,6 +353,7 @@ class OnboardYoloNode(Node):
         if bgr is None or bgr.size == 0:
             self._drops['decode'] += 1
             return
+        bgr = rotate_frame(bgr, self._rotation)
         self._frames += 1
         t1 = time.perf_counter()
         assert self._detector is not None

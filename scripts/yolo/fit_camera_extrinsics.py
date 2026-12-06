@@ -10,6 +10,10 @@ that starts above the horizon of the initial guess does not stop it.
 
 Pass: every mark within 2 m has a ground residual of 3 cm or less; otherwise the lens distortion needs calibrating.
 
+Click the tape centres on the photo as collect_tb3_frames.py saved it. The camera is mounted sideways (#18), so the
+CLI turns the marks and the photo upright by rotation_angle (from the params YAML, 270 on the robot) exactly as the
+node turns its frames, fits on the upright image and draws on it.
+
   python3 scripts/yolo/fit_camera_extrinsics.py --marks tape.csv --image frame.jpg --out-png fit.png \
       --offset-x 0.04 --json fit.json
 """
@@ -165,12 +169,10 @@ def _reprojected_pixel(proj: geo.GroundProjector, x: float, y: float, k: CameraI
     return float(img[0, 0, 0]), float(img[0, 0, 1])
 
 
-def draw(image_path: str, out_png: str, marks: Sequence[Mark], ext: geo.CameraExtrinsics, residuals: np.ndarray,
+def draw(img: np.ndarray, out_png: str, marks: Sequence[Mark], ext: geo.CameraExtrinsics, residuals: np.ndarray,
          k: CameraIntrinsics, dist: Sequence[float]) -> None:
-    """Green circle: clicked tape centre. Red cross: the tape's position projected with the fitted values."""
-    img = cv2.imread(image_path, cv2.IMREAD_COLOR)
-    if img is None:
-        raise RuntimeError(f"cannot read {image_path}")
+    """On the upright photo. Green circle: clicked tape centre. Red cross: the tape projected with the fit."""
+    img = img.copy()
     proj = geo.GroundProjector(k, dist, ext, _FIT_GUARDS)
     for (u, v, x, y), res in zip(marks, residuals):
         cv2.circle(img, (int(round(u)), int(round(v))), 6, (0, 200, 0), 2)
@@ -201,24 +203,30 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--image", default=None, help="the photo the marks were clicked on (sets the image size)")
     ap.add_argument("--out-png", default=None, help="draw marks and reprojected tape positions here")
     ap.add_argument("--json", default=None, help="write the fit and residuals here")
+    ap.add_argument("--rotation", type=int, default=None, choices=geo.ROTATIONS,
+                    help="override rotation_angle (0 when the marks are on an upright photo)")
     return ap.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
-    k, dist, p = load_camera(args.params_yaml)
+    k_raw, dist_raw, p = load_camera(args.params_yaml)
+    rotation = int(p.get("rotation_angle", 0)) if args.rotation is None else args.rotation
+    img: Optional[np.ndarray] = None
     if args.image:
         img = cv2.imread(args.image, cv2.IMREAD_COLOR)
         if img is None:
             raise SystemExit(f"cannot read {args.image}")
-        k = k.scaled(img.shape[1], img.shape[0])
+        k_raw = k_raw.scaled(img.shape[1], img.shape[0])
+    k, dist = geo.rotate_camera(k_raw, dist_raw, rotation)
     off_x = float(p["camera_offset_x_m"]) if args.offset_x is None else args.offset_x
     off_y = float(p["camera_offset_y_m"]) if args.offset_y is None else args.offset_y
-    marks = load_marks(args.marks)
+    raw_marks = load_marks(args.marks)
+    marks = [(*geo.rotate_pixel(u, v, k_raw.width, k_raw.height, rotation), x, y) for u, v, x, y in raw_marks]
     ext, residuals = fit_extrinsics(marks, k, dist, off_x, off_y)
 
     rows = []
-    for (u, v, x, y), res in zip(marks, residuals):
+    for (u, v, x, y), res in zip(raw_marks, residuals):
         rng = math.hypot(x, y)
         flag = rng <= PASS_WITHIN_M and not res <= PASS_RESIDUAL_M
         rows.append({"u": u, "v": v, "x_m": x, "y_m": y, "range_m": round(rng, 3),
@@ -232,12 +240,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("PASS" if passed else "FAIL: a mark within 2 m is off by more than 3 cm; calibrate the lens distortion")
 
     if args.out_png:
-        if not args.image:
+        if img is None:
             raise SystemExit("--out-png needs --image")
-        draw(args.image, args.out_png, marks, ext, residuals, k, dist)
+        draw(geo.rotate_frame(img, rotation), args.out_png, marks, ext, residuals, k, dist)
     if args.json:
         doc = {"camera_height_m": ext.height_m, "camera_pitch_deg": ext.pitch_deg, "camera_yaw_deg": ext.yaw_deg,
-               "camera_offset_x_m": off_x, "camera_offset_y_m": off_y, "marks": rows, "pass": passed}
+               "camera_offset_x_m": off_x, "camera_offset_y_m": off_y, "rotation_angle": rotation, "marks": rows,
+               "pass": passed}
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2)
     return 0 if passed else 1

@@ -35,7 +35,7 @@ from disaster_recovery.onboard_yolo_ncnn_node import PARAM_DEFAULTS, OnboardYolo
 _BASE = {
     'image_topic': '/img_test', 'heartbeat_topic': '/hb_test', 'output_topic': '/out_test',
     'status_topic': '/status_test', 'heartbeat_timeout_s': 0.5, 'failback_stable_s': 0.4,
-    'failback_max_gap_s': 0.3, 'rate_hz': 10.0, 'camera_height_m': 0.14,
+    'failback_max_gap_s': 0.3, 'rate_hz': 10.0, 'camera_height_m': 0.14, 'rotation_angle': 0,
 }
 _RELIABLE = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
 
@@ -182,3 +182,27 @@ def test_first_message_after_three_hits_matches_controller_cache(ros):
     assert len(ch1) == 1 and ch2 == []
     x, y, r = ch1[0]
     assert x == pytest.approx(2.04, abs=0.02) and y == pytest.approx(0.0, abs=0.02) and r == pytest.approx(0.22)
+
+
+def test_frames_are_turned_upright_before_detection(ros):
+    """The camera is mounted sideways (#18): with the default rotation_angle 270 the detector gets the Host's view."""
+    assert PARAM_DEFAULTS['rotation_angle'] == 270
+
+    class Recording(FakeDetector):
+        shapes: List[Any] = []
+
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            self.shapes.append(bgr.shape)
+            return super().detect(bgr, conf_thres, iou_thres, max_det)
+
+    det = Recording()
+    node, harness, spin = ros(factory=lambda model_dir, threads: det, rotation_angle=270)
+    spin(0.6)
+    harness.hb_on = False
+    spin(1.2)
+    assert node.state == 'ACTIVE' and det.shapes and set(det.shapes) == {(640, 480, 3)}
+
+
+def test_bad_rotation_disables(ros):
+    node, _, _ = ros(rotation_angle=45)
+    assert node.state == 'DISABLED' and 'rotation_angle' in node.disabled_reason

@@ -34,7 +34,7 @@ onboard_yolo_ncnn_node:
     max_frame_age_s: 0.5
     max_consecutive_errors: 10
 
-    # Intrinsics (same as config/imx219_640x480_fullfov.yaml)
+    # Intrinsics of the raw sensor frame, before rotation (same as config/imx219_640x480_fullfov.yaml)
     image_width: 640
     image_height: 480
     fx: 530.0
@@ -42,6 +42,7 @@ onboard_yolo_ncnn_node:
     cx: 320.0
     cy: 240.0
     dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+    rotation_angle: 270                             # camera mounted sideways (#18): turn frames upright like the Host
 
     # Extrinsics (fill in from the 2026-12-07 measurement)
     camera_height_m: 0.0

@@ -101,3 +101,45 @@ def test_distortion_path_used():
 def test_base_to_odom():
     x, y = base_to_odom(1.0, 0.0, (1.0, 2.0, math.pi / 2.0))
     assert x == pytest.approx(1.0) and y == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize('rot', [0, 90, 180, 270])
+def test_rotate_pixel_matches_cv2_rotate_and_host_unrotate(rot):
+    """The robot's camera is mounted sideways (#18): frames are turned like the Host's rotate_image before detection.
+    rotate_pixel must put a raw pixel where cv2.rotate puts it, and undo semantic_mapper_core.unrotate_point."""
+    from disaster_recovery.onboard_yolo_geometry import rotate_frame, rotate_pixel
+    from disaster_recovery.semantic_mapper_core import unrotate_point
+    raw = np.zeros((H, W), np.uint8)
+    for u, v in [(0, 0), (37, 411), (639, 5), (320, 240), (600, 479)]:
+        raw[:] = 0
+        raw[v, u] = 255
+        turned = rotate_frame(raw, rot)
+        vr, ur = (int(i) for i in np.unravel_index(int(np.argmax(turned)), turned.shape))
+        assert rotate_pixel(u, v, W, H, rot) == (ur, vr)
+        assert unrotate_point(float(ur), float(vr), W, H, rot) == (u, v)
+
+
+@pytest.mark.parametrize('rot', [0, 90, 180, 270])
+def test_rotate_camera_matches_projection(rot):
+    """A 3D point seen by the raw camera (with distortion) lands in the turned image where the turned camera puts it."""
+    import cv2
+    from disaster_recovery.onboard_yolo_geometry import rotate_camera, rotate_pixel
+    k = CameraIntrinsics(fx=531.0, fy=529.0, cx=322.5, cy=238.0, width=W, height=H)
+    dist = [-0.21, 0.05, 0.0012, -0.0007, 0.01]
+    k_rot, dist_rot = rotate_camera(k, dist, rot)
+    assert (k_rot.width, k_rot.height) == ((H, W) if rot in (90, 270) else (W, H))
+    axes = {0: lambda x, y: (x, y), 90: lambda x, y: (-y, x), 180: lambda x, y: (-x, -y), 270: lambda x, y: (y, -x)}
+
+    def project(kk, dd, pts):
+        cam = np.array([[kk.fx, 0.0, kk.cx], [0.0, kk.fy, kk.cy], [0.0, 0.0, 1.0]])
+        img, _ = cv2.projectPoints(np.asarray(pts, np.float64), np.zeros(3), np.zeros(3), cam, np.asarray(dd))
+        return img.reshape(-1, 2)
+
+    rng = np.random.default_rng(1)
+    pts = np.column_stack([rng.uniform(-0.4, 0.4, 20), rng.uniform(-0.3, 0.3, 20), rng.uniform(1.0, 3.0, 20)])
+    raw_px = project(k, dist, pts)
+    turned_pts = [(*axes[rot](x, y), z) for x, y, z in pts]
+    turned_px = project(k_rot, dist_rot, turned_pts)
+    for (u, v), (ur, vr) in zip(raw_px, turned_px):
+        want = rotate_pixel(u, v, W, H, rot)
+        assert ur == pytest.approx(want[0], abs=1e-6) and vr == pytest.approx(want[1], abs=1e-6)

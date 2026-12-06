@@ -8,10 +8,13 @@ direction d0 = (1, -x_n, -y_n). Pitch tilts the camera down (R_y maps (1, 0, 0) 
 left (R_z). With the lens at C = (offset_x, offset_y, height), the floor is reached at t = height / (-d_z).
 At h = 0.14 m one pixel of the bottom row is about 1.4 cm at 1 m, 5.4 cm at 2 m and 12 cm at 3 m, so the range
 guard stops at 3.0 m and a ray must point at least 1 degree below the horizon.
+The robot's camera is mounted sideways (#18). Like the Host (host_ai_pipeline.rotate_image, rotation_angle 270), the
+node turns each frame upright before detection; rotate_camera() gives the intrinsics and distortion of the turned
+image, so the projection above works on upright pixels.
 """
 import math
 from dataclasses import dataclass
-from typing import Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -110,3 +113,54 @@ def base_to_odom(x: float, y: float, pose: Tuple[float, float, float]) -> Tuple[
     px, py, yaw = pose
     c, s = math.cos(yaw), math.sin(yaw)
     return px + c * x - s * y, py + s * x + c * y
+
+
+ROTATIONS = (0, 90, 180, 270)
+_CV2_ROTATE = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+def _check_rotation(rotation_deg: int) -> int:
+    rot = int(rotation_deg) % 360
+    if rot not in ROTATIONS:
+        raise ValueError(f"rotation_angle {rotation_deg} is not one of 0, 90, 180, 270")
+    return rot
+
+
+def rotate_frame(img: np.ndarray, rotation_deg: int) -> np.ndarray:
+    """The frame turned like the Host's rotate_image: 90 clockwise, 180, 270 (= 90 counter-clockwise)."""
+    rot = _check_rotation(rotation_deg)
+    return img if rot == 0 else cv2.rotate(img, _CV2_ROTATE[rot])
+
+
+def rotate_pixel(u: float, v: float, width: int, height: int, rotation_deg: int) -> Tuple[float, float]:
+    """Where raw pixel (u, v) of a width x height frame lands after rotate_frame (inverse of unrotate_point)."""
+    rot = _check_rotation(rotation_deg)
+    if rot == 90:
+        return float(height - 1) - v, u
+    if rot == 180:
+        return float(width - 1) - u, float(height - 1) - v
+    if rot == 270:
+        return v, float(width - 1) - u
+    return u, v
+
+
+def rotate_camera(intrinsics: CameraIntrinsics, dist_coeffs: Sequence[float],
+                  rotation_deg: int) -> Tuple[CameraIntrinsics, List[float]]:
+    """Intrinsics and OpenCV distortion (k1, k2, p1, p2, k3, ...) of the turned image.
+
+    Turning the image turns the camera about its optical axis: radial terms stay, the focal lengths swap for 90 and
+    270, the principal point moves with rotate_pixel, and the tangential pair (p1, p2) maps to (p2, -p1) for 90,
+    (-p1, -p2) for 180 and (-p2, p1) for 270.
+    """
+    rot = _check_rotation(rotation_deg)
+    k = intrinsics
+    dist = [float(c) for c in dist_coeffs]
+    cx, cy = rotate_pixel(k.cx, k.cy, k.width, k.height, rot)
+    if rot in (90, 270):
+        k_rot = CameraIntrinsics(fx=k.fy, fy=k.fx, cx=cx, cy=cy, width=k.height, height=k.width)
+    else:
+        k_rot = CameraIntrinsics(fx=k.fx, fy=k.fy, cx=cx, cy=cy, width=k.width, height=k.height)
+    if len(dist) >= 4 and rot != 0:
+        p1, p2 = dist[2], dist[3]
+        dist[2], dist[3] = {90: (p2, -p1), 180: (-p1, -p2), 270: (-p2, p1)}[rot]
+    return k_rot, dist

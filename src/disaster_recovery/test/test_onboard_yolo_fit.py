@@ -1,7 +1,9 @@
 """Onboard YOLO26n stage 3, task 6: fitting camera height, pitch and yaw from floor tape marks (#56, design §7)."""
+import json
 import os
 import sys
 
+import cv2
 import numpy as np
 import pytest
 
@@ -11,7 +13,13 @@ for _path in (os.path.join(WS_ROOT, 'scripts', 'yolo'), os.path.join(WS_ROOT, 's
         sys.path.insert(0, _path)
 
 import fit_camera_extrinsics as fit  # noqa: E402
-from disaster_recovery.onboard_yolo_geometry import CameraExtrinsics, GroundGuards, GroundProjector  # noqa: E402
+from disaster_recovery.onboard_yolo_geometry import (  # noqa: E402
+    CameraExtrinsics,
+    GroundGuards,
+    GroundProjector,
+    rotate_camera,
+)
+from disaster_recovery.semantic_mapper_core import unrotate_point  # noqa: E402
 from disaster_recovery.semantic_mapper_core import CameraIntrinsics  # noqa: E402
 
 K = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
@@ -57,3 +65,29 @@ def test_load_marks_rejects_missing_columns(tmp_path):
     bad.write_text('u,v,y_m\n320.0,400.5,0.0\n')
     with pytest.raises(ValueError, match='x_m'):
         fit.load_marks(str(bad))
+
+
+def test_cli_maps_raw_marks_with_rotation(tmp_path):
+    """Tape is clicked on the photo as saved (the sideways camera, #18); the CLI turns the marks upright like the node
+    turns its frames (rotation_angle 270 in the shipped YAML) and draws on the upright photo."""
+    k_up, dist_up = rotate_camera(K, DIST, 270)
+    proj = GroundProjector(k_up, dist_up, TRUE, GroundGuards())
+    rows = []
+    for x, y in TAPE:
+        ur, vr = proj.pixel_of_ground_point(x, y, k_up.width, k_up.height)
+        u, v = unrotate_point(ur, vr, K.width, K.height, 270)
+        rows.append(f'{u:.6f},{v:.6f},{x},{y}')
+    marks = tmp_path / 'tape.csv'
+    marks.write_text('u,v,x_m,y_m\n' + '\n'.join(rows) + '\n')
+    photo = tmp_path / 'raw.png'
+    cv2.imwrite(str(photo), np.zeros((480, 640, 3), np.uint8))
+    out = tmp_path / 'fit.json'
+    assert fit.main(['--marks', str(marks), '--image', str(photo), '--out-png', str(tmp_path / 'fit.png'),
+                     '--json', str(out), '--offset-x', '0.04', '--offset-y', '0.0']) == 0
+    doc = json.loads(out.read_text())
+    assert doc['rotation_angle'] == 270 and doc['pass'] is True
+    assert doc['camera_height_m'] == pytest.approx(TRUE.height_m, abs=1e-4)
+    assert doc['camera_pitch_deg'] == pytest.approx(TRUE.pitch_deg, abs=1e-3)
+    assert doc['camera_yaw_deg'] == pytest.approx(TRUE.yaw_deg, abs=1e-3)
+    drawn = cv2.imread(str(tmp_path / 'fit.png'))
+    assert drawn is not None and drawn.shape == (640, 480, 3)

@@ -3,7 +3,8 @@
 
 A session is what scripts/dataset/collect_tb3_frames.py writes: the robot's JPEGs and meta.csv with the header stamp
 and the odom pose of each kept frame. Frames are taken at the node's rate (the first frame at least 1/rate after the
-previous one) and go through the node's own steps: NCNN FP32 detection, ground projection with the node's guards,
+previous one) and go through the node's own steps: the upright turn of the sideways camera (rotation_angle, #18),
+NCNN FP32 detection, ground projection with the node's guards,
 odom placement with the frame's pose, the tracker (3 hits to publish) and the cached_objects payload. Frames
 without an odom pose are skipped and counted under 'tf', as the node does when TF has no pose.
 
@@ -48,6 +49,7 @@ DEFAULT_PARAMS = os.path.join(_PKG, "config", "onboard_yolo_params.yaml")
 DROP_REASONS = ("tf", "decode", "horizon", "range")
 VIDEO_FPS = 8.0
 PANEL = 400
+FRAME_H = 480
 Pose = Tuple[float, float, float]
 
 
@@ -96,8 +98,12 @@ def make_detector(model_dir: str, threads: int) -> runtime.NcnnDetector:
 
 def run_replay(frames: Sequence[ReplayFrame], detector: Any, projector: geo.GroundProjector,
                tracker_cfg: trk.TrackerConfig, names: Mapping[int, str], radii: Mapping[int, float], conf: float,
-               iou: float, max_det: int) -> List[Dict[str, Any]]:
-    """One entry per frame: its pose, drop reason, detections (ground point or reject reason) and the payload."""
+               iou: float, max_det: int, rotation_deg: int = 0) -> List[Dict[str, Any]]:
+    """One entry per frame: its pose, drop reason, detections (ground point or reject reason) and the payload.
+
+    Frames are turned by rotation_deg before detection; the projector must be built for the turned image
+    (geo.rotate_camera).
+    """
     tracker = trk.OnboardTracker(tracker_cfg)
     timeline: List[Dict[str, Any]] = []
     for fr in frames:
@@ -111,6 +117,7 @@ def run_replay(frames: Sequence[ReplayFrame], detector: Any, projector: geo.Grou
         if bgr is None:
             entry["dropped"] = "decode"
             continue
+        bgr = geo.rotate_frame(bgr, rotation_deg)
         h, w = bgr.shape[:2]
         dets: List[trk.Detection] = []
         for row in np.asarray(detector.detect(bgr, conf, iou, max_det), dtype=np.float64).reshape(-1, 6):
@@ -228,7 +235,7 @@ def annotate(bgr: np.ndarray, entry: Mapping[str, Any]) -> np.ndarray:
 
 
 def write_outputs(out_dir: str, frames: Sequence[ReplayFrame], timeline: Sequence[Mapping[str, Any]],
-                  summary: Mapping[str, Any]) -> None:
+                  summary: Mapping[str, Any], rotation_deg: int = 0) -> None:
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "timeline.json"), "w", encoding="utf-8") as f:
         json.dump(list(timeline), f, indent=1)
@@ -241,9 +248,12 @@ def write_outputs(out_dir: str, frames: Sequence[ReplayFrame], timeline: Sequenc
             bgr = cv2.imread(fr.path, cv2.IMREAD_COLOR)
             if bgr is None:
                 bgr = np.zeros((480, 640, 3), np.uint8)
-            left = annotate(cv2.resize(bgr, (640, 480)) if bgr.shape[:2] != (480, 640) else bgr, entry)
-            right = np.full((480, PANEL, 3), 30, np.uint8)
-            right[40:40 + PANEL] = birdseye(timeline, i, PANEL, view)
+            left = annotate(geo.rotate_frame(bgr, rotation_deg), entry)
+            scale = FRAME_H / float(left.shape[0])
+            left = cv2.resize(left, (int(round(left.shape[1] * scale)), FRAME_H))
+            right = np.full((FRAME_H, PANEL, 3), 30, np.uint8)
+            top = (FRAME_H - PANEL) // 2
+            right[top:top + PANEL] = birdseye(timeline, i, PANEL, view)
             canvas = np.hstack([left, right])
             if writer is None:
                 fourcc = getattr(cv2, "VideoWriter_fourcc")(*"mp4v")
@@ -270,6 +280,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--camera-yaw", type=float, default=None, help="override camera_yaw_deg")
     ap.add_argument("--offset-x", type=float, default=None, help="override camera_offset_x_m")
     ap.add_argument("--offset-y", type=float, default=None, help="override camera_offset_y_m")
+    ap.add_argument("--rotation", type=int, default=None, choices=geo.ROTATIONS,
+                    help="override rotation_angle (0 for frames that are already upright)")
     return ap.parse_args(argv)
 
 
@@ -280,16 +292,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     for key, value in (("conf_thres", args.conf), ("rate_hz", args.rate), ("num_threads", args.threads),
                        ("camera_height_m", args.camera_height), ("camera_pitch_deg", args.camera_pitch),
                        ("camera_yaw_deg", args.camera_yaw), ("camera_offset_x_m", args.offset_x),
-                       ("camera_offset_y_m", args.offset_y)):
+                       ("camera_offset_y_m", args.offset_y), ("rotation_angle", args.rotation)):
         if value is not None:
             p[key] = value
     if not float(p["camera_height_m"]) > 0.0:
         raise SystemExit("camera_height_m is not calibrated (<= 0): pass --camera-height or a fitted params YAML")
 
-    projector = geo.GroundProjector(
+    rotation = int(p.get("rotation_angle", 0))
+    k_upright, dist_upright = geo.rotate_camera(
         CameraIntrinsics(fx=float(p["fx"]), fy=float(p["fy"]), cx=float(p["cx"]), cy=float(p["cy"]),
                          width=int(p["image_width"]), height=int(p["image_height"])),
-        [float(c) for c in p["dist_coeffs"]],
+        [float(c) for c in p["dist_coeffs"]], rotation)
+    projector = geo.GroundProjector(
+        k_upright,
+        dist_upright,
         geo.CameraExtrinsics(height_m=float(p["camera_height_m"]), pitch_deg=float(p["camera_pitch_deg"]),
                              yaw_deg=float(p["camera_yaw_deg"]), offset_x_m=float(p["camera_offset_x_m"]),
                              offset_y_m=float(p["camera_offset_y_m"])),
@@ -306,13 +322,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     names = {int(k): str(v) for k, v in dict(detector.names).items()}
     frames = select_frames(load_session(args.session), float(p["rate_hz"]))
     timeline = run_replay(frames, detector, projector, cfg, names, radii, float(p["conf_thres"]),
-                          float(p["iou_thres"]), int(p["max_det"]))
+                          float(p["iou_thres"]), int(p["max_det"]), rotation_deg=rotation)
     summary = summarise(timeline, names)
     summary.update({"session": os.path.basename(os.path.normpath(args.session)), "rate_hz": float(p["rate_hz"]),
-                    "conf_thres": float(p["conf_thres"]),
+                    "conf_thres": float(p["conf_thres"]), "rotation_angle": rotation,
                     "extrinsics": {k: float(p[k]) for k in ("camera_height_m", "camera_pitch_deg", "camera_yaw_deg",
                                                             "camera_offset_x_m", "camera_offset_y_m")}})
-    write_outputs(args.out_dir, frames, timeline, summary)
+    write_outputs(args.out_dir, frames, timeline, summary, rotation_deg=rotation)
     print(json.dumps(summary, indent=2))
     return 0
 
