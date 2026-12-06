@@ -18,7 +18,6 @@ import csv
 import time
 import math
 import cv2
-import numpy as np
 from datetime import datetime
 
 import rclpy
@@ -28,7 +27,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from sensor_msgs.msg import Image, LaserScan
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, Float32
-from cv_bridge import CvBridge, CvBridgeError
+from cv_bridge import CvBridge
 
 
 class BlackboxRecorderNode(Node):
@@ -117,8 +116,9 @@ class BlackboxRecorderNode(Node):
         video_path = os.path.join(target_dir, "incident_video.mp4")
         csv_path = os.path.join(target_dir, "incident_telemetry.csv")
 
-        # Initialize VideoWriter with MP4V codec
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        # Initialize VideoWriter with MP4V codec. The host's cv2 stubs only declare VideoWriter.fourcc; the robot's
+        # OpenCV 4.5.4 has not been checked for it, so this keeps the name the robot has always called.
+        fourcc = getattr(cv2, 'VideoWriter_fourcc')(*'mp4v')
         self.video_writer = cv2.VideoWriter(video_path, fourcc, self.fps, (self.width, self.height))
 
         # Initialize Telemetry CSV
@@ -150,7 +150,8 @@ class BlackboxRecorderNode(Node):
         self.curr_min_scan = min(valid) if valid else 99.0
 
     def cb_image(self, msg: Image):
-        if not self.is_recording:
+        video_writer, csv_writer, csv_file = self.video_writer, self.csv_writer, self.csv_file
+        if not self.is_recording or video_writer is None or csv_writer is None or csv_file is None:
             return
 
         try:
@@ -163,15 +164,15 @@ class BlackboxRecorderNode(Node):
                 frame, f"BLACKBOX REC {datetime.now().strftime('%H:%M:%S.%f')[:-3]}",
                 (20, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2
             )
-            self.video_writer.write(frame)
+            video_writer.write(frame)
 
             # Synchronous telemetry record
-            self.csv_writer.writerow([
+            csv_writer.writerow([
                 f"{time.time():.4f}", f"{self.curr_x:.4f}", f"{self.curr_y:.4f}",
                 f"{self.curr_yaw:.2f}", f"{self.curr_lin_vel:.3f}", f"{self.curr_ang_vel:.3f}",
                 f"{self.curr_gas:.3f}", f"{self.curr_min_scan:.3f}"
             ])
-            self.csv_file.flush()
+            csv_file.flush()
         except Exception as e:
             self.get_logger().error(f"Blackbox write error: {e}")
 
