@@ -9,6 +9,7 @@ The dataset must name exactly the classes the onboard node maps: 0 low_obstacle 
 Run inside the ROS container (Ultralytics and CUDA live there), with the data and the runs on the HDD, e.g.
   taskset -c 10-15 python3 scripts/yolo/train_yolo26n_416.py \
       --data /hdd/datasets/disaster_416/<build>/disaster_416.yaml --out /hdd/datasets/disaster_416/runs --name <run>
+--save-period (default 10) keeps weights/epochN.pt so the same test frames can be rendered per epoch.
 --dry-run prints the arguments without importing Ultralytics. The run folder gets train_config.json (arguments,
 git commit, versions) next to Ultralytics' own args.yaml.
 """
@@ -46,6 +47,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--workers", type=int, default=6, help="dataloader workers (match the CPUs given by taskset)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--fraction", type=float, default=1.0, help="fraction of the train split (smoke runs only)")
+    ap.add_argument("--save-period", type=int, default=10,
+                    help="keep weights/epochN.pt every N epochs (about 5 MB each) for the per-epoch evolution "
+                         "video; -1 keeps only best.pt and last.pt")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
 
@@ -71,6 +75,7 @@ def build_train_kwargs(args: argparse.Namespace) -> Dict[str, Any]:
         "seed": int(args.seed),
         "deterministic": True,
         "fraction": float(args.fraction),
+        "save_period": int(args.save_period),
         "project": os.path.abspath(args.out),
         "name": args.name,
         "exist_ok": False,

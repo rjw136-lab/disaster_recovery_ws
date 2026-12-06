@@ -127,6 +127,13 @@ def test_train_kwargs_pin_the_spec_hyperparameters(tmp_path):
     assert kw['seed'] == 0 and kw['deterministic'] is True
 
 
+def test_train_keeps_epoch_checkpoints_for_the_evolution_video(tmp_path):
+    base = ['--data', _data_yaml(tmp_path), '--out', str(tmp_path / 'runs'), '--name', 'v0']
+    assert tr.build_train_kwargs(tr.parse_args(base))['save_period'] == 10
+    assert tr.build_train_kwargs(tr.parse_args(base + ['--save-period', '5']))['save_period'] == 5
+    assert tr.build_train_kwargs(tr.parse_args(base + ['--save-period', '-1']))['save_period'] == -1
+
+
 def test_train_rejects_dataset_with_other_classes(tmp_path):
     for names, nc in (('  0: person\n  1: low_obstacle\n', 2), ('  0: low_obstacle\n', 1)):
         with pytest.raises(SystemExit):

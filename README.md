@@ -35,7 +35,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`89/100` (`89.0%`)** · 도착 `94/100` (`94.0%`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 양측 Fisher `p = 3.93×10⁻⁷`, 최종 안정화 후 `p = 1.11×10⁻⁷`, 벽체 필터·HOLD 상한 변경 포함) · Phase 3 Option 2 동적 2대 맵 `4/20` (`20.0%`, `p = 7.53×10⁻⁵`) · 강건성 3대 맵 `22/30` (`73.3%`, `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 측정 · RPi 4 미측정) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 10스위트)** | **`116/117 passed`**<br>(전체 14스위트 `184/187 passed`) | ADS1115 `8` · CBF `18/19` (`test_qp_latency_under_025ms` `0.254 ms`) · DynamicTracker `14` · Hybrid `9` · **LateralStall `6`** · LocalGrid `13` · Phase4회귀 `17` · **RealField `9`** · SemCtrl `4` · SemMapper `18` = `116/117` (구버전 학습/환경 테스트 2건 실패 포함 전체 `184/187`, 온보드 YOLO 데이터셋 `24`·도구 `21` 포함) |
+| **단위 테스트 (핵심 런타임·안전·회귀 10스위트)** | **`116/117 passed`**<br>(전체 14스위트 `185/188 passed`) | ADS1115 `8` · CBF `18/19` (`test_qp_latency_under_025ms` `0.254 ms`) · DynamicTracker `14` · Hybrid `9` · **LateralStall `6`** · LocalGrid `13` · Phase4회귀 `17` · **RealField `9`** · SemCtrl `4` · SemMapper `18` = `116/117` (구버전 학습/환경 테스트 2건 실패 포함 전체 `185/188`, 온보드 YOLO 데이터셋 `24`·도구 `22` 포함) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -916,7 +916,7 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 10스위트 `116/117 passed` / 전체 14스위트 `184/187 passed`)
+### 5.3 단위 테스트 (핵심 10스위트 `116/117 passed` / 전체 14스위트 `185/188 passed`)
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
@@ -933,7 +933,7 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 14개 스위트 (184/187 passed; 세부 3건 실패 사유는 아래 표 참조)
+# 전체 14개 스위트 (185/188 passed; 세부 3건 실패 사유는 아래 표 참조)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
@@ -951,7 +951,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_semantic_mapper.py` | **`18/18 PASS`** | 단안-LiDAR 투영 · Eq.3 보정 · 270° CCW · Alg.1/2 마커 승격 · `CameraIntrinsics.scaled`·`vertical_margin_px` 비례 스케일링 |
 | `test_phase4_cvar_env.py` | `15/16 passed` | 4-Ch CVaR 절차적 환경 (1건 실패: `test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr`, 튜닝 후 `sin_env_frac=0.77` vs 구 상한 `0.75`) |
 | `test_dataset_tools.py` *(온보드 YOLO)* | **`24/24 PASS`** | TB3 압축 JPEG 수집·중복 제거 · ORG 마스크 → `low_obstacle` 상자 · 장면 단위 분할 · `disaster_416` 병합 옵션 |
-| `test_onboard_yolo_tools.py` *(온보드 YOLO)* | **`21/21 PASS`** | NCNN 출력 2D/3D 정규화(`3549` 앵커) · Ultralytics와 같은 레터박스 · 클래스별 NMS · 학습 하이퍼파라미터 고정 · `.param` 입출력 블롭 · 연속 프레임 발행 수 |
+| `test_onboard_yolo_tools.py` *(온보드 YOLO)* | **`22/22 PASS`** | NCNN 출력 2D/3D 정규화(`3549` 앵커) · Ultralytics와 같은 레터박스 · 클래스별 NMS · 학습 하이퍼파라미터 고정 · `.param` 입출력 블롭 · 연속 프레임 발행 수 |
 | `test_semantic_rl_env.py` | `8/9 passed` | Phase 3 3-Ch 환경 (1건 실패: `test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad`, Phase 4 `train_phase2_v100.py` `load_warm_start` 키 변경 미동기화) |
 
 ---
@@ -1289,7 +1289,7 @@ disaster_recovery_ws/
         ├── test_hybrid_recovery.py      # 2D ICP, TD3, Dual-ONNX 지연, Clearance-Gate, 실차 프로파일 테스트 (9/9 PASS)
         ├── test_lateral_stall_fixes.py  # 2-Circle 횡방향 특이점 · 회복 래치 · side-pin/진동 탈출 · 데드존 CBF 재검증 테스트 (6/6 PASS)
         ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 테스트 (13/13 PASS)
-        ├── test_onboard_yolo_tools.py   # 온보드 YOLO NCNN 출력 해석 · 학습·내보내기 도구 테스트 (21/21 PASS)
+        ├── test_onboard_yolo_tools.py   # 온보드 YOLO NCNN 출력 해석 · 학습·내보내기 도구 테스트 (22/22 PASS)
         ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트 (17/17 PASS)
         ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트 (15/16 passed)
         ├── test_real_field_fixes.py     # 열린 코너 A* 기아 · ROTATE_ALIGN 히스테리시스 · RL-A* 가드 · ArUco 취소/intrinsics 테스트 (9/9 PASS)
