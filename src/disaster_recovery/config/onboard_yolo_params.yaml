@@ -1,0 +1,72 @@
+# onboard_yolo_ncnn_node (stage 3, #56): onboard YOLO26n detector that runs only while the Host is unreachable.
+# Design: docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md §6.10. Every value here is also the node's default.
+# camera_height_m stays 0.0 (not calibrated) until the extrinsics are measured, which keeps the node DISABLED.
+onboard_yolo_ncnn_node:
+  ros__parameters:
+    # Input and output
+    model_dir: ""                                   # NCNN folder with export_manifest.json (required)
+    image_topic: /camera/image_raw/compressed
+    heartbeat_topic: /heartbeat
+    output_topic: /semantic_map/cached_objects
+    status_topic: /onboard_yolo/status
+    odom_frame: odom
+    base_frame: base_footprint
+
+    # Failover (heartbeat_timeout_s is the controller's own timeout)
+    heartbeat_timeout_s: 3.0
+    failback_stable_s: 2.0
+    failback_max_gap_s: 0.5
+    require_first_heartbeat: true
+    force_active: false                             # bench runs only
+
+    # Rate and thermal backoff
+    rate_hz: 2.5
+    backoff_rate_hz: 1.5
+    thermal_backoff_c: 76.0
+    thermal_recover_c: 70.0
+    thermal_zone_path: /sys/class/thermal/thermal_zone0/temp
+
+    # Inference
+    num_threads: 2
+    conf_thres: 0.40                                # set after the TB3 empty-corridor check
+    iou_thres: 0.70
+    max_det: 50
+    max_frame_age_s: 0.5
+    max_consecutive_errors: 10
+
+    # Intrinsics of the raw sensor frame, before rotation (same as config/imx219_640x480_fullfov.yaml)
+    image_width: 640
+    image_height: 480
+    fx: 530.0
+    fy: 530.0
+    cx: 320.0
+    cy: 240.0
+    dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+    rotation_angle: 270                             # camera mounted sideways (#18): turn frames upright like the Host
+
+    # Extrinsics (fill in from the 2026-12-07 measurement)
+    camera_height_m: 0.0
+    camera_pitch_deg: 0.0
+    camera_yaw_deg: 0.0
+    camera_offset_x_m: 0.04
+    camera_offset_y_m: 0.0
+
+    # Ground projection guards
+    min_depression_deg: 1.0
+    min_range_m: 0.20
+    max_range_m: 3.0
+    bottom_margin_px: 8
+
+    # Tracking
+    median_window: 5
+    ema_alpha: 0.7
+    track_ttl_s: 5.0
+    assoc_gate_low_obstacle_m: 0.5
+    assoc_gate_person_m: 0.8
+    min_publish_hits: 3
+    low_conf_hits_threshold: 3
+
+    # Output
+    marker_id_offset: 90000
+    ch1_radius_m: 0.22
+    ch2_radius_m: 0.55
