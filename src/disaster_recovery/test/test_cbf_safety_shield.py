@@ -656,7 +656,9 @@ def test_mq2_ch2_inside_lifo_escape_exception_branch():
 
     # Robot at (2.0, 0.0, yaw=0.0) facing +x (deeper into gas), while LIFO stack has safe WP behind at (1.0, 0.0)
     lifo_wps = [(0.0, 0.0), (1.0, 0.0), (1.95, 0.0)]
-    ch2_gas = [(2.0, 0.0, 0.55)]  # Onboard MQ-2 registered right at robot's current pose (h < 0!)
+    # Onboard MQ-2 registered right at robot's current pose (h < 0!). The gas flags must be explicit:
+    # a bare (x, y, r) zone is not gas and never escapes (R10, #49).
+    ch2_gas = [(2.0, 0.0, 0.55, True, True)]
 
     # Case 1: Facing away from w_safe (1.0, 0.0) -> must NOT run forward; pivots toward w_safe
     res_away = shield.filter(
@@ -1216,4 +1218,500 @@ def test_semantic_world_min_wall_geom_exact_openings_pillars_and_survivor():
     assert math.isclose(compute_semantic_world_min_wall_geom([(5.53, 0.45)]), 0.100, abs_tol=1e-6)
 
 
+def test_wrap_angle_returns_promptly_for_huge_and_non_finite_angles():
+    """#13: _wrap_angle must not loop forever on inf or take O(|angle|) steps on huge odometry headings."""
+    import threading
 
+    from disaster_recovery.cbf_safety_shield import _wrap_angle
+
+    out = {}
+
+    def _run():
+        out["big"] = _wrap_angle(1.0e12)
+        out["pos_inf"] = _wrap_angle(float("inf"))
+        out["neg_inf"] = _wrap_angle(float("-inf"))
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout=1.0)
+    assert not th.is_alive(), "_wrap_angle did not return within 1 s (unbounded loop)"
+
+    # 1e12 rad wrapped to (-pi, pi], computed offline with 60-digit decimal pi.
+    assert math.isclose(out["big"], -0.657624759136786467, abs_tol=1e-9)
+    assert math.isnan(out["pos_inf"]) and math.isnan(out["neg_inf"]) and math.isnan(_wrap_angle(float("nan")))
+    # Ordinary single-wrap inputs keep bit-exact a -/+ 2*pi arithmetic matching the former loop.
+    assert _wrap_angle(1.5 * math.pi) == 1.5 * math.pi - 2.0 * math.pi
+    assert _wrap_angle(-1.5 * math.pi) == -1.5 * math.pi + 2.0 * math.pi
+    assert _wrap_angle(-3.05 - 3.10) == (-3.05 - 3.10) + 2.0 * math.pi
+    assert _wrap_angle(0.3) == 0.3
+
+
+# ---------------------------------------------------------------------------
+# R5 (#48): non-finite inputs must fail safe instead of silently disabling CBF rows.
+#   - non-finite command / pose / obstacle position or radius -> stop (0, 0), flagged
+#   - non-finite dynamic-obstacle velocity -> head-on approach at the 1.0 m/s speed cap
+#   - non-finite position covariance -> largest sigma padding (0.14 m)
+#   - non-finite MQ-2 escape waypoint -> ignored (LIFO / radial selection instead)
+#   - PDAS / KKT diagnostics must not report a NaN problem as converged
+# ---------------------------------------------------------------------------
+_NAN = float("nan")
+_INF = float("inf")
+_REAR_WALL = np.array([[-0.17, 0.0]], dtype=np.float64)  # sensor frame: 0.17 m behind the lidar
+_NOTHING_NEAR = np.array([[3.0, 0.0]], dtype=np.float64)  # beyond the 1.2 m LiDAR range used by the shield
+
+
+def _tracked(x, y, vx, vy, radius=0.18, P=None):
+    return TrackedObstacle(
+        track_id=1,
+        x=x,
+        y=y,
+        vx=vx,
+        vy=vy,
+        radius=radius,
+        P_4x4=(np.diag([0.01, 0.01, 0.04, 0.04]) if P is None else P),
+        last_update_stamp=0.0,
+        age=10,
+        hits=10,
+        is_confirmed=True,
+    )
+
+
+@pytest.mark.parametrize("update_stats", [True, False])
+@pytest.mark.parametrize("v_nom, w_nom", [(_NAN, 0.0), (0.0, _NAN), (_INF, 0.0), (-0.10, -_INF)])
+def test_nonfinite_command_fails_safe_to_stop(v_nom, w_nom, update_stats):
+    """R5: a NaN/inf command was clipped to a box corner, e.g. full reverse straight into the rear wall."""
+    res = DiscreteSoftCBFShield().filter(
+        v_nom, w_nom, dt=0.1, scan_pts_sensor=_REAR_WALL, update_stats=update_stats
+    )
+    assert (res.v, res.w) == (0.0, 0.0), f"non-finite command not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input and res.intervened
+    assert math.isinf(res.kkt_residual) and res.kkt_residual > 0.0
+    assert math.isnan(res.min_h_static) and math.isnan(res.min_h_dynamic) and math.isnan(res.min_h_gas)
+
+
+@pytest.mark.parametrize(
+    "rx, ry, rth",
+    [(_NAN, 0.0, 0.0), (0.0, _NAN, 0.0), (0.0, 0.0, _NAN), (0.0, 0.0, _INF), (0.0, 0.0, -_INF)],
+)
+def test_nonfinite_pose_fails_safe_to_stop(rx, ry, rth):
+    """R5: a NaN pose dropped every world-frame obstacle (a Ch1 object 0.22 m ahead); +/-inf raised ValueError."""
+    try:
+        res = DiscreteSoftCBFShield().filter(
+            0.2,
+            0.0,
+            rx=rx,
+            ry=ry,
+            rth=rth,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch1_obstacles=[(0.22, 0.0, 0.05)],
+        )
+    except ValueError as exc:
+        pytest.fail(f"non-finite pose raised {exc!r} instead of failing safe")
+    assert (res.v, res.w) == (0.0, 0.0), f"non-finite pose not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input
+
+
+@pytest.mark.parametrize(
+    "obstacle_kwargs",
+    [
+        {"ch1_obstacles": [(_NAN, 0.0, 0.05)]},
+        {"ch1_obstacles": [(0.22, 0.0, _NAN)]},
+        {"ch2_hazards": [(0.50, _NAN, 0.30, False, False)]},
+        {"dynamic_obstacles": [(_NAN, 0.0, -0.5, 0.0, 0.18)]},
+        {"dynamic_obstacles": [_tracked(0.40, 0.0, -0.5, 0.0, radius=_NAN)]},
+    ],
+    ids=["ch1_position", "ch1_radius", "ch2_position", "dynamic_position", "dynamic_radius"],
+)
+def test_obstacle_with_nonfinite_position_or_radius_fails_safe(obstacle_kwargs):
+    """R5: an obstacle that cannot be placed vanished from the QP and the robot kept driving (v=+0.20)."""
+    res = DiscreteSoftCBFShield().filter(0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, **obstacle_kwargs)
+    assert (res.v, res.w) == (0.0, 0.0), f"unplaceable obstacle not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input
+
+
+@pytest.mark.parametrize(
+    "x, y, v_bad, v_ref",
+    [
+        # v_ref: unit vector from the obstacle toward the robot origin times the 1.0 m/s cap (hand-computed)
+        (0.40, 0.00, (_NAN, 0.0), (-1.0, 0.0)),
+        (0.40, 0.00, (-0.5, _NAN), (-1.0, 0.0)),
+        (0.30, 0.20, (_NAN, _NAN), (-0.8320502943378437, -0.5547001962252291)),
+    ],
+)
+def test_dynamic_obstacle_with_nonfinite_velocity_is_treated_as_head_on_at_speed_cap(x, y, v_bad, v_ref):
+    """R5: a NaN velocity made the obstacle's rows NaN, so the robot drove at it (v=+0.20 toward 0.40 m)."""
+    bad = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(x, y, v_bad[0], v_bad[1], 0.18)]
+    )
+    ref = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(x, y, v_ref[0], v_ref[1], 0.18)]
+    )
+    assert ref.v < 0.2 - 1e-3  # precondition: the head-on obstacle does constrain v
+    assert bad.v == pytest.approx(ref.v, abs=1e-9) and bad.w == pytest.approx(ref.w, abs=1e-9), (
+        f"NaN velocity ({bad.v:.4f}, {bad.w:.4f}) != worst-case head-on ({ref.v:.4f}, {ref.w:.4f})"
+    )
+    assert bad.nonfinite_input and not ref.nonfinite_input
+
+
+def test_dynamic_obstacle_with_nonfinite_covariance_uses_largest_margin():
+    """R5: a NaN covariance was read as lam_max = 0, i.e. no uncertainty padding at all."""
+
+    def run(obs):
+        return DiscreteSoftCBFShield().filter(
+            0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[obs]
+        )
+
+    # 0.65 m ahead, closing at 0.3 m/s: free without padding, braked (not saturated) with the 0.14 m cap
+    no_pad = run((0.65, 0.0, -0.3, 0.0, 0.18, 0.0))
+    max_pad = run((0.65, 0.0, -0.3, 0.0, 0.18, 1.0e6))  # sigma padding saturates at 0.14 m
+    assert max_pad.v < no_pad.v - 1e-3  # precondition: the padding changes the command here
+
+    nan_cov = np.diag([0.01, 0.01, 0.04, 0.04])
+    nan_cov[0, 0] = _NAN
+    nan_tuple = run((0.65, 0.0, -0.3, 0.0, 0.18, _NAN))
+    nan_track = run(_tracked(0.65, 0.0, -0.3, 0.0, P=nan_cov))
+    for res in (nan_tuple, nan_track):
+        assert res.v == pytest.approx(max_pad.v, abs=1e-9) and res.w == pytest.approx(max_pad.w, abs=1e-9), (
+            f"NaN covariance ({res.v:.4f}, {res.w:.4f}) != max padding ({max_pad.v:.4f}, {max_pad.w:.4f})"
+        )
+        assert res.nonfinite_input
+
+
+def test_mq2_escape_never_steers_toward_a_nonfinite_waypoint():
+    """R5/F4: a NaN escape or LIFO waypoint produced (0.04, w_max) from a meaningless bearing."""
+    gas_here = [(0.0, 0.0, 0.6, True, True)]  # robot at the center of a locally triggered MQ-2 zone
+
+    def run(lifo, **kw):
+        return DiscreteSoftCBFShield().filter(
+            0.0,
+            0.0,
+            rx=0.0,
+            ry=0.0,
+            rth=0.0,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch2_hazards=gas_here,
+            lifo_waypoints=lifo,
+            **kw,
+        )
+
+    clean = run([(-1.0, 0.0)])
+    assert clean.mq2_escape_active and clean.mq2_escape_target == (-1.0, 0.0)  # precondition
+    bad_esc = run([(-1.0, 0.0)], safe_escape_wp=(_NAN, 0.0))
+    assert bad_esc.mq2_escape_target == (-1.0, 0.0), f"NaN escape waypoint was used: {bad_esc.mq2_escape_target}"
+    assert (bad_esc.v, bad_esc.w) == (clean.v, clean.w)
+    assert bad_esc.nonfinite_input and not clean.nonfinite_input
+
+    # Only a NaN LIFO entry, robot exactly at the gas center (no radial direction, no finite waypoint): the NaN entry
+    # is dropped and, since every bearing leaves the zone from its center, the escape heads straight out along the
+    # current heading even with a zero nominal command (#50 review: (0, 0) here froze the robot in the gas).
+    bad_lifo = DiscreteSoftCBFShield().filter(
+        0.0,
+        0.0,
+        rx=0.0,
+        ry=0.0,
+        rth=0.0,
+        dt=0.1,
+        scan_pts_sensor=_NOTHING_NEAR,
+        ch2_hazards=gas_here,
+        lifo_waypoints=[(_NAN, 0.0)],
+    )
+    assert bad_lifo.nonfinite_input
+    assert bad_lifo.mq2_escape_target is not None, "no escape target from the gas center"
+    tx, ty = bad_lifo.mq2_escape_target
+    assert math.isfinite(tx) and math.isfinite(ty) and math.hypot(tx, ty) > 0.6, (
+        f"escape target not a finite point beyond the 0.6 m zone: {(tx, ty)}"
+    )
+    assert bad_lifo.v > 0.0, f"gas escape from the center did not move: ({bad_lifo.v:.4f}, {bad_lifo.w:.4f})"
+
+
+@pytest.mark.parametrize("v_nom", [0.2, 0.0])
+@pytest.mark.parametrize("lifo", [[], [(_NAN, 0.0)]], ids=["empty_lifo", "nan_lifo"])
+def test_mq2_escape_from_exact_gas_center_without_finite_lifo_leaves_the_zone(lifo, v_nom):
+    """#50 review: on a local MQ-2 gas center with no finite LIFO waypoint the radial fallback has no direction; the
+    escape then returned (0, 0) every tick and the robot stayed at d = 0.0 m inside the 0.6 m zone for good."""
+    shield = DiscreteSoftCBFShield()
+    gas_here = [(0.0, 0.0, 0.6, True, True)]
+    x = y = 0.0
+    th = 0.5
+    for k in range(45):
+        res = shield.filter(
+            v_nom,
+            0.0,
+            rx=x,
+            ry=y,
+            rth=th,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch2_hazards=gas_here,
+            lifo_waypoints=lifo,
+            now_sec=100.0 + 0.1 * k,
+        )
+        x += res.v * math.cos(th) * 0.1
+        y += res.v * math.sin(th) * 0.1
+        th += res.w * 0.1
+    d = math.hypot(x, y)
+    assert d >= 0.6, f"robot still inside the 0.6 m gas zone after 4.5 s: d = {d:.3f} m"
+
+
+@pytest.mark.parametrize("v_nom", [0.2, 0.0])
+@pytest.mark.parametrize(
+    "lifo, safe_escape_wp",
+    [
+        ([(0.0, 0.0)], None),
+        ([(5e-5, 0.0)], None),
+        ([(0.0, 0.0), (_NAN, 0.0)], None),
+        ([], (0.0, 0.0)),
+        ([], (0.30, 0.0)),
+    ],
+    ids=["lifo_on_robot", "lifo_5e-5_from_robot", "lifo_on_robot_and_nan", "escape_wp_on_robot", "escape_wp_in_zone"],
+)
+def test_mq2_escape_ignores_targets_on_the_robot_or_inside_the_gas_zone(lifo, safe_escape_wp, v_nom):
+    """#50 review 2: the gas center is the robot's own position when the MQ-2 reading crosses the threshold, so a
+    breadcrumb (or start_pose) logged there sits on the robot. As the only finite LIFO waypoint it won best_any_wp (no
+    distance floor) and was returned before the heading fallback; a safe_escape_wp on the robot was returned at once.
+    The nominal then had no direction (dist < 1e-4 -> (0, 0)), and the robot stayed at d = 0.0 m every tick.
+    #50 review 3: no case had a safe_escape_wp off the robot but inside the zone, so loosening the zone test
+    (>= hr to >= 0.01 m) failed no test; the robot then parks on that waypoint, 0.30 m from the center."""
+    shield = DiscreteSoftCBFShield()
+    gas_here = [(0.0, 0.0, 0.6, True, True)]
+    x = y = 0.0
+    th = 0.5
+    for k in range(45):
+        res = shield.filter(
+            v_nom,
+            0.0,
+            rx=x,
+            ry=y,
+            rth=th,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch2_hazards=gas_here,
+            lifo_waypoints=lifo,
+            safe_escape_wp=safe_escape_wp,
+            now_sec=100.0 + 0.1 * k,
+        )
+        x += res.v * math.cos(th) * 0.1
+        y += res.v * math.sin(th) * 0.1
+        th += res.w * 0.1
+    d = math.hypot(x, y)
+    assert d >= 0.6, f"robot still inside the 0.6 m gas zone after 4.5 s: d = {d:.3f} m"
+
+
+def test_fail_safe_ticks_are_counted_without_poisoning_episode_stats():
+    """R5: one NaN command turned mean_intervention_norm into NaN for the rest of the episode."""
+    shield = DiscreteSoftCBFShield()
+    for v_nom in (0.1, _NAN, 0.1):
+        shield.filter(v_nom, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR)
+    st = shield.get_stats()
+    assert st["total_steps"] == 3.0 and st["nonfinite_input_steps"] == 1.0
+    # The finite ticks pass unchanged in open space; the NaN tick has no defined norm and adds none.
+    assert st["mean_intervention_norm"] == 0.0
+
+
+def test_kkt_residual_never_reports_a_nan_problem_as_converged():
+    """R5: max(0.0, NaN) returned 0.0, so a NaN nominal command looked like an exact KKT point."""
+    lo = np.array([-0.10, -0.65])
+    hi = np.array([0.20, 0.65])
+    u_nan = np.array([_NAN, 0.0])
+    p = np.array([2000.0])
+    cases = {
+        "no rows": (np.empty((0, 2)), np.empty(0), np.empty(0)),
+        "row inactive at the clipped nominal": (np.array([[1.0, 0.0]]), np.array([0.05]), p),
+        "row active at the clipped nominal": (np.array([[-1.0, 0.0]]), np.array([0.05]), p),
+    }
+    for u_bad in (u_nan, np.array([_INF, 0.0])):
+        for name, (A, b, pd) in cases.items():
+            u_opt, _, kkt, _, _, _ = solve_soft_cbf_qp_pdas(u_bad, A, b, pd, 1.0, 0.05, lo, hi)
+            assert math.isinf(kkt) and kkt > 0.0, (
+                f"{name} ({u_bad[0]}): non-finite nominal expected kkt=+inf, got {kkt}"
+            )
+            # max(lo, nan) == lo used to return the full-reverse box corner; return the stop point instead.
+            assert tuple(u_opt) == (0.0, 0.0), f"{name}: non-finite nominal returned {tuple(u_opt)}"
+    kkt_at_bound = compute_kkt_residual(
+        np.array([-0.10, 0.0]), u_nan, np.empty((0, 2)), np.empty(0), np.empty(0), 1.0, 0.05, lo, hi
+    )
+    assert math.isinf(kkt_at_bound) and kkt_at_bound > 0.0, (
+        f"compute_kkt_residual expected +inf for NaN gradient, got {kkt_at_bound}"
+    )
+
+
+def test_fail_safe_stop_is_not_undone_by_post_deadzone_recheck():
+    """R5: after a fail-safe stop, the post-deadzone recheck must not clamp (0, 0) into a stale slew box."""
+    shield = DiscreteSoftCBFShield()
+    left_front = np.array([[0.13, 0.10]], dtype=np.float64)  # breached left-front barrier
+    shield.filter(0.0, 0.55, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, now_sec=100.0)
+    shield.filter(0.0, 0.0, dt=0.1, scan_pts_sensor=left_front, now_sec=100.1)
+    assert shield.enforce_post_deadzone_safety(0.0, 0.0, 0.0, 0.0)[1] > 0.0  # precondition: w slew box excludes 0
+
+    res = shield.filter(_NAN, 0.0, dt=0.1, scan_pts_sensor=left_front, now_sec=100.2)
+    assert (res.v, res.w) == (0.0, 0.0), f"NaN command not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert shield.enforce_post_deadzone_safety(0.0, 0.0, res.v, res.w) == (0.0, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# R10 / R12 (#49): input defaults and configuration guards. The controller always passes
+# 5-tuple hazards and positive weights, so its behaviour is unchanged.
+# ---------------------------------------------------------------------------
+def test_hazard_without_gas_flag_is_not_treated_as_gas():
+    """R10: a hazard given as (x, y, r) defaulted to an MQ-2 gas zone, so deep inside a person or
+    AUDIO_DISTRESS zone the shield dropped its Ch2 row for the LIFO escape. Unknown class means not gas."""
+
+    def run(hazard):
+        return DiscreteSoftCBFShield().filter(
+            0.0,
+            0.0,
+            rx=0.0,
+            ry=0.0,
+            rth=0.0,
+            dt=0.1,
+            scan_pts_sensor=_NOTHING_NEAR,
+            ch2_hazards=[hazard],
+            lifo_waypoints=[(-1.0, 0.0)],
+        )
+
+    assert run((0.0, 0.0, 0.6, True, False)).mq2_escape_active  # precondition: a gas zone here escapes
+    bare = run((0.0, 0.0, 0.6))
+    non_gas = run((0.0, 0.0, 0.6, False, False))
+    assert not bare.mq2_escape_active, "hazard without the gas flag triggered the MQ-2 escape"
+    assert bare.num_constraints == non_gas.num_constraints == 2
+    assert (bare.v, bare.w) == (non_gas.v, non_gas.w)
+
+
+@pytest.mark.parametrize("value", [0.0, -0.05, _NAN, _INF, -_INF])
+@pytest.mark.parametrize("weight", ["w_v", "w_w"])
+def test_qp_weights_must_be_positive_and_finite(weight, value):
+    """R12: Q = diag(w_v, w_w) must be positive definite. w_w = 0 raised ZeroDivisionError in the PDAS
+    Newton step at a wall, NaN/inf weights silently ignored the CBF rows (v = +0.20 toward a wall 0.17 m
+    ahead), and negative weights made the QP non-convex. Reject such a configuration at construction."""
+    with pytest.raises(ValueError, match=weight):
+        DiscreteSoftCBFShield(**{weight: value})
+
+
+# ---------------------------------------------------------------------------
+# #50 audit follow-ups: non-finite dt / scan angle metadata / post-deadzone / overflow / ctor bounds.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("dt_bad", [_NAN, _INF, -_INF, 0.0, -0.1])
+def test_nonfinite_or_nonpositive_dt_fails_safe_to_stop(dt_bad):
+    """#50: dt=inf drove v=+0.20 into a 0.17 m wall; dt=NaN shrunk dt_use to 1e-4 without flagging."""
+    wall17 = np.array([[0.17, 0.0]], dtype=np.float64)
+    res = DiscreteSoftCBFShield().filter(0.2, 0.0, dt=dt_bad, scan_pts_sensor=wall17)
+    assert (res.v, res.w) == (0.0, 0.0), f"bad dt={dt_bad} not stopped: ({res.v:.4f}, {res.w:.4f})"
+    assert res.nonfinite_input and res.intervened
+
+
+@pytest.mark.parametrize(
+    "angle_min, angle_increment",
+    [(_NAN, None), (_INF, None), (-_INF, None), (0.0, _NAN), (0.0, _INF), (0.0, -_INF)],
+)
+def test_nonfinite_scan_angle_metadata_fails_safe_to_stop(angle_min, angle_increment):
+    """#50: round(nan/inf, 6) does not raise, so NaN/inf scan angles dropped every LiDAR ray and drove v=+0.20."""
+    ranges = [0.17] + [3.0] * 359
+    res = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_ranges=ranges, angle_min=angle_min, angle_increment=angle_increment
+    )
+    assert (res.v, res.w) == (0.0, 0.0), (
+        f"non-finite scan angle ({angle_min}, {angle_increment}) not stopped: ({res.v:.4f}, {res.w:.4f})"
+    )
+    assert res.nonfinite_input and res.intervened
+
+
+def test_post_deadzone_recheck_and_motor_deadzone_fail_safe_on_nonfinite():
+    """#50: NaN inputs to enforce_post_deadzone_safety() or apply_motor_deadzone() must stop, not hit box corners."""
+    from disaster_recovery.recovery_controller import apply_motor_deadzone
+
+    shield = DiscreteSoftCBFShield()
+    wall17 = np.array([[0.17, 0.0]], dtype=np.float64)
+    r_open = shield.filter(0.1, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR)
+    assert shield.enforce_post_deadzone_safety(_NAN, 0.0, r_open.v, r_open.w) == (0.0, 0.0)
+    assert shield.enforce_post_deadzone_safety(0.0, _NAN, r_open.v, r_open.w) == (0.0, 0.0)
+    assert shield.enforce_post_deadzone_safety(_INF, 0.0, r_open.v, r_open.w) == (0.0, 0.0)
+
+    shield_w = DiscreteSoftCBFShield()
+    r_wall = shield_w.filter(0.2, 0.0, dt=0.1, scan_pts_sensor=wall17)
+    assert shield_w.enforce_post_deadzone_safety(_NAN, 0.0, r_wall.v, r_wall.w) == (0.0, 0.0)
+    assert shield_w.enforce_post_deadzone_safety(0.2, 0.0, _NAN, r_wall.w) == (0.0, 0.0)
+
+    assert apply_motor_deadzone(_NAN, 0.0, min_v=0.025, min_w=0.08) == (0.0, 0.0)
+    assert apply_motor_deadzone(0.0, _INF, min_v=0.025, min_w=0.08) == (0.0, 0.0)
+
+
+def test_dynamic_velocity_hypot_overflow_and_huge_obstacle_radius_fail_safe():
+    """#50: huge finite velocities (-1.5e308, -1.5e308) overflowed hypot to inf -> sc_v=0 -> zeroed velocity;
+    huge finite radii (1e200) overflowed r_safe^2 to inf -> bypassed CBF."""
+    ref = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(0.65, 0.0, -1.0, 0.0, 0.18)]
+    )
+    ovf = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(0.65, 0.0, -1.5e308, -1.5e308, 0.18)]
+    )
+    assert ovf.v == pytest.approx(ref.v, abs=1e-9) and ovf.w == pytest.approx(ref.w, abs=1e-9)
+    assert ovf.nonfinite_input
+
+    for ch1 in ([(0.4, 0.0, 1.0e200)], [(1.0e200, 0.0, 1.0e200)]):
+        res = DiscreteSoftCBFShield().filter(0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, ch1_obstacles=ch1)
+        assert (res.v, res.w) == (0.0, 0.0), f"huge ch1 {ch1} not stopped: ({res.v:.4f}, {res.w:.4f})"
+        assert res.nonfinite_input
+
+    # The same r_safe^2 overflow guard on the Ch2 zone and dynamic-obstacle rows (#50 review 2: no test covered them).
+    # #50 review 3: a Ch2 zone 2e154 m away raised OverflowError: d2 used float ** 2, which raises instead of
+    # returning inf, so the guard never ran.
+    for kw in (
+        {"ch2_hazards": [(0.4, 0.0, 1.0e200)]},
+        {"ch2_hazards": [(2.0e154, 0.0, 0.3)]},
+        {"dynamic_obstacles": [(0.65, 0.0, 0.0, 0.0, 1.0e200)]},
+    ):
+        res = DiscreteSoftCBFShield().filter(0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, **kw)
+        assert (res.v, res.w) == (0.0, 0.0), f"huge radius {kw} not stopped: ({res.v:.4f}, {res.w:.4f})"
+        assert res.nonfinite_input
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"v_min": _NAN},
+        {"v_max": _NAN},
+        {"w_max": _NAN},
+        {"w_max": 0.0},
+        {"w_max": -0.5},
+        {"v_min": 0.2, "v_max": -0.1},
+        {"v_min": 0.05},  # box without the stop command: v = +0.05 into a breached wall (#50 review)
+        {"v_min": -0.10, "v_max": -0.05},
+        {"dt_default": _NAN},
+        {"dt_default": 0.0},
+        {"gamma_static": _NAN},
+        {"gamma_static": -1.0},
+        {"p_delta_static": _NAN},
+        {"p_delta_static": -1.0},
+        {"p_delta_static": 0.0},  # free slack: v = +0.20 into a wall 0.17 m ahead (#50 review)
+        {"p_delta_dynamic": 0.0},
+        {"p_delta_gas": 0.0},
+        {"dynamic_max_speed_mps": 0.0},
+        {"dynamic_max_speed_mps": _NAN},
+    ],
+)
+def test_constructor_validates_core_bounds_and_parameters(kwargs):
+    """#50: non-finite or inverted box/decay/penalty/speed-cap parameters, a speed box that excludes the stop command,
+    and a zero slack penalty must be rejected at construction."""
+    with pytest.raises(ValueError):
+        DiscreteSoftCBFShield(**kwargs)
+
+
+def test_dynamic_max_speed_mps_parameter_caps_speed_and_nan_fallback():
+    """R6 (#50): dynamic_max_speed_mps parameterizes both the speed clamp and the NaN-velocity fallback."""
+    fast_ref = DiscreteSoftCBFShield(dynamic_max_speed_mps=1.5).filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(0.90, 0.0, -1.5, 0.0, 0.18)]
+    )
+    fast_clamped = DiscreteSoftCBFShield(dynamic_max_speed_mps=1.5).filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(0.90, 0.0, -3.0, 0.0, 0.18)]
+    )
+    fast_nan = DiscreteSoftCBFShield(dynamic_max_speed_mps=1.5).filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(0.90, 0.0, _NAN, 0.0, 0.18)]
+    )
+    default_10 = DiscreteSoftCBFShield().filter(
+        0.2, 0.0, dt=0.1, scan_pts_sensor=_NOTHING_NEAR, dynamic_obstacles=[(0.90, 0.0, -1.5, 0.0, 0.18)]
+    )
+    assert fast_ref.v < default_10.v - 1e-3  # precondition: 1.5 m/s cap brakes harder than 1.0 m/s cap
+    assert fast_clamped.v == pytest.approx(fast_ref.v, abs=1e-9)
+    assert fast_nan.v == pytest.approx(fast_ref.v, abs=1e-9) and fast_nan.nonfinite_input
