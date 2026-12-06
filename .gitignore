@@ -51,3 +51,4 @@ ENTRYPOINT
 ENV
 EOF
 FROM
+.mypy_cache/
