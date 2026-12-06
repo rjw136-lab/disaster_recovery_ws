@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
 
 # Model weights (downloaded automatically by Ultralytics / Faster-Whisper)
 *.pt
