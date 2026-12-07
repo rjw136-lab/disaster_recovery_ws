@@ -5,6 +5,7 @@ Fixed hyperparameters: imgsz 416 (the NCNN model is exported and run at the same
 mosaic 1.0, flipud 0.0, fliplr 0.5 and Ultralytics' HSV augmentation (hsv_h 0.015, hsv_s 0.7, hsv_v 0.4, written out
 so that a change of Ultralytics' defaults does not change the run). Tunable schedule defaults match the v3 recipe
 (#59): --lr0 0.003, --cos-lr (disable with --no-cos-lr), --close-mosaic 15, 100 epochs.
+Defaults now use the v3 recipe; to reproduce v1/v2, pass --lr0 0.01 --no-cos-lr --close-mosaic 10.
 The dataset must name exactly the classes the onboard node maps: 0 low_obstacle (Ch1), 1 person (Ch2).
 
 Run inside the ROS container (Ultralytics and CUDA live there), with the data and the runs on the HDD, e.g.
