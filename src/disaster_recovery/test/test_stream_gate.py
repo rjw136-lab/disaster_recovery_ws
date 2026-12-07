@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import time
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 import pytest
 import yaml
@@ -13,6 +13,7 @@ _PKG = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _PKG not in sys.path:
     sys.path.insert(0, _PKG)
 
+from disaster_recovery.onboard_yolo_supervisor import FailoverSupervisor  # noqa: E402
 from disaster_recovery.stream_gate_core import StreamGateCore  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -60,69 +61,142 @@ def test_blocks_after_3s_timeout_and_counts_drops():
     }
 
 
-def test_reopens_after_2s_stable_heartbeats():
+def test_reopens_immediately_on_heartbeat_and_returns_idle_after_2s():
+    """First heartbeat at t after outage reopens immediately (ACTIVE+OPEN); 2.0 s stable returns IDLE."""
     gate = StreamGateCore(start_s=0.0)
     gate.on_heartbeat(0.0)
-    assert gate.on_message('camera', 100, 3.1) is False  # triggers BLOCKED
+    assert gate.on_message('camera', 100, 3.1) is False  # triggers ACTIVE + BLOCKED
+    assert gate.status_dict(3.1)['state'] == 'BLOCKED'
+    assert gate.status_dict(3.1)['supervisor_state'] == 'ACTIVE'
 
-    # Heartbeats resume at t=5.0 at 10 Hz (0.1 s interval <= 0.5 s max gap)
-    t = 5.0
-    for i in range(20):
+    # First heartbeat arrives at t=5.0 -> gate opens immediately at t=5.0 while supervisor stays ACTIVE
+    gate.on_heartbeat(5.0)
+    assert gate.is_blocked(5.0) is False
+    assert gate.on_message('camera', 200, 5.0) is True
+    st_mid = gate.status_dict(5.0)
+    assert st_mid['state'] == 'OPEN'
+    assert st_mid['supervisor_state'] == 'ACTIVE'
+
+    # Continued 10 Hz heartbeats keep gate OPEN and supervisor ACTIVE through 6.9 s
+    for step in range(1, 20):
+        t = round(5.0 + step * 0.1, 3)
         gate.on_heartbeat(t)
-        assert gate.is_blocked(t) is True
-        assert gate.on_message('camera', 200, t + 0.01) is False
-        t = round(t + 0.1, 3)
+        assert gate.is_blocked(t) is False
+        assert gate.on_message('camera', 200, round(t + 0.01, 3)) is True
+        st_run = gate.status_dict(t)
+        assert st_run['state'] == 'OPEN'
+        assert st_run['supervisor_state'] == 'ACTIVE'
 
-    # At t=7.0, streak is 7.0 - 5.0 = 2.0 s >= failback_stable_s
+    # At t=7.0, streak is 7.0 - 5.0 = 2.0 s >= failback_stable_s -> supervisor returns IDLE
     gate.on_heartbeat(7.0)
-    assert gate.is_blocked(7.0) is False
-    assert gate.on_message('camera', 300, 7.05) is True
-    assert gate.on_message('audio', 48000, 7.1) is True
-
-    st = gate.status_dict(7.1)
-    assert st['state'] == 'OPEN'
-    assert st['streams']['camera']['forwarded_msgs'] == 1
-    assert st['streams']['camera']['forwarded_bytes'] == 300
-    assert st['streams']['camera']['dropped_msgs'] == 21
-    assert st['streams']['camera']['dropped_bytes'] == 100 + 20 * 200
+    st_end = gate.status_dict(7.0)
+    assert st_end['state'] == 'OPEN'
+    assert st_end['supervisor_state'] == 'IDLE'
+    assert gate.on_message('audio', 48000, 7.05) is True
+    assert gate.status_dict(7.05)['streams']['camera']['forwarded_msgs'] == 20
+    assert gate.status_dict(7.05)['streams']['camera']['dropped_msgs'] == 1
 
 
-def test_flapping_link_stays_blocked():
+def test_flapping_link_blocks_whenever_heartbeat_gap_exceeds_max_gap():
+    """While ACTIVE, gate forwards within 0.5 s of a heartbeat and blocks again once gap > 0.5 s."""
     gate = StreamGateCore(start_s=0.0)
     gate.on_heartbeat(0.0)
     assert gate.on_message('camera', 100, 3.5) is False
 
-    # Case 1: regular gaps of 0.6 s (> 0.5 s failback_max_gap_s)
+    # Irregular 0.8 s heartbeats: OPEN during [t, t+0.5], BLOCKED during (t+0.5, t+0.8)
     t = 5.0
-    for _ in range(10):
+    for _ in range(5):
         gate.on_heartbeat(t)
-        assert gate.is_blocked(t) is True
-        assert gate.on_message('camera', 100, t + 0.05) is False
-        t = round(t + 0.6, 3)
+        assert gate.is_blocked(t) is False
+        assert gate.on_message('camera', 100, round(t + 0.2, 3)) is True
+        st_open = gate.status_dict(round(t + 0.2, 3))
+        assert st_open['state'] == 'OPEN'
+        assert st_open['supervisor_state'] == 'ACTIVE'
 
-    # Case 2: 1.5 s burst (< 2.0 s) separated by 0.7 s drops
-    for burst_start in (15.0, 17.2, 19.4):
-        for step in range(16):
-            now = round(burst_start + step * 0.1, 3)
-            gate.on_heartbeat(now)
-            assert gate.is_blocked(now) is True
-        assert gate.on_message('audio', 48000, burst_start + 1.55) is False
+        late_t = round(t + 0.55, 3)
+        assert gate.is_blocked(late_t) is True
+        assert gate.on_message('audio', 48000, late_t) is False
+        st_blk = gate.status_dict(late_t)
+        assert st_blk['state'] == 'BLOCKED'
+        assert st_blk['supervisor_state'] == 'ACTIVE'
+        t = round(t + 0.8, 3)
 
 
-def test_late_heartbeat_after_timeout_still_blocks_until_stable():
+def test_late_heartbeat_after_timeout_enters_active_and_reopens_until_next_gap():
+    """A heartbeat arriving after >3.0 s without intermediate polls still enters ACTIVE, opens for <=0.5 s."""
     gate = StreamGateCore(start_s=0.0)
     gate.on_heartbeat(0.0)
     # No polls or messages between 0.0 and 4.0; heartbeat arrives after 4.0 s gap.
     gate.on_heartbeat(4.0)
-    assert gate.is_blocked(4.0) is True
-    assert gate.on_message('camera', 100, 4.1) is False
+    st_now = gate.status_dict(4.0)
+    assert st_now['supervisor_state'] == 'ACTIVE'
+    assert st_now['state'] == 'OPEN'
+    assert gate.on_message('camera', 100, 4.2) is True
+    # Without another heartbeat, gap > 0.5 s blocks immediately (no second 3.0 s wait)
+    assert gate.on_message('camera', 100, 4.55) is False
+    st_blk = gate.status_dict(4.55)
+    assert st_blk['supervisor_state'] == 'ACTIVE'
+    assert st_blk['state'] == 'BLOCKED'
+
+
+@pytest.mark.parametrize(
+    'name,duration_s,hb_predicate',
+    [
+        ('before_first_hb', 5.0, lambda t: False),
+        ('normal_10hz', 5.0, lambda t: round(t * 20) % 2 == 0),
+        ('outage_over_3s', 5.5, lambda t: t <= 1.0 and round(t * 20) % 2 == 0),
+        ('recovery_10hz', 7.5, lambda t: (t <= 0.5 or t >= 4.0) and round(t * 20) % 2 == 0),
+        ('irregular_08s_recovery', 10.0, lambda t: (
+            (t <= 0.5 and round(t * 20) % 2 == 0)
+            or (t >= 4.0 and round((t - 4.0) * 20) % 16 == 0)
+        )),
+        ('drop_again_mid_recovery', 10.0, lambda t: (
+            (t <= 0.5 or (4.0 <= t <= 5.0) or t >= 7.0) and round(t * 20) % 2 == 0
+        )),
+    ],
+)
+def test_complementarity_with_failover_supervisor_across_scenarios(
+    name: str,
+    duration_s: float,
+    hb_predicate: Callable[[float], bool],
+):
+    """At every 0.05 s step, gate forwarding equals `not independent_supervisor.should_publish(t)`."""
+    gate = StreamGateCore(start_s=0.0)
+    ref = FailoverSupervisor(start_s=0.0)
+
+    saw_active_open = False
+    saw_active_blocked = False
+    steps = int(round(duration_s / 0.05))
+    for k in range(steps + 1):
+        t = round(k * 0.05, 6)
+        if hb_predicate(t):
+            gate.on_heartbeat(t)
+            ref.on_heartbeat(t)
+        ref_active = ref.update(t)
+        expected_forward = not ref.should_publish(t)
+
+        got_forward = gate.on_message('camera', 128, t)
+        assert got_forward is expected_forward, f'{name} at t={t}'
+
+        st = gate.status_dict(t)
+        assert st['supervisor_state'] == ('ACTIVE' if ref_active else 'IDLE'), f'{name} at t={t}'
+        assert st['state'] == ('OPEN' if expected_forward else 'BLOCKED'), f'{name} at t={t}'
+        if st['supervisor_state'] == 'ACTIVE' and st['state'] == 'OPEN':
+            saw_active_open = True
+        if st['supervisor_state'] == 'ACTIVE' and st['state'] == 'BLOCKED':
+            saw_active_blocked = True
+
+    if name in ('recovery_10hz', 'irregular_08s_recovery', 'drop_again_mid_recovery'):
+        assert saw_active_open and saw_active_blocked
 
 
 def test_force_active_and_invalid_stream():
     gate = StreamGateCore(force_active=True, start_s=0.0)
     gate.on_heartbeat(0.0)
     assert gate.on_message('camera', 100, 0.1) is False
-    assert gate.status_dict(0.1)['state'] == 'BLOCKED'
+    st = gate.status_dict(0.1)
+    assert st['state'] == 'BLOCKED'
+    assert st['supervisor_state'] == 'ACTIVE'
     with pytest.raises(ValueError):
         gate.on_message('lidar', 100, 0.2)
 
@@ -236,7 +310,7 @@ def test_rclpy_passthrough_byte_identity_and_qos():
         rclpy.shutdown()
 
 
-def test_rclpy_blocks_on_heartbeat_loss_and_resumes_after_failback():
+def test_rclpy_blocks_on_heartbeat_loss_and_reopens_on_heartbeat_resume():
     rclpy = _run_rclpy()
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
@@ -260,7 +334,7 @@ def test_rclpy_blocks_on_heartbeat_loss_and_resumes_after_failback():
             Parameter('heartbeat_topic', value='/t_fb/hb'),
             Parameter('status_topic', value='/t_fb/status'),
             Parameter('heartbeat_timeout_s', value=0.4),
-            Parameter('failback_stable_s', value=0.5),
+            Parameter('failback_stable_s', value=1.0),
             Parameter('failback_max_gap_s', value=0.25),
             Parameter('status_rate_hz', value=10.0),
         ]
@@ -292,7 +366,6 @@ def test_rclpy_blocks_on_heartbeat_loss_and_resumes_after_failback():
         )
 
         hb_enabled = {'on': True}
-        seq = {'n': 0}
 
         def _beat() -> None:
             if hb_enabled['on']:
@@ -324,7 +397,7 @@ def test_rclpy_blocks_on_heartbeat_loss_and_resumes_after_failback():
             while time.monotonic() < end:
                 ex.spin_once(timeout_sec=0.01)
 
-        # 1. Normal operation (OPEN)
+        # 1. Normal operation (OPEN + IDLE)
         spin(0.35)
         pre_cam = _send_cam(b'PRE_OUTAGE_CAM')
         pre_aud = _send_aud(b'PRE_OUTAGE_AUD')
@@ -332,11 +405,13 @@ def test_rclpy_blocks_on_heartbeat_loss_and_resumes_after_failback():
         assert pre_cam in got_cam
         assert pre_aud in got_aud
         assert statuses and statuses[-1]['state'] == 'OPEN'
+        assert statuses[-1]['supervisor_state'] == 'IDLE'
 
-        # 2. Stop heartbeats -> timeout (0.4 s) -> BLOCKED
+        # 2. Stop heartbeats -> timeout (0.4 s) -> BLOCKED + ACTIVE
         hb_enabled['on'] = False
         spin(0.6)
         assert statuses[-1]['state'] == 'BLOCKED'
+        assert statuses[-1]['supervisor_state'] == 'ACTIVE'
         cam_before_drop = len(got_cam)
         aud_before_drop = len(got_aud)
 
@@ -348,25 +423,41 @@ def test_rclpy_blocks_on_heartbeat_loss_and_resumes_after_failback():
         assert statuses[-1]['streams']['camera']['dropped_msgs'] >= 1
         assert statuses[-1]['streams']['audio']['dropped_msgs'] >= 1
 
-        # 3. Resume heartbeats -> must stay BLOCKED before 0.5 s stable window
+        # 3. Resume heartbeats -> immediately OPEN while supervisor is still ACTIVE (< 1.0 s)
         hb_enabled['on'] = True
         spin(0.2)
-        _send_cam(b'STILL_BLOCKED_CAM')
-        spin(0.1)
-        assert len(got_cam) == cam_before_drop
-
-        # 4. Complete 0.5 s stable window -> OPEN, only new messages forwarded (no buffered replay)
-        spin(0.45)
         assert statuses[-1]['state'] == 'OPEN'
-        seq['n'] += 1
+        assert statuses[-1]['supervisor_state'] == 'ACTIVE'
+        early_cam = _send_cam(b'EARLY_RESUME_CAM')
+        early_aud = _send_aud(b'EARLY_RESUME_AUD')
+        spin(0.2)
+        assert early_cam in got_cam
+        assert early_aud in got_aud
+        assert dropped_cam not in got_cam
+        assert dropped_aud not in got_aud
+
+        # 4. Drop again during ACTIVE (> 0.25 s) -> blocks immediately without 0.4 s timeout
+        hb_enabled['on'] = False
+        spin(0.35)
+        assert statuses[-1]['state'] == 'BLOCKED'
+        assert statuses[-1]['supervisor_state'] == 'ACTIVE'
+        cam_before_drop2 = len(got_cam)
+        dropped_cam2 = _send_cam(b'DROPPED_MID_RECOVERY')
+        spin(0.15)
+        assert len(got_cam) == cam_before_drop2
+        assert dropped_cam2 not in got_cam
+
+        # 5. Stable recovery (> 1.0 s) -> OPEN + IDLE, only new messages forwarded
+        hb_enabled['on'] = True
+        spin(1.25)
+        assert statuses[-1]['state'] == 'OPEN'
+        assert statuses[-1]['supervisor_state'] == 'IDLE'
         post_cam = _send_cam(b'POST_RECOVERY_CAM')
         post_aud = _send_aud(b'POST_RECOVERY_AUD')
-        spin(0.25)
+        spin(0.2)
 
         assert post_cam in got_cam
         assert post_aud in got_aud
-        assert dropped_cam not in got_cam
-        assert dropped_aud not in got_aud
         assert bytes(deserialize_message(got_cam[-1], CompressedImage).data) == b'POST_RECOVERY_CAM'
         assert bytes(deserialize_message(got_aud[-1], UInt8MultiArray).data) == b'POST_RECOVERY_AUD'
     finally:

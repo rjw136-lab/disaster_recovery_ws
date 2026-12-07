@@ -4,7 +4,8 @@
 Relays robot-local compressed camera frames (/robot_local/camera/image_raw/compressed)
 and raw PCM audio chunks (/robot_local/audio/raw) to the Host-facing topics
 (/camera/image_raw/compressed and /audio/raw) as raw serialized bytes without
-deserialization, dropping packets without buffering while FailoverSupervisor is ACTIVE.
+deserialization, forwarding iff `not FailoverSupervisor.should_publish(now)` (dropping
+packets without buffering whenever the onboard YOLO failover detector is publishing).
 """
 import json
 import time
@@ -113,7 +114,7 @@ class StreamGateNode(Node):
                 )
             else:
                 self.get_logger().info(
-                    '[StreamGate] BLOCKED -> OPEN (heartbeat stable; resuming outbound camera/audio)'
+                    '[StreamGate] BLOCKED -> OPEN (heartbeat resumed; resuming outbound camera/audio)'
                 )
 
     def _cb_heartbeat(self, _msg: Header) -> None:
