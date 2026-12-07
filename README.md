@@ -1376,7 +1376,14 @@ ROS 2에서 프로그램(노드)끼리는 이름 붙은 통로(토픽)로 메시
    - 도킹 위치 가정: 도킹 표지가 출발 위치 정면 벽에 있다고 가정한다.
    - MQ-2 실물을 아직 연결하지 않았다(`gas_stale_triggers_recovery: false`).
    - 블랙박스의 Wi-Fi 스트리밍 차단 기능은 아직 구현하지 않았다.
-   - 통신이 끊긴 뒤 새로 나타난 조난자는 Host의 YOLO로 찾을 수 없다. 끊기기 전에 받아 둔 로봇 내 캐시와, 로봇의 MQ-2 실시간 감지만 동작한다. 통신이 완전히 끊긴 깊은 곳에서 영상으로 찾으려면 RPi 4에 NPU(신경망 가속기, 예: Hailo)를 달아야 한다.
+   - 통신이 끊긴 뒤 새로 나타난 조난자는 Host의 YOLO로 찾을 수 없다. 이를 위해 RPi 4 CPU에서 도는 온보드 YOLO26n 비상 탐지 노드를 구현했다(`#55`·`#56`·`#59`, [설계 문서](docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md))[^xue2024][^stopel2026][^abaza2026].
+     - NPU 없이 NCNN FP32(416 입력)로 `2.5 Hz`로 돈다. SoC가 `76 °C` 이상이면 `1.5 Hz`로 낮춘다.
+     - Heartbeat가 `3.0 s` 끊기면 탐지 결과를 내보내기 시작하고, `2.0 s` 동안 안정적으로 다시 들어오면 멈춘다. 같은 물체를 3번 본 뒤에야 로봇 캐시에 올리며, 최대 거리는 `3.0 m`다.
+     - 남은 일:
+       - 실차 주행 검증(4단계)을 아직 하지 않았다.
+       - 로봇 실행 스크립트(launch)에 아직 넣지 않았고, 모델 파일도 RPi에 배치하지 않았다(`model_dir: ""`이면 노드가 꺼진 상태로 남는다).
+       - 제어기 캐시에는 온보드 탐지의 만료가 없다. 오탐이 한 번 올라가면 그 시행이 끝날 때까지 장애물로 남는다.
+     - NPU(예: Hailo)는 더 높은 탐지 주기가 필요할 때의 선택지로 남는다.
 
 ### 최신 Phase 4 · 실주행 핵심 해결 이슈 (상위 7건 / 전체 33건)
 
@@ -1799,3 +1806,15 @@ disaster_recovery_ws/
 [^lee2025]: 이은원, & 김진현 (2025), *장애물 정보를 포함한 SLAM 기반 실시간 환경 맵핑 알고리즘의 개발 및 구현*, 로봇학회 논문지 (Journal of Korea Robotics Society), 20(2), 245-251.
     카메라 객체 탐지와 2D LiDAR 거리 정보를 결합해 SLAM 지도 위에 시맨틱 장애물 마커를 승격·저장하는 프레임워크다.
     본 시스템에서는 수식 (3) 오타(`X·f_y → Y·f_y`) 정정, 270° CCW 역변환, `+0.25 m` 전경 클러스터링 및 통신 단절 대비 온보드 캐시로 확장 적용했다.
+
+[^xue2024]: Xue, F., Chang, Y., Wang, T., Zhou, Y., & Ming, A. (2024), *Indoor Obstacle Discovery on Reflective Ground via Monocular Camera*, arXiv:2401.01445. [arXiv](https://arxiv.org/abs/2401.01445)
+    반사가 심한 실내 바닥에서 단안 카메라로 장애물을 찾는 연구이며, ORG(Obstacle on Reflective Ground) 데이터셋을 공개했다.
+    본 시스템에서는 온보드 YOLO26n의 저상 장애물(`low_obstacle`) 학습 데이터로 ORG의 장애물 마스크를 상자로 바꿔 썼다.
+
+[^stopel2026]: Stopel, M., Smyk, E., & Radtke, K. (2026), *Comparative Performance and Edge Deployment of Quantized YOLO Architectures for Wind Turbine Defect Detection*, Energies, 19(21), 5292. [doi:10.3390/en19215292](https://doi.org/10.3390/en19215292)
+    경량 YOLO(YOLOv8·YOLO11·YOLO26)를 Raspberry Pi 4에 배포해 정확도·속도·메모리를 비교했다. 이 CPU에서는 혼합 INT8/FP16 양자화 모델이 FP32보다 1.5-2.2배 느렸다.
+    본 시스템에서는 RPi 4 온보드 YOLO26n을 양자화하지 않은 FP32로 돌리는 근거로 썼다.
+
+[^abaza2026]: Abaza, B. F., Staicu, A.-A., & Doicin, C. V. (2026), *Lightweight Semantic-Aware Route Planning on Edge Hardware for Indoor Mobile Robots: Monocular Camera–2D LiDAR Fusion with Penalty-Weighted Nav2 Route Server Replanning*, Sensors, 26(7), 2232. [doi:10.3390/s26072232](https://doi.org/10.3390/s26072232) · [GitHub](https://github.com/bogdan-abaza/nav2-semantic-route-server)
+    Raspberry Pi 5 CPU에서 ROS 2 + YOLO26 NCNN(416 입력)으로 물체를 찾아 지도에 올리는 실내 로봇 경로 계획이다. 위치는 중앙값 창으로 안정화하고, 3번 이상 탐지된 물체만 지도에 남긴다.
+    본 시스템에서는 온보드 YOLO26n의 NCNN 416 입력, 3회 탐지 후 캐시 반영, 추적 만료값(`5 s`)을 이 연구에서 가져왔다. LiDAR 융합(ASF)은 LiDAR 평면보다 낮은 물체를 지우므로 쓰지 않았다.
