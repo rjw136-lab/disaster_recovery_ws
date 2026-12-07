@@ -31,17 +31,17 @@
 
 | 검증 항목 | 핵심 결과 | 비교 기준 및 실시간 지표 |
 | :--- | :---: | :--- |
-| **Phase 4 (Sim) 150-Trial 전수 벤치마크** (15대 시나리오 × 10회) | **`126/150` (`84.0%`)** · 도착 `133/150` (`88.7%`)<br>충돌 **`12건`** (`debris=1`, `lidar=11`) | Phase 3 (Option 2) `96/150` (`64.0%`, 충돌 `54건`) 대비 **`+20.0%p`** (양측 Fisher `p = 1.18×10⁻⁴`, 충돌 `-77.8%` `p = 4.07×10⁻⁹`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건` |
-| **Phase 4 100-Trial 동적·강건성 성적** | **`89/100` (`89.0%`)** · 도착 `94/100` (`94.0%`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 양측 Fisher `p = 3.93×10⁻⁷`, 최종 안정화 후 `p = 1.11×10⁻⁷`, 벽체 필터·HOLD 상한 변경 포함) · Phase 3 Option 2 동적 2대 맵 `4/20` (`20.0%`, `p = 7.53×10⁻⁵`) · 강건성 3대 맵 `22/30` (`73.3%`, `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
+| **Phase 4 (Sim) 150-Trial 전수 벤치마크** (15대 시나리오 × 10회) | **`126/150` (`84.0%`)** · 도착 `133/150` (`88.7%`)<br>충돌 **`12건`** (`debris=1`, `lidar=11`) | Phase 3 (Option 2) `96/150` (`64.0%`, 충돌 `54건`) 대비 **`+20.0%p`** (비대응 클린 배치 `same_seed=10/150`·`same_debris=0/150`: 양측 Fisher `p = 1.18×10⁻⁴` · 15층 CMH `p = 4.11×10⁻⁵`, 충돌 `-77.8%` `p = 4.07×10⁻⁹`), Baseline `3/150` (`2.0%`); `same_debris=150/150`·`AUD-01`-`AUD-05` 이상 `0건`은 비교군 3자(Baseline·Phase 2-B·Phase 3) 간 성립 |
+| **Phase 4 100-Trial 동적·강건성 성적** | **`90/100` (`90.0%`)** · 도착 `93/100` (`93.0%`) (최종 안정화; 초기 통합 `89/100` · 도착 `94/100`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`; 초기 `30/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 초기 `30/40` 대비 양측 Fisher `p = 3.93×10⁻⁷`, 최종 `31/40` 대비 `p = 1.11×10⁻⁷` [벽체 필터·HOLD 상한 변경 포함]) · Phase 3 Option 2 동적 2대 맵 Sim 단독 `4/20` (`20.0%`, 동일 Sim 트랙 비교 최종 `15/20` `p = 1.23×10⁻³` · 초기 `14/20` `p = 3.64×10⁻³`; Sim+Real-ONNX 탐색적 풀링 최종 `31/40` `p = 5.23×10⁻⁵` · 초기 `30/40` `p = 7.53×10⁻⁵`) · 강건성 3대 맵 Sim 단독 `22/30` (`73.3%`, 동일 Sim 트랙 `29/30` `p = 2.57×10⁻²`; Sim+Real-ONNX 풀링 `59/60` `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 측정 · RPi 4 미측정) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 30스위트 `504/507 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `122/122` [데이터셋 `24` · 도구 `22` · 3단계 노드 `76`] 포함 전체 `504/507`) |
+| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 31스위트 `515/518 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`] + 학습 곡선 재작도 `3/3` 포함 전체 `515/518`) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
 > **명칭 안내**<br>
 > (1) **Phase 4**는 단일 최종 통합 시스템이며, 물리 파라미터에 따라 **Sim 트랙**(`sim_policy_student_phase4.onnx`)과 **Real TB3 트랙**(`real_tb3_policy_student_phase4.onnx`)으로 배포된다.<br>
-> (2) 벤치마크는 **15대 시나리오 전수 평가(150회, Sim)**, **동적 2대 맵(40회) + 강건성 3대 맵(60회) = 100회(Sim·Real TB3)**, **시맨틱 10회(Sim·Real TB3)**로 구성된다.<br>
+> (2) 벤치마크는 **15대 시나리오 전수 평가(150회, Sim)**, **동적 2대 맵(40회) + 강건성 3대 맵(60회) = 100회(Sim·Real-ONNX [Sim 속도 프로파일])**, **시맨틱 10회(Sim·Real-ONNX [Sim 속도 프로파일])**로 구성된다.<br>
 > (3) 위 벤치마크 수치는 모두 Gazebo 11 · ROS 2 Humble 실측 결과이며, 실물 TurtleBot3 Burger (RPi 4)에서는 ONNX 지연 실측 및 1차 실내 실주행 디버깅·패치를 완료했고 정량 다회 실차 필드 벤치마크는 후속 진행 예정이다([§7 알려진 한계](#7-알려진-한계-및-해결-이슈) 참조).
 
 ### 목차
@@ -60,7 +60,7 @@
 
 | # | 목표 | 핵심 구현 및 검증 수준 | 상태 |
 | :-: | :--- | :--- | :-: |
-| 1 | **Phase 4 실시간 안전 차폐 · 시공간 동적 회피 · 4-Ch Context-RL** | `4-Ch Context-RL` (`Ch3` 동적 예측 투영) + **2-Circle Soft CBF-QP** (`mean 0.424 ms`, `max 17.8 ms`, 시뮬레이션 호스트 측정) + **5 Hz/10 Hz CV+Harmonic IMM & 정적 벽체 공선성 필터** + **2D 시공간 측면 레인 스케줄러 · 축방향 스윕 A\*** (Phase 4 100-Trial **`89/100`**, 최종 안정화 동적 2대 맵 (40회) **`31/40`**, 시맨틱 **Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10`**) | ✅ 시뮬 완료 |
+| 1 | **Phase 4 실시간 안전 차폐 · 시공간 동적 회피 · 4-Ch Context-RL** | `4-Ch Context-RL` (`Ch3` 동적 예측 투영) + **2-Circle Soft CBF-QP** (`mean 0.424 ms`, `max 17.8 ms`, 시뮬레이션 호스트 측정) + **5 Hz/10 Hz CV+Harmonic IMM & 정적 벽체 공선성 필터** + **2D 시공간 측면 레인 스케줄러 · 축방향 스윕 A\*** (Phase 4 최종 안정화 100-Trial **`90/100`** [초기 통합 `89/100`], 최종 안정화 동적 2대 맵 (40회) **`31/40`**, 강건성 3대 맵 (60회) **`59/60`**, 시맨틱 **Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10`**) | ✅ 시뮬 완료 |
 | 2 | **2D 시맨틱 SLAM & 비퇴행 Context-RL** | 단안 RGB(YOLO26n) + 2D LiDAR 투영 퓨전(`/map` 영구 마커) · Frozen 백본 + Pre-Tanh 잔차 + Semantic A\* (`Ch1=Ch2=0` 비퇴행 `max_abs_diff = 0.0`, Clean 150회 `96/150 = 64.0%`, 개선 하네스 Phase 3 (시맨틱 인식) `10/10` vs Blind `2/10`) | ✅ 시뮬 완료 |
 | 3 | **극한 재난 환경 강인성 확보** | LiDAR 이웃 각도 잡음 필터(연기) + 동적 잔상 빠른 소거 + 순수 관측 2분기 2D LiDAR SVD ICP (`smoke_lidar_corruption 20/20`, `u_pocket_trap 20/20`, 강건성 3대 맵 (60회) 충돌 `0/60`) | ✅ 완료 |
 | 4 | **베이스캠프 정밀 도킹** | ArUco(ID 0, **`0.10 m` / `10.0 cm` 시뮬·실차 통일**) + `solvePnP` 비주얼 서보잉 + Full-FOV `1640:1232`(`fx=530.0 px`)·해상도 비례 intrinsics 자동 스케일링 + `/aruco/dock_trigger=False` 즉시 취소·10초 타임아웃 세이프티 가드 (제어기 12초 2차 백업) | ✅ 완료 |
@@ -78,10 +78,11 @@
 
 | 일자 | 마일스톤 요약 |
 | :--- | :--- |
-| **2026-12-01 - 2026-12-02 (`최신`)** | **RPi 4 실기 ONNX 지연 실측 · 통합 웹 관제 대시보드 (`f24de6f`)**: Raspberry Pi 4 Model B Rev 1.4 (`onnxruntime 1.19.2`)에서 `real_tb3_policy_student_phase4.onnx` 지연 실측(`threads=1` mean **`2.405 ms`** / p95 `5.258 ms` / max `29.487 ms`, `threads=4` mean **`2.691 ms`** / p95 `5.979 ms`, [`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json)) 및 통합 웹 관제 대시보드(`web_telemetry_node` + `phase4_telemetry_hud.html`, 단일 명령 자동 기동·`/map` SLAM·TB3 URDF·YOLO MJPEG·D-Pad·`H` 키 토글·오프라인 데모) 구축 |
+| **2026-12-02 - 2026-12-07 (`최신`)** | **감사 정합화 · 제어기 회귀/안전 보강 · 온보드 YOLO26n NCNN (`#44`-`#60`)**: 감사 정정·논문 정합화(`#44`), 실차 횡방향·코너·ArUco·CBF·비유한/스캔범위 가드 및 모듈 분할(`#45`-`#54`, `#57`-`#58`), 온보드 YOLO26n NCNN 0-3단계 및 카메라 롤 4-DOF 보정·v3 학습 레시피(`#55`-`#56`, `#59`, PR #6), `README.md` 정밀 감사 수정·학습 곡선 이력 재작성 CLI 구축(`#60`) |
+| **2026-12-01 - 2026-12-02** | **RPi 4 실기 ONNX 지연 실측 · 통합 웹 관제 대시보드 (`f24de6f`)**: Raspberry Pi 4 Model B Rev 1.4 (`onnxruntime 1.19.2`)에서 `real_tb3_policy_student_phase4.onnx` 지연 실측(`threads=1` mean **`2.405 ms`** / p95 `5.258 ms` / max `29.487 ms`, `threads=4` mean **`2.691 ms`** / p95 `5.979 ms`, [`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json)) 및 통합 웹 관제 대시보드(`web_telemetry_node` + `phase4_telemetry_hud.html`, 단일 명령 자동 기동·`/map` SLAM·TB3 URDF·YOLO MJPEG·D-Pad·`H` 키 토글·오프라인 데모) 구축 |
 | **2026-12-01** | **1차 실내 실주행 네비게이션·안전 패치 (`03bd890`)**: 2D 분리형 거리 변환 가속, 열린 공간 `soft_cost=5.0` 제거, `hard_deadline`·trailing breadcrumb 예산 분리, `ROTATE_ALIGN` 히스테리시스·side-pin/oscillation 탈출, 2-Circle `lateral_singularity` 완화·회복 광선 과클램프 제거·`enforce_post_deadzone_safety`, `cancel_aruco_docking()`·지연 `/aruco/dock_complete` 무시·열린 코너 RL-A\* 조향 상쇄 가드 |
 | **2026-12-01 - 2026-12-02** | **카메라 Full-FOV 대역폭 최적화 및 ArUco `10.0 cm` 통일 (`5876fda`, `b74457e`)**: `camera_ros` `640×480 @ 15 FPS` · `sensor_mode:=1640:1232` · `jpeg_quality:=70` · `camera_info_url -> imx219_640x480_fullfov.yaml` [`fx=530.0 px`], 해상도 비례 intrinsics 자동 스케일링 및 실차 트러블슈팅 보고서 정리([`docs/TROUBLESHOOTING_REPORT.md`](docs/TROUBLESHOOTING_REPORT.md)) |
-| **2026-11-26 - 2026-11-27** | **Phase 4 완결 (순수 관측 2분기 2D ICP · 동적 회피 통합 · 시맨틱 안정화 · 최종 안정화)**: ① 순수 관측 2분기 `is_start_match` ICP 가드(`smoke_lidar_noise_prob` 참조 AST 제거), ② 2-Circle Soft CBF-QP(`0.424 ms`) · 5 Hz/10 Hz CV+Harmonic IMM · `CrossingLaneScheduler` · 축방향 스윕 연성 비용맵 결합(Phase 4 100-Trial **`89/100`**, 강건성 3대 맵 (60회) 충돌 `0/60`), ③ `mq2_escape` 클래스·깊은 내부 분리 및 현 관통 금지 · 후방 `sem_prox` 감쇠 · 초근접 광선 클램프 · `cb_reset_episode` 원자적 초기화, ④ Phase 4 (최종 안정화) 정적 벽체 조각 공선성 필터(`_is_static_wall_fragment`)·회전 순변위 게이트·구역 HOLD 상한(`14.0 s`) 도입 → 시맨틱 **Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`mq2=0`, 동적 오탐 `2 → 0`)** 및 동적 2대 맵 (40회) **`31/40` (충돌 `8 → 6`)** 달성 |
+| **2026-11-26 - 2026-11-27** | **Phase 4 완결 (순수 관측 2분기 2D ICP · 동적 회피 통합 · 시맨틱 안정화 · 최종 안정화)**: ① 순수 관측 2분기 `is_start_match` ICP 가드(`smoke_lidar_noise_prob` 참조 AST 제거), ② 2-Circle Soft CBF-QP(`0.424 ms`) · 5 Hz/10 Hz CV+Harmonic IMM · `CrossingLaneScheduler` · 축방향 스윕 연성 비용맵 결합(초기 통합 100-Trial **`89/100`**, 강건성 3대 맵 (60회) 충돌 `0/60`), ③ `mq2_escape` 클래스·깊은 내부 분리 및 현 관통 금지 · 후방 `sem_prox` 감쇠 · 초근접 광선 클램프 · `cb_reset_episode` 원자적 초기화, ④ Phase 4 (최종 안정화) 정적 벽체 조각 공선성 필터(`_is_static_wall_fragment`)·회전 순변위 게이트·구역 HOLD 상한(`14.0 s`) 도입 → 시맨틱 **Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`mq2=0`, 동적 오탐 `2 → 0`)**, 동적 2대 맵 (40회) **`31/40` (충돌 `8 → 6`)** 및 최종 안정화 100-Trial **`90/100`** 달성 |
 
 <details>
 <summary><strong>이전 개발 마일스톤 펼쳐보기 (Baseline - Phase 3 Option 2 이력)</strong></summary>
@@ -207,7 +208,7 @@ stateDiagram-v2
     HANDOVER_TO_ARUCO --> ARUCO_DOCKING: use_aruco_docking=true
     HANDOVER_TO_ARUCO --> MISSION_COMPLETE: use_aruco_docking=false
     ARUCO_DOCKING --> MISSION_COMPLETE: 도킹 성공 또는 12초 백업 타임아웃
-    MISSION_COMPLETE --> NORMAL_TELEOP: Heartbeat 1.5s 이상 정상 복구
+    MISSION_COMPLETE --> NORMAL_TELEOP: Heartbeat 1.2s 이상 정상 복구
 ```
 
 **핵심 제어 법칙 요약** (`recovery_params.yaml` 기본값 기준)
@@ -250,7 +251,7 @@ Phase 4는 Phase 3 150-Trial 감사에서 식별된 두 핵심 병목(① 근접
   - `12×12×4 = 576`셀 Ego 코스트맵 + `544`차원 시계열 스칼라(16스텝) = **`1120`차원** (`Ch0` 2D LiDAR, `Ch1` 저상 장애물, `Ch2` 가스/조난자, **`Ch3` 동적 장애물 미래 예측 투영**)으로 확장했다.
   - `frozen_residual` 구조로 비시맨틱·비동적(`Ch1=Ch2=Ch3=0`) 비퇴행(`non_regression_max_abs_diff = 0.0`)을 유지한다.
 - **트랙별 `cbf_v_min` 정합**: 학습 환경과 실전 CBF-QP의 후진 하한을 일치시킨다 — **Sim 트랙 (`cbf_v_min = -0.06 m/s`)**, **Real TB3 트랙 (`cbf_v_min = -0.08 m/s`)**.
-- **후방 생존자 `sem_prox` 방향 감쇠** ([`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L823-L880)): 복귀 개시 시 이미 로봇 후방에 위치한 조난자(`cos <= -0.35`)의 방향 가중치 `dir_w`를 `0`으로 선형 감쇠해 불필요한 `sem_prox` 포화와 명목 일관성 가드 해제를 차단한다.
+- **후방 생존자 `sem_prox` 방향 감쇠** ([`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py) `_compute_semantic_proximity`): 복귀 개시 시 이미 로봇 후방에 위치한 조난자(`cos <= -0.35`)의 방향 가중치 `dir_w`를 `0`으로 선형 감쇠해 불필요한 `sem_prox` 포화와 명목 일관성 가드 해제를 차단한다.
 
 **V100 Dual-Track 4-Ch CPPO[^schulman2017] 학습 및 배포 ONNX 요약**
 - Tesla V100 32GB에서 각 트랙당 3시드 × `22.12M` = **`66.36M` steps** 학습 후 DAgger[^ross2011] 증류로 추출했다.
@@ -271,9 +272,9 @@ Phase 4는 Phase 3 150-Trial 감사에서 식별된 두 핵심 병목(① 근접
 
 **(1) V100 학습 곡선**
 
-| `[PNG]` Sim 트랙 학습 곡선 | `[PNG]` Real TB3 트랙 학습 곡선 |
+| `[PNG]` Sim 트랙 학습 곡선 (v4.4, 배포) | `[PNG]` Real TB3 트랙 학습 곡선 (v3, 배포) |
 | :---: | :---: |
-| <img src="docs/images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_sim.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Sim"> | <img src="docs/images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_real_tb3.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Real TB3"> |
+| <img src="docs/images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_sim.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Sim"> | <img src="docs/images/evidence/phase4_cppo_learning_curves_real_tb3.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Real TB3 (v3)"> |
 
 **(2) Sim 트랙 단계별 롤아웃 진화**
 
@@ -339,7 +340,7 @@ $$
   * **초근접 광선 래치 개선 및 원자적 초기화**: LDS-01 초근접 오독·회복 과클램프와 에피소드 잔류 상태를 제거했다.
     * `_apply_near_ray_latch`가 사각지대 초근접 양수 반환($`0 \lt r \lt 0.120\,\text{m}`$)을 `0/inf/nan` 드롭아웃과 구분해 `0.120 m`로 클램프·래치한다.
     * 2-Circle 안전 반경(`r_safe_static + 0.004 m`) 바깥으로 회복된 광선은 즉시 래치를 해제(`TTL=0`)하고 실측 거리(`last_r`)를 보존해 회복 광선의 `0.12 m` 과클램프를 제거했다.
-    * 에피소드 전환 시 [`cb_reset_episode`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L1012-L1027)가 트래커·CBF·스케줄러·시맨틱 캐시를 원자적으로 초기화한다.
+    * 에피소드 전환 시 [`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py)의 `cb_reset_episode`가 트래커·CBF·스케줄러·시맨틱 캐시를 원자적으로 초기화한다.
 
   * **2-Circle 횡방향 특이점 완화 (`lateral_singularity`) & 데드존 후 재검증 (`enforce_post_deadzone_safety`)** *(커밋 `03bd890`, 모든 벤치마크 이후 추가된 실차 패치로 본 README·논문의 벤치마크 수치에는 미반영이며 논문 방법론에서 제외)*: 실차 측면 근접 진동과 데드존 보정 후 장벽 침범을 차단한다.
     * 차체 측면(`x_b ≈ 0`) 장애물 근접 시 전·후 2-원 Lie 미분 행렬 특이(`det ≈ 0`)로 발생하는 후방 원 지렛대 과잉·`±ω` 제자리 진동을, 제약 행렬 `A`를 훼손하지 않고 후방 원 완화 가중치(`p_vec[rear]`) 연속 완화와 각속도/변화율 댐핑으로 억제했다.
@@ -356,8 +357,8 @@ $$
   - 연속 정적 벽체에서 사선 광선 카빙으로 떨어져 나온 조각을 양단 정적 인접성·공분산 평탄도(`spread_ratio < 0.008`)·연장 현 길이로 $`O(1)`$-$`O(k)`$ 기각한다.
   - 회전 가드 활성 시 트랙 확정 요구 순변위를 `max(confirm_min_disp_m, 0.25 m)`로 상향해 제자리 회전 중 정적 벽체·기둥 오탐을 제거했다(정적 시맨틱 월드 동적 오탐 **`2 → 0건`**).
 - **장기 4.5 s 궤적 예측 정밀도**: 5 Hz 잡음 LiDAR 기준 $`\tau = 4.5\,\text{s}`$ 장기 롤아웃을 `< 0.50 ms/tick` 내로 수렴시킨다.
-  - 예측 FDE: `4.4 mm` (`crossfire`형, $`A=0.38\,\text{m},\,\omega=0.95\,\text{rad/s}`$) / `11.4 cm` (`gauntlet`형, $`A=0.93\,\text{m},\,\omega=0.45\,\text{rad/s}`$).
-  - 단위 테스트(`test_imm_harmonic_fit_and_45s_rollout_accuracy`)에서 매 틱 `< 0.50 ms` 이내 검증을 통과한다.
+  - 예측 4.5 s FDE (결정론 단위 테스트 실측): `23.7 mm` (`crossfire`형, $`A=0.38\,\text{m},\,\omega=0.95\,\text{rad/s}`$, 통과 기준 `< 8 cm`) / `8.75 cm` (`gauntlet`형, $`A=0.93\,\text{m},\,\omega=0.45\,\text{rad/s}`$, 통과 기준 `< 20 cm`).
+  - 단위 테스트(`test_imm_harmonic_crossfire_and_gauntlet_5hz_prediction`, [`test_dynamic_tracker.py`](src/disaster_recovery/test/test_dynamic_tracker.py))에서 매 틱 `< 0.50 ms`(실측 평균 `0.184-0.287 ms`) 이내 검증을 통과한다.
 
 ---
 
@@ -365,10 +366,10 @@ $$
 
 속도 장애물 시공간 회피 원리[^fiorini1998]에 기반해, 하드코딩된 월드 좌표나 시나리오명 없이 동적 장애물 주축 단위벡터 $`\hat{u}`$, 로봇 진행 방향(지역 $`\hat{d}_{\text{path}}`$ · 거시 $`\hat{d}_{\text{macro}}`$), 로컬 점유 격자 개구부 폭만으로 아래 우선순위에 따라 회피 전략을 자동 분기한다.
 
-1. **1순위 (우선 분기) — 협소 개구부 횡단 (`CrossingLaneScheduler`, [`crossing_lane_scheduler.py`](src/disaster_recovery/disaster_recovery/crossing_lane_scheduler.py#L29))**:
+1. **1순위 (우선 분기) — 협소 개구부 횡단 (`CrossingLaneScheduler`, [`crossing_lane_scheduler.py`](src/disaster_recovery/disaster_recovery/crossing_lane_scheduler.py))**:
    - **발동 조건**: 로컬 격자에서 좌·우 정적 벽체가 모두 검출되고 **개구부 폭 `< 1.85 m`** 이며 횡단 교차 조건 충족 시 최우선 분기한다 (`dynamic_crossfire_alley`형).
      - 횡단 교차 조건($`\lvert\hat{d}_{\text{path}} \cdot \hat{u}\rvert \le 0.55`$ 및 $`\lvert\hat{d}_{\text{macro}} \cdot \hat{u}\rvert \le 0.60`$)을 만족하면 명목 속도 $`(v_{\text{ref}}, \omega_{\text{ref}})`$를 직접 생성한다.
-   - **동작**: 좌·우 벽 이격 $`\ge 0.17\,\text{m}`$인 2D 양측 측면 레인(표준 협곡 $`y = \pm 0.38\,\text{m}`$, 벽 이격 $`0.195\,\text{m}`$)을 산출해 사전 정렬(`APPROACH`) → 정지 대기(`HOLD`, 전주기 위상 탐색으로 안전 출발 창 `33.9%` · 최악 대기 `2.19 s`) → 연속 돌파(`DASH`)를 수행한다.
+   - **동작**: 좌·우 벽 이격 $`\ge 0.17\,\text{m}`$인 2D 양측 측면 레인(표준 협곡 $`y = \pm 0.38\,\text{m}`$, 벽 이격 $`0.195\,\text{m}`$)을 산출해 사전 정렬(`APPROACH`) → 정지 대기(`HOLD`, 전주기 위상 탐색 기반 안전 출발 창 산출; 개발 당시 수치 `33.9%` · 최악 대기 `2.19 s`, 원시 로그 미보존; 단위 테스트 [`test_phase4_batch_regression_fixes.py`](src/disaster_recovery/test/test_phase4_batch_regression_fixes.py)의 `test_stepB_*`·`test_crossing_scheduler_*` 검증) → 연속 돌파(`DASH`)를 수행한다.
    - **HOLD 상한 기아 방지 (Phase 4 최종 안정화)**: 구역 반경 `0.85 m` 내 누적 HOLD 상한 `max_zone_hold_s = 14.0 s` 및 해제 쿨다운 `zone_cooldown_s = 4.0 s`를 적용해 교착·기아를 차단한다.
 
    > [!TIP]
@@ -376,17 +377,17 @@ $$
    >
    > [![2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](docs/images/evidence_phase4/crossing_lane_simulator_preview.png)](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html)
    >
-   > 🔗 **브라우저에서 직접 실행하기**: [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html) (위 미리보기 이미지 클릭 시 이동)
+   > 🔗 **브라우저에서 직접 실행하기**: [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터](https://rjw136-lab.github.io/disaster_recovery_ws/demos/crossing_lane_simulator.html) (위 미리보기 이미지 클릭 시 이동; 미리보기 PNG는 `A=0.38 m · T=6.63 s` 기준 2D 안전 창 `37.8%`를 표시하며, 현행 라이브 HTML 기본값은 `A=0.45 m · T=7.85 s` [`46.7%`]이고, 두 직선 등속 단순화 웹 데모 수치는 IMM 불확실성 반경이 반영된 실스케줄러 수치와 다름)
    >
    > **3단계 원리 체험 가이드:**
    > 1. **`1D 중앙선 + IMM (기존)`**: 중앙선($`y = 0`$)에서 대기할 때 안전 창이 `0%`에 수렴해 영구 데드락에 빠지는 현상을 확인한다.
    > 2. **`반응형 + 등속 CV`**: 조화 왕복 장애물을 직선 등속으로 오인 예측해 게이트 돌파 중 충돌하는 현상을 확인한다.
    > 3. **`2D 측면 레인 + IMM (신규)`**: 양측 측면 레인($`y = \pm 0.38\,\text{m}`$) 사전 정렬과 IMM 위상 출발로 시공간 안전 창이 열리며 무충돌 통과하는 과정을 확인한다 (`v_obs` 슬라이더 및 `초기 위상 바꿔 재실행`으로 민감도 확인).
 
-2. **2순위 — 광폭 회랑 정면 왕복 (축방향 스윕 연성 비용맵, [`local_grid_planner.py`](src/disaster_recovery/disaster_recovery/local_grid_planner.py#L475-L586))**:
+2. **2순위 — 광폭 회랑 정면 왕복 (축방향 스윕 연성 비용맵, [`local_grid_planner.py`](src/disaster_recovery/disaster_recovery/local_grid_planner.py) `_cm_dynamic_obstacles`)**:
    - **발동 조건**: 협소 개구부 스케줄러가 비활성이고 정면 왕복 조건($`\lvert\hat{d}_{\text{path}} \cdot \hat{u}\rvert \ge 0.65`$, 진폭 $`\ge 0.06\,\text{m}`$)을 충족하는 측방 우회 가능 회랑에서 작동한다 (`dynamic_gauntlet`형).
    - **동작**: 반폭 `band_half_w` = $`r_{\text{track}} + 0.34 \approx 0.52\,\text{m}`$ (여기서 $`r_{\text{track}} = \max(0.10\,\text{m},\, r_{\text{obs}})`$는 IMM이 추정한 동적 장애물 트랙의 물리 반경으로, 표준 동적 기둥 기준 약 `0.18 m`), 가중치 `w_band = 3.8 (> max_soft 3.6)`의 축방향 스윕 연성 비용맵을 부과해 `A*`가 측면 안전 차선으로 이탈하도록 유도한다.
-   - 정면 근접 폐쇄(`d_dyn < 0.85 m`, 접근 속도 `closing > 0.25 m/s`) 감지 시 선속도 상한을 `0.09 m/s`로 제한한다(Phase 4 축방향 비용맵 + IMM + 스케줄러 총 추가 연산 지연 `0.3283 ms < 1.0 ms`).
+   - 정면 근접 폐쇄(`d_dyn < 0.85 m`, 접근 속도 `closing > 0.25 m/s`) 감지 시 선속도 상한을 `0.09 m/s`로 제한한다(단위 테스트 [`test_phase4_batch_regression_fixes.py`](src/disaster_recovery/test/test_phase4_batch_regression_fixes.py) 기준 Phase 4 축방향 비용맵 + IMM + 스케줄러 추가 연산 지연 `< 1.0 ms` 보증).
 3. **시맨틱 미션 A\* 비용 연동**: `recovery_params.yaml` 및 `recovery_params_real.yaml` 기본값은 비시맨틱 15-시나리오 재현성 보존을 위해 `enable_semantic_astar_cost: false`를 유지하며, 시맨틱 미션 런치·벤치마크에서만 CLI로 `true`를 주입한다.
 4. **실주행 로컬 플래너 · 조향 안정화 패치 (`03bd890`)**:
    - **`local_grid_planner.py`**: 비용맵 연산 가속, 열린 코너 A\* 기아 해소 및 끼임·진동 조기 탈출을 반영했다.
@@ -399,12 +400,12 @@ $$
 
 ---
 
-### 2.5 순수 관측 2분기 2D LiDAR SVD ICP ([`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L2499-L2635))
+### 2.5 순수 관측 2분기 2D LiDAR SVD ICP ([`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py) `perform_scan_matching_correction`)
 
 - 시뮬레이션 전용 파라미터 `smoke_lidar_noise_prob` 직접 참조를 코드에서 완전히 제거했다(AST·소스 단위 테스트 `test_phase4_batch_regression_fixes.py` 검증 완료).
 - 시작 앵커(`is_start_match`)에서 순수 센서·ICP 관측 지표(`spike_ratio >= 0.03` 또는 `icp_inlier_ratio < 0.65` 또는 `icp_mean_err > 0.08 m`)만으로 스캔 오염 여부를 2분기한다:
-  - **오염/저품질 스캔**: 보수적 가드(`max_p_jump = 0.12 m`, `drift_cap = 0.16 m`, `corr_y` 차단) 유지 → 연기 오염 스캔 차단 `54/54` 적중.
-  - **정상 고품질 스캔(`inliers >= 25`)**: `0.38 m` coarse-to-fine ICP 및 완화 가드(`max_p_jump = 0.38 m`, `drift_cap = 0.42 m`, `corr_y` 허용) 적용 → 30 cm급 누적 드리프트 흡수(`0/40` 오탐) 양립.
+  - **오염/저품질 스캔**: 보수적 가드(`max_p_jump = 0.12 m`, `drift_cap = 0.16 m`, `corr_y` 차단) 유지 → 연기 오염 스캔 차단(Step A-2 단위 테스트 `test_stepA2_*` 검증; Gazebo `smoke_lidar_corruption` Sim+Real-ONNX `20/20` 무충돌).
+  - **정상 고품질 스캔(`inliers >= 25`)**: `0.38 m` coarse-to-fine ICP 및 완화 가드(`max_p_jump = 0.38 m`, `drift_cap = 0.42 m`, `corr_y` 허용) 적용 → 30 cm급 누적 드리프트 흡수(단위 테스트 `test_stepA2_*` 오탐 방지 검증) 양립.
 
 ---
 
@@ -416,8 +417,8 @@ $$
 
 ### 3.1 Phase 4 Sim 150-Trial 전수 벤치마크 (4자 종합 집계표 · 15대 시나리오별 세부 비교표)
 
-15개 재난 시나리오 × 10회(150 Trials) 동일 잔해 시드(`same_debris = 150/150`) 기준 4자 전수 비교다.
-- 무결성 감사(`AUD-01`-`AUD-05`: 리셋 실패·음수 시간·25 cm 초과 성공·`return_path` 점프·Baseline 불일치) 이상 모두 **`0건`**.
+15개 재난 시나리오 × 10회(150 Trials) 4자 전수 비교다. Baseline · Phase 2-B · Phase 3 (Option 2) 3자 간에는 동일 잔해 시드(`same_seed = 150/150`, `same_debris = 150/150`)가 성립하며, Phase 4 (Sim)(`phase4_sim_150_clean`)는 시나리오별 단독 실행으로 잔해가 외향 실제 주행 경로를 따라 재표집되어 Phase 3 대비 `same_seed = 10/150`(`collapsed`만 일치)·`same_debris = 0/150`인 **비대응(독립) 표본**이다.
+- 무결성 감사(`AUD-01`-`AUD-05`: 리셋 실패·음수 시간·25 cm 초과 성공·`return_path` 점프·Baseline 일치) 이상 `0건`은 Baseline · Phase 2-B · Phase 3 (Option 2) 3자 비교에 성립한다(`phase4_sim_150_clean`은 단독 실행으로 `baseline.trials = 0`이므로 AUD-05 미적용; 비대응 검정으로 비교).
 - 원본 벤치마크 디렉터리: [`phase4_sim_150_clean/`](benchmark_results/phase4_sim_150_clean/) · [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/) · [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/).
 
 | 전략 (모델) | Strict Pass<br>(엄격 무충돌 복귀) | Arrival<br>(물리 도착 ≤ 25 cm) | 전체 충돌 (`coll`)<br>(`debris` / `lidar`) | Strict Pass 평균 복귀시간<br>(전체 150회 평균) | Strict Pass 종말오차<br>(전체 150회 평균) | Strict Pass 평균 이동경로 |
@@ -432,15 +433,17 @@ $$
   - 이 진단이 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
 
 
-**15종 재난 시나리오 2D 궤적 아틀라스 (5-Stage) 및 3D Gazebo 월드 (9개 고유 맵)**
+**15종 재난 시나리오 2D 궤적 아틀라스 (Baseline–Phase 3 5-Stage, Phase 4 궤적 미포함; Phase 4 대표 궤적은 §4.1 참조) 및 3D Gazebo 월드 (9개 고유 맵)**
 
 <p align="center">
-  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (5-Stage)">
+  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (Baseline to Phase 3 5-Stage)">
 </p>
 
 <p align="center">
   <img src="docs/images/scenario_worlds_15_3d.png" width="100%" alt="15 Disaster Scenarios 3D Gazebo Worlds">
 </p>
+
+> 참고: 위 두 아틀라스 PNG는 벤치마크 도입 순 구 시나리오 번호(`#11 U-Pocket` – `#15 Smoke`)를 사용하며, 아래 성적표(`#1` – `#15`)는 시나리오명 알파벳순으로 정렬되어 있다.
 
 **15대 시나리오별 세부 비교표 (각 10 Trials)**
 
@@ -461,56 +464,60 @@ $$
 | **13** | `tunnel` | `9/10` / `1/10` | `10/10` / **`9/10`** | `8/10` / `8/10` | `10/10` / **`10/10`** | `81.7 s` (`109.4 s`) · `8.3 cm` |
 | **14** | `tunnel_hard` | `7/10` / `0/10` | `10/10` / `10/10` | `10/10` / **`10/10`** | `8/10` / **`8/10`** | `110.5 s` (`110.5 s`) · `8.3 cm` |
 | **15** | `u_pocket_trap` | `8/10` / `0/10` | `10/10` / **`10/10`** | `10/10` / `9/10` | `10/10` / **`9/10`** | `90.0 s` (`89.3 s`) · `8.1 cm` |
-| **합계** | **150 Trials (`same_debris=150/150`)** | **`89/150 (59.3%)` / `3/150 (2.0%)`** | **`140/150 (93.3%)` / `96/150 (64.0%)`** | **`141/150 (94.0%)` / `96/150 (64.0%)`** | **`133/150 (88.7%)` / `126/150 (84.0%)`** | **`81.57 s` (`106.97 s`) · `9.08 cm`** |
+| **합계** | **150 Trials (비교군 3자 `same_debris=150/150`, Phase 4 비대응 `0/150`)** | **`89/150 (59.3%)` / `3/150 (2.0%)`** | **`140/150 (93.3%)` / `96/150 (64.0%)`** | **`141/150 (94.0%)` / `96/150 (64.0%)`** | **`133/150 (88.7%)` / `126/150 (84.0%)`** | **`81.57 s` (`106.97 s`) · `9.08 cm`** |
 
 > **Baseline 열 및 모델 명칭 기준 안내:**
 > - `Baseline` 열(`89/150 = 59.3%` / `3/150 = 2.0%`, `coll=136 [debris=69, lidar=136]`)은 [`phase2b_strict_clean/`](benchmark_results/phase2b_strict_clean/) 및 [`phase3_option2_clean/`](benchmark_results/phase3_option2_clean/) 원본 JSON 기준이다(두 디렉터리 간 Baseline `150/150` 완전 일치).
-> - 동일 잔해 시드(`same_debris=150/150`)·클린 감사(`AUD-01`-`AUD-05`) 조건의 엄밀한 비교는 **Baseline vs Phase 2-B vs Phase 3 (Option 2) vs Phase 4 (Sim)** 4자 간에 성립한다.
+> - 동일 잔해 시드(`same_debris=150/150`)·클린 감사(`AUD-01`-`AUD-05`) 조건의 대응 비교는 **Baseline vs Phase 2-B vs Phase 3 (Option 2)** 3자 간에 성립하며, **Phase 4 (Sim)**(`phase4_sim_150_clean`)는 `same_seed=10/150`·`same_debris=0/150`·`baseline.trials=0`인 **비대응(독립) 클린 배치**로 비대응 검정(양측 Fisher·시나리오 15층 CMH)을 적용했다(참고: 잔해가 동일한 별도 대응 통합 배치[초기 통합 제어기]에서는 Phase 3 대비 Strict Pass `102/150 → 117/150`, exact McNemar `p = 1.67×10⁻²`).
 > - 최신 Option 2 모델의 ONNX 파일명이 `*_semantic_v3.onnx`인 이유는 기존 런치·파라미터 드롭인 호환을 유지하기 위함이며, 내부 아키텍처는 `frozen_residual` Option 2다.
 
-- **전수 비교 핵심 결과**: Phase 4 (Sim)(`126/150 = 84.0%`)은 Phase 3 (Option 2)(`96/150 = 64.0%`) 대비 **`+20.0%p`** 상승(양측 Fisher **`p = 1.18×10⁻⁴`**, 15대 시나리오 **`10승 3무 2패`**)했고, 전체 충돌은 **`54건 → 12건` (`-77.8%`, `p = 4.07×10⁻⁹`)**으로 감소했다.
+- **전수 비교 핵심 결과**: Phase 4 (Sim)(`126/150 = 84.0%`)은 비대응 Phase 3 (Option 2)(`96/150 = 64.0%`) 대비 **`+20.0%p`** 상승(양측 Fisher **`p = 1.18×10⁻⁴`**, 시나리오 15층 CMH **`p = 4.11×10⁻⁵`**, 15대 시나리오 **`10승 3무 2패`**)했고, 전체 충돌은 **`54건 → 12건` (`-77.8%`, `p = 4.07×10⁻⁹`)**으로 감소했다.
 - **도착률(`88.7%`) vs 엄격 무충돌(`84.0%`) 미도착 17건 원인 분해** (Phase 3 스침 충돌 `53건 → 11건` 감소와의 안전-도착 트레이드오프):
   - **(1) `9건` (`52.9%`) 경계 탈락**: 충돌 `0건`으로 기지 복귀(`MISSION_COMPLETE`)를 마쳤으나 `use_aruco_docking=false` 조건에서 복도 횡방향 잔여 ICP/오도메트리 오차(`25.3–40.6 cm`, 이 중 4건은 `0.3–0.6 cm` 초과)로 `<= 25 cm` 기준에 걸렸다.
-  - **(2) `8건` (`47.1%`) 중도 타임아웃(`240–316 s`)**: 정적 맵 동적 트랙 오탐·스케줄러 오발동(`4건`, `dyn=1–4`), 협소 구간 CBF-QP 전후진 교착(`3건`), 블랙아웃 직후 제자리 고착(`1건`, `house T#07`)으로 분해된다.
+  - **(2) `8건` (`47.1%`) 중도 타임아웃(`240.1–316.6 s`)**: 정적 맵 동적 트랙 오탐·스케줄러 오발동(`4건`, `dyn=1–4`), 협소 구간 CBF-QP 전후진 교착(`3건`), 블랙아웃 직후 제자리 고착(`1건`, `house T#07`)으로 분해된다.
 
-### 3.2 Phase 4 100-Trial 동적·강건성 통합 성적표 (Sim / Real TB3)
+### 3.2 Phase 4 100-Trial 동적·강건성 통합 성적표 (Sim / Real-ONNX, Sim 속도 프로파일)
 
 | 평가 그룹 | `[맵 이름 + 모델]` | Trials | Strict Pass | Arrival | 충돌 (`coll`)<br>(`debris` / `lidar`) | Pass 시간 (전체)<br>Pass 평균오차 |
 | :--- | :--- | :-: | :---: | :---: | :---: | :---: |
-| **동적 2대 맵 (40회)** | `dynamic_crossfire_alley + Sim` | 10 | `7/10` (`70.0%`) | `9/10` | `2` (`0` / `2`) | `62.49 s` (`65.00 s`)<br>`9.29 cm` |
+| **동적 2대 맵 (40회, 초기 통합)** | `dynamic_crossfire_alley + Sim` | 10 | `7/10` (`70.0%`) | `9/10` | `2` (`0` / `2`) | `62.49 s` (`65.00 s`)<br>`9.29 cm` |
 | | `dynamic_gauntlet + Sim` | 10 | `7/10` (`70.0%`) | `8/10` | `3` (`0` / `3`) | `101.40 s` (`137.23 s`)<br>`4.63 cm` |
-| | `dynamic_crossfire_alley + Real` | 10 | `7/10` (`70.0%`) | `8/10` | `2` (`0` / `2`) | `63.01 s` (`83.66 s`)<br>`12.23 cm` |
-| | `dynamic_gauntlet + Real` | 10 | **`9/10` (`90.0%`)** | `10/10` | `1` (`0` / `1`) | `99.57 s` (`101.26 s`)<br>`4.76 cm` |
-| **동적 2대 맵 (40회) 소계** | 동적 2대 맵 × Sim/Real | **40** | **`30/40` (`75.0%`)** | **`35/40` (`87.5%`)** | **`8` (`0` / `8`)** | **`82.81 s`**<br>**`7.53 cm`** |
+| | `dynamic_crossfire_alley + Real-ONNX` | 10 | `7/10` (`70.0%`) | `8/10` | `2` (`0` / `2`) | `63.01 s` (`83.66 s`)<br>`12.23 cm` |
+| | `dynamic_gauntlet + Real-ONNX` | 10 | **`9/10` (`90.0%`)** | `10/10` | `1` (`0` / `1`) | `99.57 s` (`101.26 s`)<br>`4.76 cm` |
+| **동적 2대 맵 (40회) 소계 (초기 통합)** | 동적 2대 맵 × Sim/Real-ONNX | **40** | **`30/40` (`75.0%`)** | **`35/40` (`87.5%`)** | **`8` (`0` / `8`)** | **`82.81 s`**<br>**`7.53 cm`** |
+| **동적 2대 맵 (40회) 소계 (최종 안정화)** | `opt1_fix_*` (Sim `8/10`·`7/10`, Real-ONNX `7/10`·`9/10`) | **40** | **`31/40` (`77.5%`)** | **`34/40` (`85.0%`)** | **`6` (`0` / `6`)** | **`83.43 s` (`96.42 s`)**<br>**`7.38 cm`** |
 | **강건성 3대 맵 (60회)** | `collapsed + Sim` | 10 | `9/10` (`90.0%`) | `9/10` | **`0`** (`0` / `0`) | `103.62 s` (`100.39 s`)<br>`6.08 cm` |
 | | `smoke_lidar_corruption + Sim` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `76.69 s` (`76.69 s`)<br>`6.38 cm` |
 | | `u_pocket_trap + Sim` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `101.03 s` (`101.03 s`)<br>`3.68 cm` |
-| | `collapsed + Real` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `98.46 s` (`98.46 s`)<br>`7.64 cm` |
-| | `smoke_lidar_corruption + Real` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `75.02 s` (`75.02 s`)<br>`5.43 cm` |
-| | `u_pocket_trap + Real` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `91.35 s` (`91.35 s`)<br>`5.00 cm` |
-| **강건성 3대 맵 (60회) 소계** | 강건성 3대 맵 × Sim/Real | **60** | **`59/60` (`98.3%`)** | **`59/60` (`98.3%`)** | **`0` (`0` / `0`)** | **`90.82 s`**<br>**`5.70 cm`** |
-| **Phase 4 전체 합계** | **5대 맵 × Sim/Real** | **100** | **`89/100` (`89.0%`)** | **`94/100` (`94.0%`)** | **`8` (`0` / `8`)** | **`88.12 s`**<br>**`6.31 cm`** |
+| | `collapsed + Real-ONNX` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `98.46 s` (`98.46 s`)<br>`7.64 cm` |
+| | `smoke_lidar_corruption + Real-ONNX` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `75.02 s` (`75.02 s`)<br>`5.43 cm` |
+| | `u_pocket_trap + Real-ONNX` | 10 | **`10/10` (`100.0%`)** | `10/10` | **`0`** (`0` / `0`) | `91.35 s` (`91.35 s`)<br>`5.00 cm` |
+| **강건성 3대 맵 (60회) 소계** | 강건성 3대 맵 × Sim/Real-ONNX | **60** | **`59/60` (`98.3%`)** | **`59/60` (`98.3%`)** | **`0` (`0` / `0`)** | **`90.82 s`**<br>**`5.70 cm`** |
+| **Phase 4 전체 합계 (초기 통합)** | **5대 맵 × Sim/Real-ONNX (`stepB4_gate1` + `gate2`)** | **100** | **`89/100` (`89.0%`)** | **`94/100` (`94.0%`)** | **`8` (`0` / `8`)** | **`88.12 s`**<br>**`6.31 cm`** |
+| **Phase 4 전체 합계 (최종 안정화)** | **5대 맵 × Sim/Real-ONNX (`opt1_fix` + `gate2`)** | **100** | **`90/100` (`90.0%`)** | **`93/100` (`93.0%`)** | **`6` (`0` / `6`)** | **`88.27 s` (`92.86 s`)**<br>**`6.28 cm`** |
 
-- **Phase 4 100-Trial 실시간 제어 텔레메트리**: `cbf_mean = 0.407 ms` (초기 통합 100회) / `0.424 ms` (최종 안정화 100회) (동적 2대 맵 `0.444 ms`, 강건성 3대 맵 `0.382 ms`), `cbf_max = 1.941 ms` (초기 통합) / `17.8 ms` (최종 안정화), 초기 통합 100회 기준 수치이며 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`).
+> `Real-ONNX` 행은 Sim 속도 프로파일(`0.20 m/s`, `0.65 rad/s`)에서 `real_tb3_policy_student_phase4.onnx`와 `cbf_v_min=-0.08`만 교체해 평가했다.
+
+- **Phase 4 100-Trial 실시간 제어 텔레메트리 (i9-10900X 시뮬레이션 호스트 측정)**: 최종 안정화 100회 `cbf_mean = 0.424 ms` (동적 40회 `0.488 ms`, 강건성 60회 `0.382 ms`), `cbf_max = 17.8 ms` / 초기 통합 100회 `cbf_mean = 0.407 ms` (동적 40회 `0.444 ms`, 강건성 60회 `0.382 ms`), `cbf_max = 1.941 ms`. 제어 타이머는 `10 Hz` 고정이며 `ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격으로 실제 제어 주기가 아니다(최종 안정화 100회 최소 `11.419 Hz`, 초기 통합 100회 최소 `12.959 Hz`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`).
 
 ### 3.3 동적 2대 맵 (40회) 대조군 · Phase 4 최종 안정화 회귀 비교 (양측 Fisher 정확 검정)
 
-| 비교 구성 (동적 2대 맵 40회) | Sim 트랙<br>(`crossfire` / `gauntlet`) | Real TB3 트랙<br>(`crossfire` / `gauntlet`) | 합계 Strict Pass | 충돌 (`coll`) | 대조군 대비 양측 Fisher `p` |
+| 비교 구성 (동적 2대 맵 40회) | Sim 트랙<br>(`crossfire` / `gauntlet`) | Real-ONNX 트랙(Sim 속도)<br>(`crossfire` / `gauntlet`) | 합계 Strict Pass | 충돌 (`coll`) | 대조군 대비 양측 Fisher `p` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Phase 3 (Option 2)** (Sim 20T) | `0/10` / `4/10` | — / — | `4/20` (`20.0%`) | `16/20` | 기준 대조군 A |
 | **Phase 4 Ablation(시공간 OFF·CBF·`Ch3` 활성)** (`stepB4_ablation_off_*`)<br>Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성 | `0/10` / `2/10` | `1/10` / `4/10` | `7/40` (`17.5%`) | `30/40` | 기준 대조군 B |
-| **Phase 4 (초기 통합)** (`stepB4_gate1_*`) | `7/10` / `7/10` | `7/10` / `9/10` | **`30/40` (`75.0%`)** | `8/40` | vs B: **`3.93×10⁻⁷`**<br>vs A: **`7.53×10⁻⁵`** |
-| **Phase 4 (최종 안정화)**<br>(`opt1_fix_*`, 정적 벽체 필터·HOLD 상한 패치) | **`8/10`** / `7/10` | `7/10` / **`9/10`** | **`31/40` (`77.5%`)** | **`6/40`** | vs B: **`1.11×10⁻⁷`** (벽체 필터·HOLD 상한 변경 포함)<br>vs Phase 4 (초기 통합): `1.00` (비퇴행 + 충돌 `8 → 6`) |
+| **Phase 4 (초기 통합)** (`stepB4_gate1_*`) | `7/10` / `7/10` | `7/10` / `9/10` | **`30/40` (`75.0%`)** | `8/40` | vs B: **`3.93×10⁻⁷`**<br>vs A (동일 Sim `14/20`): **`3.64×10⁻³`** (풀링 `30/40`: `7.53×10⁻⁵`) |
+| **Phase 4 (최종 안정화)**<br>(`opt1_fix_*`, 정적 벽체 필터·HOLD 상한 패치) | **`8/10`** / `7/10` | `7/10` / **`9/10`** | **`31/40` (`77.5%`)** | **`6/40`** | vs B: **`1.11×10⁻⁷`** (벽체 필터·HOLD 상한 변경 포함)<br>vs A (동일 Sim `15/20`): **`1.23×10⁻³`** (풀링 `31/40`: `5.23×10⁻⁵`)<br>vs Phase 4 (초기 통합): `1.00` (비퇴행 + 충돌 `8 → 6`) |
 
 - **Ablation 비교 해석:** Ablation 배치(`stepB4_ablation_off_gate1_*`)는 초기 통합 단계에서 수행되었다. 따라서 최종 안정화와의 비교(`p = 1.11×10⁻⁷`)에는 플래그 외 변경(정적 벽체 공선성 필터·구역 HOLD 상한)이 섞여 있다. 플래그 단독 효과는 같은 단계의 초기 통합 모델과 비교한 값(양측 Fisher `p = 3.93×10⁻⁷`, 시드·잔해 동일 대응 exact McNemar `p = 2.38×10⁻⁷`)으로 본다.
-- 강건성 3대 맵 (60회) 역시 Phase 4 **`59/60` (`98.3%`, 충돌 `0/60`)** 가 Phase 3 (Option 2) `22/30` (`73.3%`, 충돌 `8/30`) 대비 통계적으로 유의한 개선(양측 Fisher **`p = 5.17×10⁻⁴`**)을 기록했다.
+- 강건성 3대 맵 역시 Phase 4 Sim 단독 **`29/30` (`96.7%`, 충돌 `0/30`)** 이 Phase 3 (Option 2) Sim 단독 `22/30` (`73.3%`, 충돌 `8/30`) 대비 유의한 개선(양측 Fisher **`p = 2.57×10⁻²`**)을 보였고, Real-ONNX를 합산한 60회(**`59/60`**, `98.3%`, 충돌 `0/60`)의 탐색적 풀링 비교는 `p = 5.17×10⁻⁴`다.
 
 ---
 
 ### 3.4 시맨틱 10-Trial 4-모드 통합 비교 (동일 개선 `out_wps` 하네스)
 
-[`disaster_semantic_rescue_world.world`](src/disaster_recovery/worlds/disaster_semantic_rescue_world.world) 에서 4개 모드를 동일 조건으로 공정 비교한 결과다.
-- 실험 조건: 저상 장애물(`h=0.095 m`) 2개와 유해 가스(`r=0.55 m`)를 복귀 경로에 배치하고, 개선된 Outbound 경유지(`out_wps`, `10/10` 도달) 하네스(`enable_semantic_astar_cost: true`)에서 평가했다.
+[`disaster_semantic_rescue_world.world`](src/disaster_recovery/worlds/disaster_semantic_rescue_world.world) 에서 4개 모드를 동일 개선 Outbound 경유지(`out_wps`) 하네스로 비교한 결과다(단, `enable_semantic_astar_cost: true`는 Phase 4 두 모드에만 적용되었고 Phase 2-B·Phase 3 비교 실행은 기본값 `false`로 수행되었다).
+- 실험 조건: 저상 장애물(`h=0.095 m`) 2개와 유해 가스(`r=0.55 m`)를 복귀 경로에 배치하고, 개선된 Outbound 경유지(`out_wps`, `10/10` 도달) 하네스에서 평가했다(`enable_semantic_astar_cost`: Phase 2-B·Phase 3 기본값 `false`, Phase 4 두 모드만 CLI `true`).
 - 원본 JSON: [`semantic_avoidance_ab_10trials.json`](benchmark_results/phase3_semantic_v3/semantic_avoidance_ab_10trials.json) · [`semantic_avoidance_phase4_10trials.json`](benchmark_results/phase4_semantic/semantic_avoidance_phase4_10trials.json).
 
 | 모드 | Outbound / Arrival<br>Collision-Free | **Strict Hazard-Free** | 위반<br>(`low/wall/gas`) | `mq2_escape` /<br>`max_dyn` (정적 오탐) | 평균 최소 이격<br>(저상 / 가스) | 평균 복귀시간<br>평균 종말오차 |
@@ -518,11 +525,11 @@ $$
 | **Phase 2-B (시맨틱 미인식)** | `10/10` / `9/10`<br>CF `6/10` | `2/10` (`20.0%`) | `4 / 2 / 5` | `0` / `0` | `0.2935 m`<br>`0.4644 m` | `56.91 s`<br>`28.40 cm` |
 | **Phase 3 (시맨틱 인식)** | `10/10` / `10/10`<br>CF `10/10` | **`10/10` (`100.0%`)** | **`0 / 0 / 0`** | `0` / `0` | `0.5838 m`<br>`0.8196 m` | `38.26 s`<br>`3.51 cm` |
 | **Phase 4 (Sim)**<br>(`phase4_sim`) | `10/10` / `10/10`<br>CF `10/10` | **`10/10` (`100.0%`)** | **`0 / 0 / 0`** | **`0`** / **`0`** | `0.5881 m`<br>**`0.8548 m`** | `38.92 s`<br>**`3.50 cm`** |
-| **Phase 4 (Real TB3)**<br>(`phase4_real`) | `10/10` / `10/10`<br>CF `10/10` | **`10/10` (`100.0%`)** | **`0 / 0 / 0`** | **`0`** / **`0`** | **`0.6037 m`**<br>`0.8320 m` | `38.35 s`<br>**`3.54 cm`** |
+| **Phase 4 (Real-ONNX, Sim 속도 프로파일)**<br>(`phase4_real`) | `10/10` / `10/10`<br>CF `10/10` | **`10/10` (`100.0%`)** | **`0 / 0 / 0`** | **`0`** / **`0`** | **`0.6037 m`**<br>`0.8320 m` | `38.35 s`<br>**`3.54 cm`** |
 
 - **통계적 유의성 및 Phase 4 최종 안정화 개선 효과**:
-  - Phase 2-B (시맨틱 미인식) (`2/10`) 대비 개별 모드(Phase 3 (시맨틱 인식), Phase 4 (Sim), Phase 4 (Real TB3) 각 `10/10`) 비교의 정확한 양측 Fisher 검정 결과는 **`p = 7.14×10⁻⁴`** 이다 (Phase 4 Sim 트랙 + Real TB3 트랙 `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유).
-  - 정적 벽체 필터·HOLD 상한 패치(Phase 4 최종 안정화) 적용 전(`semantic_avoidance_phase4_sim_sem_astar_10trials.json`)에는 정적 시맨틱 월드에서 동적 오탐 `max_dyn = 2` 및 `8/10` 통과가 발생했으나, 최종 안정화 적용 후 Phase 4 (Sim)·Phase 4 (Real TB3) 모두 **`max_dyn = 0`, `mq2 = 0`, `10/10` (`100.0%`)** 을 달성했다.
+  - Phase 2-B (시맨틱 미인식) (`2/10`) 대비 개별 모드(Phase 3 (시맨틱 인식), Phase 4 (Sim), Phase 4 (Real-ONNX, Sim 속도 프로파일) 각 `10/10`) 비교의 정확한 양측 Fisher 검정 결과는 **`p = 7.14×10⁻⁴`** 이다 (Phase 4 Sim 트랙 + Real-ONNX 트랙 `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유).
+  - 정적 벽체 필터·HOLD 상한 패치(Phase 4 최종 안정화) 적용 전(`semantic_avoidance_phase4_sim_sem_astar_10trials.json`)에는 정적 시맨틱 월드에서 동적 오탐 `max_dyn = 2` 및 `8/10` 통과가 발생했으나, 최종 안정화 적용 후 Phase 4 (Sim)·Phase 4 (Real-ONNX, Sim 속도 프로파일) 모두 **`max_dyn = 0`, `mq2 = 0`, `10/10` (`100.0%`)** 을 달성했다.
   - (참고: 초기 구버전 `out_wps` 하네스 초판 기록에서는 Phase 2-B (시맨틱 미인식) `0/10` vs Phase 3 (시맨틱 인식) `9/10`이었으며, 개선된 동일 `out_wps` 하네스 재평가에서 위 4-모드 통합 수치를 확증했다.)
 
 <details>
@@ -542,16 +549,16 @@ $$
 
 ### 3.5 Phase 4 3D E2E 시맨틱 증빙 및 3D/2D 쇼케이스 GIF
 
-#### (1) Phase 4 시맨틱 3D E2E 증빙 (Phase 4 (Real TB3) Trial #10 · Seed 3336 · `38.0 s` · 오차 `3.42 cm`)
+#### (1) Phase 4 시맨틱 3D E2E 증빙 (Phase 4 (Real-ONNX, Sim 속도 프로파일) Trial #10 · Seed 3336 · 10-Trial 로그 `38.0 s / 3.42 cm` · 3D E2E 녹화 런 `37.8 s / 5.12 cm`)
 
-| `[GIF]` Phase 4 Real TB3 시맨틱 E2E 3D (`low=0.690 m`, `gas=0.704 m`, `mq2=0`, `max_dyn=0`) | `[PNG]` 2D 궤적·위험반경 오버레이 |
+| `[GIF]` Phase 4 Real-ONNX (Sim 속도 프로파일) 3D E2E 녹화 런 (`37.8 s`, `5.12 cm`, `low=0.690 m`, `gas=0.704 m`, `mq2=0`, `max_dyn=0`) | `[PNG]` 10-Trial 로그 2D 궤적 오버레이 (`38.0 s`, `3.42 cm`, 보수적 격리반경 `r=0.55 m` 등방성 근사; 실제 저상 반경 `0.22 m`) |
 | :---: | :---: |
 | <img src="docs/images/evidence_v4/phase4_real_trial10_e2e_3d.gif" width="100%" alt="[GIF] Phase 4 Real Trial 10 Semantic E2E 3D"> | <img src="docs/images/evidence_v4/phase4_real_trial10_trajectory_overlay.png" width="100%" alt="[PNG] Phase 4 Real Trial 10 Trajectory Overlay"> |
 
 <details>
 <summary><strong>[PNG] Phase 4 시맨틱 E2E 키프레임 3장 펼쳐보기 (`Outbound` → `CBF Avoidance` → `Complete`)</strong></summary>
 
-| `[PNG]` 1. Outbound 탐사·좌표 스탬핑 | `[PNG]` 2. CBF-QP + Semantic A\* 선제 우회 | `[PNG]` 3. 기지 무위반 복귀 완료 (`3.42 cm`) |
+| `[PNG]` 1. Outbound 탐사·좌표 스탬핑 | `[PNG]` 2. CBF-QP + Semantic A\* 선제 우회 | `[PNG]` 3. 기지 무위반 복귀 완료 (3D 녹화 런 `37.8 s`, `5.12 cm`) |
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence_v4/phase4_real_trial10_outbound.png" width="100%" alt="[PNG] Outbound"> | <img src="docs/images/evidence_v4/phase4_real_trial10_cbf_avoidance.png" width="100%" alt="[PNG] CBF Avoidance"> | <img src="docs/images/evidence_v4/phase4_real_trial10_complete.png" width="100%" alt="[PNG] Complete"> |
 
@@ -564,11 +571,11 @@ $$
 <details>
 <summary><strong>[GIF 3D/2D] Phase 4 추가 시나리오 쇼케이스 GIF 5종 펼쳐보기 (연막 · U자 함정 · 정면 왕복 · 붕괴)</strong></summary>
 
-| `[GIF 3D]` `smoke_lidar_corruption + Real`<br>(Seed 2834 · `71.7 s` · 오차 `4.42 cm` · `min_scan 0.198 m`) | `[GIF 3D]` `u_pocket_trap + Sim`<br>(Seed 2834 · `93.1 s` · 오차 `1.93 cm` · `min_scan 0.143 m`) | `[GIF 3D]` `dynamic_gauntlet + Real`<br>(Seed 2733 · `117.2 s` · 오차 `2.25 cm` · `min_scan 0.134 m`) |
+| `[GIF 3D]` `smoke_lidar_corruption + Real-ONNX`<br>(Seed 2834 · `71.7 s` · 오차 `4.42 cm` · `min_scan 0.198 m`) | `[GIF 3D]` `u_pocket_trap + Sim`<br>(Seed 2834 · `93.1 s` · 오차 `1.93 cm` · `min_scan 0.143 m`) | `[GIF 3D]` `dynamic_gauntlet + Real-ONNX`<br>(Seed 2733 · `117.2 s` · 오차 `2.25 cm` · `min_scan 0.134 m`) |
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence_phase4/smoke_lidar_real_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 smoke_lidar_corruption Real 3D"> | <img src="docs/images/evidence_phase4/u_pocket_trap_sim_seed2834_3d.gif" width="100%" alt="[GIF] Phase 4 u_pocket_trap Sim 3D"> | <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733_3d.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 3D"> |
 
-| `[GIF 2D]` `dynamic_gauntlet + Real` (2D 경량 보완)<br>(Seed 2733 · 축방향 스윕 회피) | `[GIF 2D]` `collapsed + Sim` (2D 경량 보완)<br>(Seed 2329 · `104.0 s` · 오차 `2.54 cm` · `min_scan 0.198 m`) |
+| `[GIF 2D]` `dynamic_gauntlet + Real-ONNX` (2D 경량 보완)<br>(Seed 2733 · 축방향 스윕 회피) | `[GIF 2D]` `collapsed + Sim` (2D 경량 보완)<br>(Seed 2329 · `104.0 s` · 오차 `2.54 cm` · `min_scan 0.198 m`) |
 | :---: | :---: |
 | <img src="docs/images/evidence_phase4/dynamic_gauntlet_real_seed2733.gif" width="100%" alt="[GIF] Phase 4 dynamic_gauntlet Real 2D"> | <img src="docs/images/evidence_phase4/collapsed_sim_seed2329.gif" width="100%" alt="[GIF] Phase 4 collapsed Sim 2D"> |
 
@@ -607,11 +614,11 @@ $$
 | **Phase 2-A**<br>(`proposed_rl`,<br>`envelope=false`) | 1-Ch Context-RL + A\* 단순 블렌딩 | A\* 재계획 지연 구간 연속 조향 | 좁은 문틀·낙석 구간에서 RL 조향이 A\*와 간섭, 저상·가스 미인지 | **FAIL** (미도착·저상 충돌)<br>`low=0.248m`, `135.0s` |
 | **Phase 2-B**<br>(`proposed_rl`,<br>`envelope=true`, 1-Ch) | **Layer-0 연기·잔상 필터 + 안전 포락선** + 1-Ch ONNX | 2D LiDAR(`z=0.171m`) 평면 장애물·연기·이동체 회피 상위 (`150회 엄격 64.0% / 도착 93.3%`) | 스캔 평면 아래 저상 장애물(`h<0.17m`)과 유독가스·조난자 미인지 (`ab10 2/10`) | **FAIL** (미도착·저상 충돌)<br>`low=0.239m`, `135.0s` |
 | **Phase 3 (Option 2)**<br>(`use_semantic=true`, 3-Ch) | **`/map` 시맨틱 캐시** + **Frozen 백본 + Pre-Tanh 잔차 + 하드 배리어 Safety Shield** | `Ch1=Ch2=0` 비퇴행(`max_abs_diff=0.0`, `150회 엄격 64.0% / 도착 94.0%`) + 저상·가스·조난자 선제 회피 (개선 하네스 `ab10 10/10`) | 근접 `lidar_collision` 53건 및 동적 교차·왕복 장애물 시공간 회피 부재 (`crossfire 0/10`) | **PASS** (무위반 복귀)<br>`low=0.449m`, `gas=0.888m`, `37.4s` |
-| **Phase 4 (최종 안정화)**<br>(`phase4` / `phase4_real`, 4-Ch) | **4-Ch Context-RL (`Ch3`) + 2-Circle Soft CBF-QP + 5 Hz/10 Hz CV+Harmonic IMM(정적 벽체 필터) + 2D 시공간 스케줄러·축방향 스윕/시맨틱 A\* + 순수 관측 2분기 ICP** | **Phase 4 100-Trial `89/100 (89.0%)`**, 최종 안정화 후 동적 2대 맵 (40회) **`31/40`**, 강건성 3대 맵 (60회) **`59/60` (충돌 `0/60`)**, 시맨틱 **Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10`** (`mq2=0`, 동적 오탐 `0`), CBF `0.424 ms`(시뮬레이션 호스트), RPi 4 ONNX `2.405 ms` | RPi 4 ONNX 실측·1차 실내 실주행 패치 완료 (정량 다회 실차 필드 벤치마크 후속 예정), 비주기·의도 기반 보행자 한계, 초고속(`2.8-3.0×`) 장애물 물리 한계 | **PASS** (최대 저상 마진·무위반)<br>`low=0.543m`, `gas=0.787m`, `min_scan=0.127m` |
+| **Phase 4 (최종 안정화)**<br>(`phase4` / `phase4_real`, 4-Ch) | **4-Ch Context-RL (`Ch3`) + 2-Circle Soft CBF-QP + 5 Hz/10 Hz CV+Harmonic IMM(정적 벽체 필터) + 2D 시공간 스케줄러·축방향 스윕/시맨틱 A\* + 순수 관측 2분기 ICP** | **Phase 4 최종 안정화 100-Trial `90/100 (90.0%)`** (초기 통합 `89/100`), 최종 안정화 동적 2대 맵 (40회) **`31/40`**, 강건성 3대 맵 (60회) **`59/60` (충돌 `0/60`)**, 시맨틱 **Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10`** (`mq2=0`, 동적 오탐 `0`), CBF `0.424 ms`(시뮬레이션 호스트), RPi 4 ONNX `2.405 ms` | RPi 4 ONNX 실측·1차 실내 실주행 패치 완료 (정량 다회 실차 필드 벤치마크 후속 예정), 비주기·의도 기반 보행자 한계, 초고속(`2.8-3.0×`) 장애물 물리 한계 | **PASS** (최대 저상 마진·무위반)<br>`low=0.543m`, `gas=0.787m`, `min_scan=0.127m` |
 
 <p align="center">
   <img src="docs/images/evolution_full_roadmap_simple.png" width="82%" alt="dynamic_crossfire_alley Evolution: Baseline to Phase 4 (4-Panel Trajectories)"><br>
-  <em>▲ dynamic_crossfire_alley 동일 맵 실측 궤적 진화 (trial=5): Baseline(Gate 2 충돌·정지) → Phase 2-B·Phase 3(Gate 1 교차 충돌) → Phase 4(2D 측면 레인·IMM·CBF-QP 무충돌 복귀, 오차 7.49 cm)</em>
+  <em>▲ dynamic_crossfire_alley 동일 맵 실측 궤적 진화 (trial=5; Panel 1–3은 clean 배치 Seed 15531, Panel 4는 최종 안정화 opt1_fix_sim_crossfire 배치 Seed 2531 · Strict 8/10): Baseline(Gate 2 충돌·정지) → Phase 2-B·Phase 3(Gate 1 교차 충돌) → Phase 4(2D 측면 레인·IMM·CBF-QP 무충돌 복귀, 오차 7.49 cm)</em>
 </p>
 
 ### 4.2 `Semantic Rescue` 6단계 동일 맵 비교
@@ -620,7 +627,7 @@ $$
 - 시나리오 구성: **조난자(`person`)·저상 장애물 2개(`h=0.095 m`)·유독가스 구역(`r=0.55 m`)** 을 배치하고, Outbound SLAM+YOLO26n 좌표 스탬핑 후 Blackout 시점에 **2차 붕괴 3D 낙석(`box_obs_1`)** 이 퇴로를 막도록 설정했다.
 - 원본 데이터·하네스: [`comp5_semantic_rescue.json`](benchmark_results/phase3_semantic_v3/comp5_semantic_rescue.json) · [`run_comp5_semantic_rescue.py`](scripts/host/run_comp5_semantic_rescue.py).
 
-| `[GIF]` Semantic Rescue 동일 `/map` 위 단계별 비교 (`BAS` - `P3/P4`) | `[PNG]` RViz2 `/map` + YOLO26n 실제 좌표 스탬핑 (`person`, `chair`, `GAS_HAZARD`) |
+| `[GIF]` Semantic Rescue 동일 `/map` 위 단계별 비교 (`BAS` - `P3/P4`) | `[PNG]` RViz2 `/map` + YOLO26n 실제 조난자(`person`) 좌표 스탬핑 (저상 `chair`·`GAS_HAZARD`는 Stage 0 이후 시나리오 GT로 합산) |
 | :---: | :---: |
 | <img src="docs/images/evidence/comp5_semantic_rescue_map.gif" width="100%" alt="[GIF] Semantic Rescue Arena Comparison"> | <img src="docs/images/evidence/comp5_semantic_rviz_coords.png" width="100%" alt="[PNG] RViz2 and YOLO26n Stamped Semantic Map Coordinates"> |
 
@@ -648,7 +655,7 @@ $$
 
 #### (2) Non-Regression `dynamic_gauntlet #01` 주행 증빙
 
-| `[GIF]` `dynamic_gauntlet #01` (`49.7s`, 오차 `8.0cm`) | `[PNG]` 장애물 조우 (`encounter`) | `[PNG]` 기지 복귀 완주 (`outcome`) |
+| `[GIF]` `dynamic_gauntlet #01` 단독 3D 녹화 런 (`49.7s`, 오차 `8.0cm`, 원시 JSON 미보존) | `[PNG]` 장애물 조우 (`encounter`) | `[PNG]` 기지 복귀 완주 (`outcome`) |
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence/phase3_nonreg_dynamic_gauntlet_t01.gif" width="100%" alt="[GIF] Phase 3 Dynamic Gauntlet"> | <img src="docs/images/evidence/phase3_nonreg_dynamic_gauntlet_t01_encounter.png" width="100%" alt="[PNG] Phase 3 Dynamic Gauntlet Encounter"> | <img src="docs/images/evidence/phase3_nonreg_dynamic_gauntlet_t01_outcome.png" width="100%" alt="[PNG] Phase 3 Dynamic Gauntlet Outcome"> |
 
@@ -669,7 +676,7 @@ $$
   - `/semantic_map/save_map` 호출 시 `raw_map.png`, `raw_map.yaml`, `semantic_objects.json`, `semantic_map_overlay.png`를 원자적으로 저장한다.
 - **통신 단절 캐시 동작 및 intrinsics 스케일링**:
   - Outbound 중 Host PC의 `YOLO26n` + `semantic_map_node`가 `/semantic_map/cached_objects`로 온보드 `SemanticObjectCache`에 실시간 백업해 단절 후에도 조난자(`r=0.55 m`)·저상 장애물(`Ch1`)·가스(`Ch2`) 좌표가 유지된다.
-  - 복귀 중 신규 유독가스는 온보드 MQ-2(`/gas/level`)가 [`cb_gas()`](src/disaster_recovery/disaster_recovery/recovery_controller.py#L1084-L1092)로 즉시 추가한다.
+  - 복귀 중 신규 유독가스는 온보드 MQ-2(`/gas/level`)가 [`recovery_controller.py`](src/disaster_recovery/disaster_recovery/recovery_controller.py)의 `cb_gas()`로 즉시 추가한다.
   - `semantic_map_node.py` 및 `semantic_mapper_core.py`는 비유효 `camera_info`(초점거리 0 이하 또는 NaN·Inf인 K) 무시 및 해상도 비례 자동 스케일링(`CameraIntrinsics.scaled`, `vertical_margin_px` 비례 보정)을 적용한다.
 
 ```mermaid
@@ -690,7 +697,7 @@ sequenceDiagram
 | :---: |
 | <img src="docs/images/evidence/phase3_semantic_slam_e2e.gif" width="72%" alt="[GIF] Phase 3 Semantic SLAM E2E"> |
 
-| `[PNG]` E2E 3패널 실시간 스냅샷 (YOLO26n 조난자 검출) | `[PNG]` 2D `/map` 시맨틱 좌표 영구 오버레이 |
+| `[PNG]` E2E 3패널 단절 직후 스냅샷 (`COMM LOST` · 온보드 캐시 활성; 우하단 HUD는 시나리오 GT 좌표 `GAS (2.75, -0.45)`·`chair` 2건, RViz2는 런타임 매핑 좌표) | `[PNG]` 2D `/map` 런타임 시맨틱 좌표 영구 오버레이 (`/semantic_map/save_map`, `GAS (2.51, 0.57)`) |
 | :---: | :---: |
 | <img src="docs/images/evidence/phase3_semantic_slam_live.png" width="100%" alt="[PNG] Phase 3 Semantic SLAM Live"> | <img src="docs/images/evidence/phase3_gazebo_semantic_map_overlay.png" width="100%" alt="[PNG] Phase 3 Semantic Map Overlay"> |
 
@@ -757,7 +764,7 @@ Teacher(`FrozenBackboneSemanticTeacher`)와 배포 ONNX Student(`FrozenBackboneS
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence/comp5_smoke_lidar_corruption.gif" width="100%" alt="[GIF] 5-Way smoke_lidar_corruption"> | <img src="docs/images/evidence/comp5_dynamic_crossfire_alley.gif" width="100%" alt="[GIF] 5-Way dynamic_crossfire_alley"> | <img src="docs/images/evidence/comp5_u_pocket_trap.gif" width="100%" alt="[GIF] 5-Way u_pocket_trap"> |
 
-| `[GIF]` `dynamic_crossfire_alley` 3D Dual-View (Phase 2-B) | `[GIF]` `smoke_lidar_corruption` 3D Dual-View (Phase 2-B) | `[PNG]` Phase 2-B V100 학습 곡선 (`44.24M` steps/track) |
+| `[GIF]` `dynamic_crossfire_alley` 3D Dual-View (Phase 2-B) | `[GIF]` `smoke_lidar_corruption` 3D Dual-View (Phase 2-B) | `[PNG]` Phase 2-B V100 학습 곡선 (`39.81M` steps/track, 90-seed holdout) |
 | :---: | :---: | :---: |
 | <img src="docs/images/evidence/p2b_dynamic_crossfire_alley.gif" width="100%" alt="[GIF] 3D dynamic_crossfire_alley"> | <img src="docs/images/evidence/p2b_smoke_lidar_corruption.gif" width="100%" alt="[GIF] 3D smoke_lidar_corruption"> | <img src="docs/images/evidence/phase2b_learning_curves_sim.png" width="100%" alt="[PNG] Phase 2-B Learning Curves"> |
 
@@ -916,7 +923,7 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 30스위트 `504/507 passed`)
+### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 31스위트 `515/518 passed`)
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
@@ -942,7 +949,7 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 30개 스위트 (504/507 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 122/122 포함)
+# 전체 31개 스위트 (515/518 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 학습 곡선 재작도 3/3 포함)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
@@ -968,15 +975,16 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_semantic_controller.py` | **`4/4 PASS`** | 1ch/3ch/4ch ONNX 자동 판별 · 시맨틱 캐시 · 스위치 전환 |
 | `test_semantic_mapper.py` | **`18/18 PASS`** | 단안-LiDAR 투영 · Eq.3 보정 · 270° CCW · Alg.1/2 마커 승격 · `CameraIntrinsics.scaled`·`vertical_margin_px` 비례 스케일링 |
 | `test_phase4_cvar_env.py` | `15/16 passed` | 4-Ch CVaR 절차적 환경 (1건 실패: `test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr`, 튜닝 후 `sin_env_frac=0.77` vs 구 상한 `0.75`) |
-| `test_dataset_tools.py` *(온보드 YOLO)* | **`24/24 PASS`** | TB3 압축 JPEG 수집·중복 제거 · ORG 마스크 → `low_obstacle` 상자 · 장면 단위 분할 · `disaster_416` 병합 옵션 |
-| `test_onboard_yolo_tools.py` *(온보드 YOLO)* | **`22/22 PASS`** | NCNN 출력 2D/3D 정규화(`3549` 앵커) · Ultralytics와 같은 레터박스 · 클래스별 NMS · 학습 하이퍼파라미터 고정 · `.param` 입출력 블롭 · 연속 프레임 발행 수 |
+| `test_dataset_tools.py` *(온보드 YOLO)* | **`25/25 PASS`** | TB3 압축 JPEG 수집·중복 제거 · ORG 마스크 → `low_obstacle` 상자 · 장면 단위 분할 · `disaster_416` 병합 옵션 |
+| `test_onboard_yolo_tools.py` *(온보드 YOLO)* | **`23/23 PASS`** | NCNN 출력 2D/3D 정규화(`3549` 앵커) · Ultralytics와 같은 레터박스 · 클래스별 NMS · 학습 하이퍼파라미터 고정 · `.param` 입출력 블롭 · 연속 프레임 발행 수 |
 | `test_onboard_yolo_runtime.py` *(온보드 YOLO 3단계)* | **`5/5 PASS`** | 모델 매니페스트 검사(`imgsz` 416 · `fp32` · 클래스 · 입출력 블롭 · 비정상 타입 방어) · 스레드 환경변수 `setdefault` · `ncnn_runner` 재수출 |
-| `test_onboard_yolo_geometry.py` *(온보드 YOLO 3단계)* | **`19/19 PASS`** | 지면 역투영 독립 해석해(`2.04 m` · 피치 · 요 · 좌우 부호) · 왕복 · 지평선·거리 가드 · 하단 잘림 · `scaled→rotate_camera` 일원화 · 왜곡 경로 · 후방 점 거부 · 카메라 옆 장착 회전(`cv2.rotate`·`unrotate_point`·왜곡 포함 `projectPoints` 일치) |
+| `test_onboard_yolo_geometry.py` *(온보드 YOLO 3단계)* | **`21/21 PASS`** | 지면 역투영 독립 해석해(`2.04 m` · 피치 · 요 · 롤 · 좌우 부호) · 왕복 · 지평선·거리 가드 · 하단 잘림 · `scaled→rotate_camera` 일원화 · 왜곡 경로 · 후방 점 거부 · 카메라 옆 장착 회전(`cv2.rotate`·`unrotate_point`·왜곡 포함 `projectPoints` 일치) |
 | `test_onboard_yolo_tracker.py` *(온보드 YOLO 3단계)* | **`11/11 PASS`** | 중앙값→EMA 수치 · 실행별 marker_id · 클래스별 게이트 · 잘린 점 시작 버퍼 격리 및 3-hit `low_confidence` 발행 정책 고정 · TTL `5 s` 및 `live_count` · 재시작 뒤 id 비재사용 · Host와 같은 JSON |
 | `test_onboard_yolo_supervisor.py` *(온보드 YOLO 3단계)* | **`9/9 PASS`** | 첫 heartbeat 전 대기 · `3.0 s` 단절 전환 · `2.0 s` 안정 복귀(침묵 미포함) · 끊겼다 붙는 링크 · 복귀 창 발행 억제(`should_publish`) · `force_active` · 온도 `76/70 °C` 히스테리시스 · 온도 파일 오류 |
-| `test_onboard_yolo_node.py` *(온보드 YOLO 3단계, rclpy)* | **`18/18 PASS`** | YAML=노드 기본값 · BLAS env 선설정 · 미보정·모델 없음·잘못된 회전 → `DISABLED` · 워커 스레드 추론 블로킹 중 heartbeat 복귀 · 복귀 창 발행 억제 · `IDLE` 구독 해제·허위 `stale_frame` 없음 · 10회 연속 예외 `DISABLED`(조기 드롭 미초기화) · `tf`/`decode`/빈 JPEG/`header.stamp` 드롭 · 열 감속 · Ch1/Ch2+`corr_se2` `SemanticObjectCache` 계약 · 비대칭 270° CCW 회전 및 발행 |
-| `test_onboard_yolo_fit.py` *(온보드 YOLO 3단계)* | **`6/6 PASS`** | 바닥 테이프로 높이·피치·요 복원(수평 초기값 지평선 위 표시 포함) · 반 픽셀 잡음 · 왜곡+270° 회전 맞춤 · CSV 열 검사 · 3 cm 초과/근거리 표시 없음/3점 미만 실패(exit 1) · 원본 사진 표시 회전 |
-| `test_onboard_yolo_replay.py` *(온보드 YOLO 3단계)* | **`8/8 PASS`** | 처리 주기 선택 · 수집 세션 구조 및 `stamp_sec=0` 시 `recv_time` 폴백 · 3번째 프레임 발행 배선 · `odom_frame` 반영 · 출력 4종 · 미보정 거부 · 비대칭 270° CCW 회전 및 발행 |
+| `test_onboard_yolo_node.py` *(온보드 YOLO 3단계, rclpy)* | **`19/19 PASS`** | YAML=노드 기본값(`camera_roll_deg` 포함) · BLAS env 선설정 · 미보정·모델 없음·잘못된 회전 → `DISABLED` · 워커 스레드 추론 블로킹 중 heartbeat 복귀 · 복귀 창 발행 억제 · `IDLE` 구독 해제·허위 `stale_frame` 없음 · 10회 연속 예외 `DISABLED`(조기 드롭 미초기화) · `tf`/`decode`/빈 JPEG/`header.stamp` 드롭 · 열 감속 · Ch1/Ch2+`corr_se2` `SemanticObjectCache` 계약 · 비대칭 270° CCW 회전 및 발행 |
+| `test_onboard_yolo_fit.py` *(온보드 YOLO 3단계)* | **`8/8 PASS`** | 바닥 테이프로 높이·피치·요·롤 4-DOF 복원(수평 초기값 지평선 위 표시 포함) · 반 픽셀 잡음 · 왜곡+270° 회전 맞춤 · CSV 열 검사 · 3 cm 초과/근거리 표시 없음/3점 미만 실패(exit 1) · 원본 사진 표시 회전 |
+| `test_onboard_yolo_replay.py` *(온보드 YOLO 3단계)* | **`9/9 PASS`** | 처리 주기 선택 · 수집 세션 구조 및 `stamp_sec=0` 시 `recv_time` 폴백 · 3번째 프레임 발행 배선 · `odom_frame`·`camera_roll_deg` 반영 · 출력 4종 · 미보정 거부 · 비대칭 270° CCW 회전 및 발행 |
+| `test_replot_learning_curves.py` *(증빙 재작도)* | **`3/3 PASS`** | 저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3` · v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`) |
 | `test_semantic_rl_env.py` | `8/9 passed` | Phase 3 3-Ch 환경 (1건 실패: `test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad`, Phase 4 `train_phase2_v100.py` `load_warm_start` 키 변경 미동기화) |
 
 ---
@@ -1023,7 +1031,7 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 ### 6.3 ROS 2 토픽 · 서비스 및 주요 파라미터
 
 <details>
-<summary><strong>ROS 2 토픽 · 서비스 표 (28개) 펼쳐보기</strong></summary>
+<summary><strong>ROS 2 토픽 · 서비스 표 (29개) 펼쳐보기</strong></summary>
 
 | 토픽 | 타입 | 발행 → 구독 |
 | :--- | :--- | :--- |
@@ -1031,11 +1039,11 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `/host/enable_heartbeat` | `std_msgs/Bool` | web_telemetry_node (`H` 키/킬스위치) → host_ai_pipeline (통신 단절/복구 토글) |
 | `/cmd_vel_remote` | `geometry_msgs/Twist` | teleop, web_telemetry_node (D-Pad) → recovery_controller |
 | `/cmd_vel` | `geometry_msgs/Twist` | recovery_controller, aruco_docking → turtlebot3_node, web_telemetry_node |
-| `/odom` | `nav_msgs/Odometry` | turtlebot3_node → recovery_controller, blackbox, web_telemetry_node |
+| `/odom` | `nav_msgs/Odometry` | turtlebot3_node → recovery_controller, semantic_map_node, blackbox, web_telemetry_node |
 | `/scan` | `sensor_msgs/LaserScan` | LDS-01 → recovery_controller, blackbox, semantic_map_node, web_telemetry_node |
 | `/map` | `nav_msgs/OccupancyGrid` | Cartographer / slam_toolbox → RViz2, semantic_map_node, web_telemetry_node (`Volatile`) |
 | `/robot_description` | `std_msgs/String` | robot_state_publisher → RViz2, web_telemetry_node (TB3 URDF 탑다운 모델, `Transient Local`) |
-| `/gas/level` | `std_msgs/Float32` | gas_sensor_node → recovery_controller, blackbox, web_telemetry_node (예열·기준 측정 후 발행) |
+| `/gas/level` | `std_msgs/Float32` | gas_sensor_node → recovery_controller, semantic_map_node, blackbox, web_telemetry_node (예열·기준 측정 후 발행) |
 | `/gas/voltage` | `std_msgs/Float32` | gas_sensor_node → (모니터링) MQ-2 출력 전압 |
 | `/gas/rs_ro` | `std_msgs/Float32` | gas_sensor_node → (모니터링) 데이터시트 ppm 곡선용 Rs/Ro |
 | `/gas/sensor_ok` | `std_msgs/Bool` | gas_sensor_node → (모니터링) I2C 읽기 실패 시 false |
@@ -1050,11 +1058,12 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `/blackbox/trigger` | `std_msgs/Bool` | recovery_controller → blackbox_recorder |
 | `/recovery/status` | `std_msgs/String` | recovery_controller → web_telemetry_node (모니터링) |
 | `/disaster/victim_alert` | `std_msgs/String` | host_ai_pipeline → web_telemetry_node (관제) |
-| `/disaster/audio_alert` | `std_msgs/String` | host_ai_pipeline → web_telemetry_node (관제) |
+| `/disaster/audio_alert` | `std_msgs/String` | host_ai_pipeline → semantic_map_node, web_telemetry_node (관제) |
 | `/detection/objects` | `std_msgs/String` | host_ai_pipeline → semantic_map_node, web_telemetry_node (YOLO 감지 객체 JSON + stamp) |
 | `/semantic_map/markers` | `visualization_msgs/MarkerArray` | semantic_map_node → RViz2 (조난자·장애물·가스·음성 4종 영구 마커) |
 | `/semantic_map/cached_objects` | `std_msgs/String` | semantic_map_node → recovery_controller (RPi 4 온보드 캐시 동기화) |
 | `/semantic_map/save_map` | `std_srvs/srv/Trigger` | 관제/사용자 → semantic_map_node (raw_map, yaml, json, overlay 4종 아티팩트 저장 서비스) |
+| `/recovery/reset_episode` | `std_msgs/Bool` | benchmark_harness → recovery_controller (에피소드 상태·트래커·CBF·시맨틱 캐시 원자적 초기화) |
 
 </details>
 
@@ -1077,21 +1086,21 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `kp_linear` / `kp_angular` | 0.60 / 1.40 (실차 `0.55 / 1.30`, 코드 폴백 `0.50 / 1.20`) | 직진 / 회전 비례 제어 게인 |
 | `lidar_min_range_m` / `lidar_max_danger_range_m` | 0.12 / 0.25 (실차 `0.12 / 0.28`) | 정지 거리 구간 |
 | `lidar_fov_half_deg` | 20.0 (실차 `22.0`) | 전방 감시 반각 |
-| `local_grid_size_m` / `local_grid_res_m` / `local_grid_inflation_m` | 6.0 / 0.04 / 0.085 (실차 팽창 `0.095`) | `RollingLocalGrid` 런타임 크기(`6.0m×6.0m`) · 해상도 · 팽창 반경 |
-| `shortcut_rejoin_dist_m` / `unstuck_window_sec` / `unstuck_min_disp_m` | 3.2 / 2.8 / 0.06 (실차 **`1.6 / 4.5 / 0.06`**) | 위상 지름길 탐색 반경(실차 실내 코너 A\* 기아 방지) · 정체 판정 창(s) · 최소 변위(m) |
-| `min_effective_linear_vel` / `min_effective_angular_vel` | 0.0 / 0.0 (실차 **`0.025 / 0.08`**) | OpenCR/Dynamixel 정지마찰 보상 최소 유효 선·각속도 (데드존 후 `enforce_post_deadzone_safety` 재검증) |
+| `local_grid_size_m` / `local_grid_res_m` / `local_grid_inflation_m` | 6.0 / 0.04 / 0.085 (시뮬 YAML 미기재·코드 폴백 / 실차 팽창 `0.095`) | `RollingLocalGrid` 런타임 크기(`6.0m×6.0m`) · 해상도 · 팽창 반경 |
+| `shortcut_rejoin_dist_m` / `unstuck_window_sec` / `unstuck_min_disp_m` | 3.2 / 2.8 / 0.06 (시뮬 YAML 미기재·코드 폴백 / 실차 **`1.6 / 4.5 / 0.06`**) | 위상 지름길 탐색 반경(실차 실내 코너 A\* 기아 방지) · 정체 판정 창(s) · 최소 변위(m) |
+| `min_effective_linear_vel` / `min_effective_angular_vel` | 0.0 / 0.0 (시뮬 YAML 미기재·코드 폴백 / 실차 **`0.025 / 0.08`**) | OpenCR/Dynamixel 정지마찰 보상 최소 유효 선·각속도 (데드존 후 `enforce_post_deadzone_safety` 재검증) |
 | `docking_start_distance_m` | 0.50 | ArUco 도킹 전환 거리 |
 | `enable_scan_matching` | true | 2D ICP 스캔 매칭 보정 활성화 (`Step A-2` 순수 관측 2분기) |
 | `scan_match_weight` / `scan_match_max_dist_m` | 0.40 / 0.45 (코드 폴백 `0.40`) | 상보필터 가중치 / ICP 매칭 발동 반경 |
 | `enable_hybrid_tracking` / `lookahead_dist_m` | true / 0.45 | Regulated Pure Pursuit 연속 추종 / 전방 주시 거리 |
 | `enable_td3_avoidance` / `td3_clearance_dist_m` / `td3_max_avoid_steps` | true / 0.42 (폴백 `0.38`) / 250 (폴백 `150`) | Residual TD3 국소 우회 / 회피 반경 / 최대 스텝 수 (10 Hz 25초) |
 | `use_semantic_rl_policy` / `semantic_rl_onnx_path` | false / `""` | Phase 3/4 다채널 RL 정책 활성화 / 3-Ch ONNX 자동 탐색 경로 |
-| `phase4_rl_onnx_path` | `sim_policy_student_phase4.onnx` (실차 `real_tb3_policy_student_phase4.onnx`) | Phase 4 4-Ch CPPO 배포 ONNX 모델 (`574.2 KB` / `403.8 KB`) |
+| `phase4_rl_onnx_path` | `sim_policy_student_phase4.onnx` (실차 `real_tb3_policy_student_phase4.onnx` / 코드 폴백 `""`) | Phase 4 4-Ch CPPO 배포 ONNX 모델 (`574.2 KB` / `403.8 KB`) |
 | `enable_semantic_astar_cost` | `false` (양쪽 기본 `false`) | 비시맨틱 15-시나리오 재현성 보존용 기본 `false`; 시맨틱 미션·벤치마크에서 CLI `true` 주입 |
 | `enable_dynamic_tracker` / `enable_cbf_safety_shield` | `false` / `false` (Phase 3 하위 호환 기본) | `true` 시 5 Hz/10 Hz CV+Harmonic IMM 및 2-Circle Soft CBF-QP 활성화 (`--proposed-strategy phase4[_real]` 시 자동 활성) |
 | `cbf_inner_loop_hz` | `10.0` (양쪽 동일) | 2-Circle Soft CBF-QP 내부 안전 필터 주기 (Hz) |
 | `cbf_front_offset_m` / `cbf_rear_offset_m` / `cbf_circle_radius_m` | `0.020` / `0.060` / `0.098` | TurtleBot3 Burger 전·후 2-원 근사 기하 파라미터 (m) |
-| `cbf_v_min` | **`-0.06`** (실차 **`-0.08`**) | 트랙별 정합 CBF 후진 하한 (m/s) |
+| `cbf_v_min` | **`-0.06`** (실차 **`-0.08`** / 코드 폴백 `-0.10`) | 트랙별 정합 CBF 후진 하한 (m/s) |
 | `cbf_gamma_dynamic_s` / `cbf_gamma_static_s` / `cbf_gamma_gas_s` | `3.0` / `6.0` / `8.0` | 동적 / 정적 / 가스 CBF 감쇠율 ($`\text{s}^{-1}`$) |
 | `cbf_w_v` / `cbf_w_w` / `cbf_slip_margin_mps` | `1.0` / `0.05` / `0.015` (실차 `1.0` / **`0.12`** / **`0.020`**) | QP 속도·각속도 가중치 및 휠 슬립 여유 (m/s) |
 | `cbf_lidar_voxel_m` / `cbf_lidar_max_points` / `cbf_enable_mq2_lifo_escape` | `0.10` / `16` / `true` | LiDAR 복셀 다운샘플링 크기 · 최대 제약점 · 가스 내부 LIFO 탈출 가드 |
@@ -1115,7 +1124,7 @@ Host AI 파라미터 (`host_ai_pipeline` 기본값): `yolo_max_fps=15.0`, `whisp
 ### Phase 4 잔여 한계 및 하드웨어 미결선 (5항목)
 
 1. **RPi 4 ONNX 실측 및 1차 실내 실주행 디버깅·패치 완료, 정량 다회 실차 필드 벤치마크는 후속 진행 예정**:
-   - **Gazebo 11 검증 완료**: Phase 4 150-Trial (`84.0%`), 100-Trial (`89/100`), 최종 안정화 동적 2대 맵 (40회) `31/40`, 시맨틱 10-Trial (Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10`) 전수 완료.
+   - **Gazebo 11 검증 완료**: Phase 4 150-Trial (`84.0%`), 최종 안정화 100-Trial (`90/100`, 초기 통합 `89/100`), 최종 안정화 동적 2대 맵 (40회) `31/40`, 시맨틱 10-Trial (Phase 4 (Sim) `10/10` · Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10`) 전수 완료.
    - **RPi 4 실기 ONNX 지연 실측 완료** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json)):
      - **Raspberry Pi 4 Model B Rev 1.4 (`onnxruntime 1.19.2`)**, `real_tb3_policy_student_phase4.onnx` (`403.8 KB`).
      - `threads=1` mean **`2.405 ms`** · p95 `5.258 ms` · max `29.487 ms` / `threads=4` mean **`2.691 ms`** · p95 `5.979 ms`.
@@ -1129,13 +1138,13 @@ Host AI 파라미터 (`host_ai_pipeline` 기본값): `yolo_max_fps=15.0`, `whisp
 
 | 이슈 | 해결 방법 |
 | :--- | :--- |
-| 실차 실내 주행 시 차체 측면 근접 횡방향 제자리 진동(lateral stall)·열린 코너 A\* 기아(starvation) 및 데드존 보상 후 CBF 침범 (`03bd890`) | `cbf_safety_shield.py`에 2-Circle 횡방향 특이점 완화(`lateral_singularity`)·회복 광선 래치 즉시 해제·`enforce_post_deadzone_safety()` 추가, `local_grid_planner.py`에 2D 분리형 거리 변환 가속·열린 공간 `soft_cost=5.0` 제거·`hard_deadline`/trailing breadcrumb 예산 분리·`ROTATE_ALIGN` 히스테리시스·side-pin/oscillation 탈출 적용, `recovery_controller.py`에 열린 코너 RL-A\* 조향 상쇄 가드 반영 (`test_lateral_stall_fixes.py` `6/6`, `test_real_field_fixes.py` `9/9 PASS`) |
+| 실차 실내 주행 시 차체 측면 근접 횡방향 제자리 진동(lateral stall)·열린 코너 A\* 기아(starvation) 및 데드존 보상 후 CBF 침범 (`03bd890`) | `cbf_safety_shield.py`에 2-Circle 횡방향 특이점 완화(`lateral_singularity`)·회복 광선 래치 즉시 해제·`enforce_post_deadzone_safety()` 추가, `local_grid_planner.py`에 2D 분리형 거리 변환 가속·열린 공간 `soft_cost=5.0` 제거·`hard_deadline`/trailing breadcrumb 예산 분리·`ROTATE_ALIGN` 히스테리시스·side-pin/oscillation 탈출 적용, `recovery_controller.py`에 열린 코너 RL-A\* 조향 상쇄 가드 반영 (`test_lateral_stall_fixes.py` `03bd890` 당시 `6/6`·현행 `57/57`, `test_real_field_fixes.py` `9/9 PASS`) |
 | 하트비트 복구·백업 타임아웃 후 ArUco 도킹 잔존 회전 및 비도킹 상태 지연 `/aruco/dock_complete` 오전이 (`03bd890`, `5876fda`) | `recovery_controller.py`에 `cancel_aruco_docking()`(`/aruco/dock_trigger=False`) 발행 및 비도킹 상태 지연 `/aruco/dock_complete` 무시 가드 추가, `aruco_docking.py`에서 `False` 트리거 수신 시 즉시 `Twist(0, 0)` 정지 및 재트리거 허용 |
 | IMX219 640×480 크롭 모드 ArUco 3D 거리 축소 오차·Wi-Fi 카메라 대역폭 병목 및 미캘리브레이션 `camera_info` 취약성 (`5876fda`, `b74457e`) | ArUco 마커 규격 `10.0 cm` (`0.10 m`) 시뮬·실차 통일, `camera_ros` Full-FOV 2×2 비닝(`sensor_mode:=1640:1232`, `640×480 @ 15 FPS`, `jpeg_quality:=70`, `camera_info_url -> imx219_640x480_fullfov.yaml`, `fx=530.0 px`) 전환, `aruco_docking.py`·`semantic_map_node.py`의 비유효(초점거리 0 이하 또는 NaN·Inf) `camera_info` 무시 및 해상도 비례 intrinsics 자동 스케일링 적용 ([`docs/TROUBLESHOOTING_REPORT.md`](docs/TROUBLESHOOTING_REPORT.md)) |
-| Phase 3 150-Trial 근접 `lidar_collision` 53건 및 동적 교차·왕복 회피 부재 (`crossfire 0/10`) | Phase 4 **2-Circle Soft CBF-QP**(`0.424 ms`) + **5 Hz/10 Hz CV+Harmonic IMM** + 기하 조건부 **2D 시공간 측면 레인 스케줄러(`CrossingLaneScheduler`) · 축방향 스윕 연성 비용맵(`w_band=3.8`)** 통합 → `Step B-4` 100-Trial **`89/100`** (Gate 1 `30/40`, Gate 2 `59/60` 충돌 `0/60`) |
+| Phase 3 150-Trial 근접 `lidar_collision` 53건 및 동적 교차·왕복 회피 부재 (`crossfire 0/10`) | Phase 4 **2-Circle Soft CBF-QP**(`0.424 ms`) + **5 Hz/10 Hz CV+Harmonic IMM** + 기하 조건부 **2D 시공간 측면 레인 스케줄러(`CrossingLaneScheduler`) · 축방향 스윕 연성 비용맵(`w_band=3.8`)** 통합 → `Step B-4` 초기 통합 100-Trial **`89/100`** (Gate 1 `30/40`, Gate 2 `59/60` 충돌 `0/60`; Option 1 안정화 후 최종 **`90/100`**) |
 | 정적 시맨틱 월드에서 사선 벽체 조각의 동적 오탐(`max_dyn=2`) 및 구역 HOLD 기아 위험 | Option 1 **정적 벽체 조각 공선성 필터(`_is_static_wall_fragment`)** · 회전 순변위 게이트(`>= 0.25 m`) 및 `CrossingLaneScheduler` 구역 누적 HOLD 상한(`14.0 s`)·쿨다운(`4.0 s`) 도입 → 시맨틱 **`phase4_sim 10/10` · `phase4_real 10/10` (동적 오탐 `0`)** 및 Gate 1 **`31/40` (충돌 `8 → 6`)** |
 | 시맨틱 미션에서 `mq2_escape` 외곽 패딩 오발동·현 관통·후방 조난자 `sem_prox` 포화·초근접 광선 누락 | `mq2_escape` 클래스(`GAS_HAZARD`)·내부 반경 분리 및 현 관통 금지, 후방 방향 `sem_prox` 감쇠, `0 < r < 0.120 m` 초근접 광선 클램프·래치, `cb_reset_episode` 원자적 초기화 적용 → 시맨틱 위반 `0/0/0`, `mq2=0` |
-| 연기 오염 스캔 ICP 가드의 시뮬레이션 파라미터(`smoke_lidar_noise_prob`) 직접 참조 의존성 | `Step A-2` 순수 센서·ICP 관측(`spike_ratio`, `inlier_ratio`, `mean_err`, `num_inliers >= 25`) 2분기 `is_start_match` 가드 전환(AST 검증) → 오염 차단 `54/54` & 정상 30 cm 드리프트 보정 `0/40` 오탐 양립 (`smoke_lidar_corruption 20/20`) |
+| 연기 오염 스캔 ICP 가드의 시뮬레이션 파라미터(`smoke_lidar_noise_prob`) 직접 참조 의존성 | `Step A-2` 순수 센서·ICP 관측(`spike_ratio`, `inlier_ratio`, `mean_err`, `num_inliers >= 25`) 2분기 `is_start_match` 가드 전환(AST 검증) → 단위 테스트 `test_stepA2_*`로 오염 차단 및 정상 30 cm 드리프트 보정 오탐 방지 양립 검증 (`smoke_lidar_corruption 20/20`) |
 
 <details>
 <summary><strong>이전 단계 해결 이슈 펼쳐보기 (Baseline - Phase 3 · 26건)</strong></summary>
@@ -1325,7 +1334,7 @@ disaster_recovery_ws/
     └── test/
         ├── test_ads1115_mq2.py          # ADS1115/MQ-2 단위 테스트 (8/8 PASS)
         ├── test_cbf_safety_shield.py    # 2-Circle Soft CBF-QP · mq2_escape · 초근접 클램프 · NaN·inf 안전 정지 · 가중치/경계 검사 · 분할 전 특성화 테스트 (107/108 passed)
-        ├── test_dataset_tools.py        # 온보드 YOLO 데이터셋 도구 테스트 (24/24 PASS)
+        ├── test_dataset_tools.py        # 온보드 YOLO 데이터셋 도구 테스트 (25/25 PASS)
         ├── test_dynamic_tracker.py      # 5 Hz/10 Hz CV+Harmonic IMM · 정적 벽체 필터·비유한 각도·자세·범위 밖 자세 스캔 테스트 (17/17 PASS)
         ├── test_dynamic_tracker_ch3_cache.py # 명시 시간 지평 Ch3 외삽 캐시 재사용 테스트 (1/1 PASS)
         ├── test_hybrid_recovery.py      # 2D ICP, TD3, Dual-ONNX 지연, Clearance-Gate, 실차 프로파일 · 각도 정규화 4종 테스트 (13/13 PASS)
@@ -1333,13 +1342,13 @@ disaster_recovery_ws/
         ├── test_lidar_despike.py        # LiDAR despike 필터 손계산 스캔 고정 테스트 (1/1 PASS)
         ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 · 분할 전 특성화 · 메모리 배치 · 탈출 pop·측면 고착 테스트 (40/40 PASS)
         ├── test_nonfinite_followups_58.py # PR #1(#50) 5차 검수 후속: 비유한 사원수·teleop Twist·cb_gas·proposed fail-safe 기억·대형 angle_increment·트래커 비유한 시각·CBF 곱셈 오버플로 테스트 (32/32 PASS)
-        ├── test_onboard_yolo_fit.py     # 온보드 YOLO 카메라 외부 파라미터 맞춤 테스트 (6/6 PASS)
-        ├── test_onboard_yolo_geometry.py # 온보드 YOLO 지면 역투영·회전 테스트 (19/19 PASS)
-        ├── test_onboard_yolo_node.py    # 온보드 YOLO 3단계 노드·제어기 캐시 계약 테스트 (18/18 PASS, rclpy)
-        ├── test_onboard_yolo_replay.py  # 온보드 YOLO 수집 세션 재생 테스트 (8/8 PASS)
+        ├── test_onboard_yolo_fit.py     # 온보드 YOLO 카메라 외부 파라미터 4-DOF(롤 포함) 맞춤 테스트 (8/8 PASS)
+        ├── test_onboard_yolo_geometry.py # 온보드 YOLO 지면 역투영·롤·회전 테스트 (21/21 PASS)
+        ├── test_onboard_yolo_node.py    # 온보드 YOLO 3단계 노드·제어기 캐시 계약 테스트 (19/19 PASS, rclpy)
+        ├── test_onboard_yolo_replay.py  # 온보드 YOLO 수집 세션 재생 테스트 (9/9 PASS)
         ├── test_onboard_yolo_runtime.py # 온보드 YOLO NCNN 실행 모듈 테스트 (5/5 PASS)
         ├── test_onboard_yolo_supervisor.py # 온보드 YOLO 단절 전환·온도 감속 테스트 (9/9 PASS)
-        ├── test_onboard_yolo_tools.py   # 온보드 YOLO NCNN 출력 해석 · 학습·내보내기 도구 테스트 (22/22 PASS)
+        ├── test_onboard_yolo_tools.py   # 온보드 YOLO NCNN 출력 해석 · 학습·내보내기 도구 테스트 (23/23 PASS)
         ├── test_onboard_yolo_tracker.py # 온보드 YOLO 추적·marker_id·발행 형식 테스트 (11/11 PASS)
         ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트 (17/17 PASS)
         ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트 (15/16 passed)
@@ -1347,6 +1356,7 @@ disaster_recovery_ws/
         ├── test_real_field_fixes.py     # 열린 코너 A* 기아 · ROTATE_ALIGN 히스테리시스 · RL-A* 가드 · ArUco 취소/intrinsics 테스트 (9/9 PASS)
         ├── test_recovery_controller_api.py # recovery_controller 공개 이름 re-export 계약 테스트 (1/1 PASS)
         ├── test_recovery_math.py        # normalize_angles 원소별 비트 동일 테스트 (1/1 PASS)
+        ├── test_replot_learning_curves.py # 학습 곡선 이력 재작도 SHA-256 일치 및 시드 불일치 검증 테스트 (3/3 PASS)
         ├── test_s2_api.py               # 수치 핫패스 3개 모듈 import·의존·시그니처 계약 테스트 (3/3 PASS)
         ├── test_s3_api.py               # 정책 추론 2개 모듈 import·의존·시그니처·state_dict·torch 없는 추론 계약 테스트 (8/8 PASS)
         ├── test_scan_range_validity.py  # LaserScan 유효 범위(REP 117): 제어기 범위 초과 → +inf · 연기 모델 불변 · 블랙박스 최솟값 테스트 (10/10 PASS)
@@ -1383,7 +1393,7 @@ disaster_recovery_ws/
 | | [RPi 4 실기 ONNX 지연 벤치마크](benchmark_results/rpi4_onnx_latency_benchmark.json) | Raspberry Pi 4 Model B Rev 1.4 (`onnxruntime 1.19.2`) 실측 지연 JSON (`threads=1`: `2.405 ms`) |
 | | [통합 웹 관제 브리지 노드](src/disaster_recovery/disaster_recovery/web_telemetry_node.py) | `http://localhost:8080` 웹 HUD ([`phase4_telemetry_hud.html`](src/disaster_recovery/web/phase4_telemetry_hud.html)) · 단일 명령 자동 기동 |
 | **⑤ 이력·아카이브** | [변경 이력 (CHANGELOG)](CHANGELOG.md) | 2026-11-05 부터 누적 패치노트 |
-| | [트러블슈팅 총정리](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md) | `#01` - `#43` 시도 내역 통합 |
+| | [트러블슈팅 총정리](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md) | `#01` - `#60` 시도 내역 통합 |
 | | [붕괴건물 15회 분석 (초기)](docs/붕괴건물_15회_자율복귀_벤치마크_분석보고서.md) | 2026-11-13 초기 실패 원인 진단 |
 | **⑥ 지식재산권** | [선행 특허 분석](docs/PATENT_ANALYSIS_AND_PRIOR_ART.md) | 선행 특허 · 진보성 분석 (v3.0) |
 
@@ -1519,7 +1529,7 @@ disaster_recovery_ws/
 
 [^ross2011]: Ross, S., Gordon, G., & Bagnell, D. (2011), *A reduction of imitation learning and structured prediction to no-regret online learning*, Proceedings of AISTATS, PMLR 15, 627-635.
     학생 정책이 직접 방문한 상태에서 전문가 행동을 반복 수집해 공변량 이동(Covariate Shift)을 해소하는 DAgger 모방학습 알고리즘이다.
-    본 시스템에서는 3-Seed Recurrent Teacher 합의를 RPi 4용 경량 정적 ONNX 학생 모델(`0.036-0.091 ms`)로 증류하는 데 사용한다.
+    본 시스템에서는 3-Seed Recurrent Teacher 합의를 RPi 4용 경량 정적 ONNX 학생 모델(x86 CPU `0.036-0.124 ms`, RPi 4 실측 `2.405 ms`)로 증류하는 데 사용한다.
 
 [^ames2017]: Ames, A. D., Xu, X., Grizzle, J. W., & Tabuada, P. (2017), *Control Barrier Function Based Quadratic Programs for Safety Critical Systems*, IEEE Transactions on Automatic Control.
     제어 장벽 함수 조건 $`\dot{h} + \gamma h \ge 0`$을 선형 제약으로 갖는 2차 계획법(CBF-QP)으로 명목 제어 입력을 최소 수정해 전방 불변 안전 집합을 보장한다.
@@ -1527,7 +1537,7 @@ disaster_recovery_ws/
 
 [^blom1988]: Blom, H. A. P., & Bar-Shalom, Y. (1988), *The Interacting Multiple Model Algorithm for Systems with Markovian Switching Coefficients*, IEEE Transactions on Automatic Control.
     마르코프 전환 확률로 복수 운동 모델의 상태 추정과 모드 확률을 상호 혼합·갱신하는 IMM 추적 필터다.
-    본 시스템에서는 5 Hz `LDS-01` 스캔 동기 갱신과 10 Hz 비파괴 외삽의 CV+Harmonic 2-모델 경량 구조로 구현해 `4.5 s` 장기 예측 오차 `4.4 mm`를 달성했다.
+    본 시스템에서는 5 Hz `LDS-01` 스캔 동기 갱신과 10 Hz 비파괴 외삽의 CV+Harmonic 2-모델 경량 구조로 구현해 결정론 단위 테스트 기준 `4.5 s` 장기 예측 FDE `23.7 mm`(`crossfire`형) / `8.75 cm`(`gauntlet`형)를 달성했다.
 
 [^fiorini1998]: Fiorini, P., & Shiller, Z. (1998), *Motion Planning in Dynamic Environments Using Velocity Obstacles*, The International Journal of Robotics Research.
     이동 장애물과의 상대 속도 공간에서 충돌 유발 속도 집합(Velocity Obstacle)을 배제해 동적 시공간 회피를 계획하는 원리다.
