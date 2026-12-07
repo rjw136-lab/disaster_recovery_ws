@@ -1,5 +1,7 @@
 # 🚨 Disaster Recovery TurtleBot3 Burger
 
+> 📄 상세판: [`README_DETAILED.md`](README_DETAILED.md)
+
 <p align="center">
   <strong>통신이 끊겨도 스스로 돌아오는 실내 재난 탐사 로봇 시스템</strong><br>
   <em>(TurtleBot3 Burger · ROS 2 Humble · Kyungpook National University)</em>
@@ -35,8 +37,8 @@
 > - **2-Circle Soft CBF-QP:** 차체를 원 2개로 감싸 계산하고, 속도 명령이 안전 조건을 어기면 최소한으로 고치는 안전 필터다.
 > - **5 Hz 스캔 + 10 Hz 비파괴 외삽 CV+Harmonic IMM:** 움직이는 장애물을 등속(CV)·왕복(Harmonic) 두 운동 모델로 추적한다. 새 스캔은 5 Hz로 들어오고, 그 사이에는 내부 상태를 바꾸지 않고(비파괴) 예측만 10 Hz로 연장(외삽)한다.
 > - **정적 벽체 조각 공선성 필터:** 일직선으로 늘어선 벽 조각을 움직이는 물체로 오인하지 않도록 거른다.
-> - **2D 시공간 측면 레인 스케줄러:** 좁은 통로에서 옆 차선에 미리 서서 기다리다가, 왕복하는 장애물의 위상을 보고 안전한 시점에 통과한다.
-> - **순수 관측 2분기 2D LiDAR ICP:** 센서 관측만으로 스캔 상태를 두 경우로 나눠 처리하는 레이저 스캔 정합(위치 보정)이다.
+> - **2D 시공간 측면 레인 스케줄러:** 경로가 움직이는 장애물의 왕복 구간을 가로지를 때, 좌우 후보 차선 하나와 출발 시각을 골라 정렬·대기한 뒤 한 번에 통과한다.
+> - **순수 관측 2분기 2D LiDAR ICP:** 레이저 스캔 정합으로 위치 오차를 보정한다. 출발점에서는 센서·ICP 지표만으로 스캔 오염 여부를 판단해 두 경우로 나눠 처리한다.
 > - **Semantic A\*:** 지도에 기록한 위험물(조난자·저상 장애물·가스 구역)을 경로 비용에 반영한 A\* 경로 탐색이다.
 > - **ArUco 도킹:** 기지의 표지를 카메라로 보고 정밀하게 정지한다.
 
@@ -243,7 +245,7 @@ stateDiagram-v2
   - 섞는 비율은 상황에 따라 다르다.
     - 전방 장애물 거리 `d_front <= 0.42 m`이면 TD3 정책 비중을 높인다: `0.85·ω_TD3 + 0.15·ω_PP`
     - 평소에는 `0.55·ω_PP + 0.45·ω_TD3`
-    - Phase 4에서는 4-Ch Homotopy-RL과, 명목 명령과의 일관성을 확인하는 가드를 적용한다.
+    - Phase 4에서는 4-Ch Homotopy-RL과 명목 일관성 가드(RL 명령을 A\* 경로 기준 명령 쪽으로 붙잡아 두는 가드)를 적용한다.
 - **레거시 직진 단계 (`BACKTRACKING_TRANSLATE`, `enable_hybrid_tracking=false`)**: 블렌딩 없이 직진한다.
   - $`v = \mathrm{clamp}(0.60 \cdot d,\; 0.03,\; 0.20)`$, $`\omega = \mathrm{clamp}(0.5 \cdot 1.40 \cdot e_\theta,\; \pm 0.65)`$
 - **Phase 4 안전 차폐 · 시공간 스케줄링 (`enable_dynamic_tracker:=true`, `enable_cbf_safety_shield:=true`)**: `BACKTRACKING_HYBRID`에서 다음 세 단계를 차례로 거친다.
@@ -1596,7 +1598,8 @@ disaster_recovery_ws/
 
 | 분류 | 문서 | 내용 |
 | :--- | :--- | :--- |
-| **① 설계** | [종합 설계 가이드북](docs/DISASTER_RECOVERY_GUIDEBOOK.md) | 전체 구조 · 동작 원리 · 상태 머신 |
+| **① 설계** | [상세판 README](README_DETAILED.md) | 이 문서와 같은 절 구성의 상세판 |
+| | [종합 설계 가이드북](docs/DISASTER_RECOVERY_GUIDEBOOK.md) | 전체 구조 · 동작 원리 · 상태 머신 |
 | | [통합 구축 보고서](docs/Disaster_Recovery_TurtleBot3_Integration_Report.md) ([docx](docs/Disaster_Recovery_TurtleBot3_Integration_Report.docx)) | YOLO26n · 오디오 · ArUco 연동 구축 내역 |
 | **② 알고리즘·결과** | [단계별 알고리즘·RL 변천사](docs/알고리즘_및_강화학습_기법_단계별_변천사.md) | Baseline → Phase 4 기법 총정리 |
 | | [자율복귀 원리 해설·벤치마크](docs/재난환경_자율복귀_알고리즘_원리_해설_및_보고서.md) | 15종 150회 Clean A/B 결과 · Phase 3 시맨틱 · Phase 4 (`Step B-4` 100-Trial · Option 1 · 시맨틱 10-Trial) 종합 보고서 |
