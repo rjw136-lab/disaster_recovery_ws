@@ -1335,6 +1335,8 @@ class ProposedRecoveryPlanner:
                     break
                 wp = waypoint_list[idx]
                 goal_ij = self.grid.world_to_grid(wp.x, wp.y)
+                if not self.grid.in_bounds(goal_ij[0], goal_ij[1], margin=2):
+                    continue
                 if hard_blocked[goal_ij[0], goal_ij[1]]:
                     if idx == m - 1:
                         blocked_top_candidates.append(idx)
