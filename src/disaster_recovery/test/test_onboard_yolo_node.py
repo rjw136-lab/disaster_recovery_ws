@@ -124,13 +124,36 @@ def ros(tmp_path):
     rclpy.shutdown()
 
 
-def test_params_yaml_matches_node_defaults():
-    """The shipped YAML lists every parameter the node declares, with the same default (design §6.10)."""
+def test_params_yaml_matches_node_defaults(tmp_path):
+    """Shipped YAML declares every node parameter with calibrated 2026-12-07 extrinsics; code default stays 0.0."""
     path = os.path.join(_PKG, 'config', 'onboard_yolo_params.yaml')
     with open(path, encoding='utf-8') as f:
-        params = yaml.safe_load(f)['onboard_yolo_ncnn_node']['ros__parameters']
-    assert params == PARAM_DEFAULTS
-    assert params['camera_height_m'] == 0.0 and params['model_dir'] == ''
+        doc = yaml.safe_load(f)
+    params = doc['onboard_yolo_ncnn_node']['ros__parameters']
+    assert set(params) == set(PARAM_DEFAULTS)
+    calibrated = {
+        'camera_height_m', 'camera_pitch_deg', 'camera_yaw_deg', 'camera_roll_deg',
+        'camera_offset_x_m', 'camera_offset_y_m', 'conf_thres',
+    }
+    for key in set(PARAM_DEFAULTS) - calibrated:
+        assert params[key] == PARAM_DEFAULTS[key], key
+    assert params['camera_height_m'] > 0.0 and params['model_dir'] == ''
+    assert PARAM_DEFAULTS['camera_height_m'] == 0.0 and PARAM_DEFAULTS['model_dir'] == ''
+
+    # An explicit uncalibrated YAML (camera_height_m=0.0) must keep the node DISABLED.
+    doc['onboard_yolo_ncnn_node']['ros__parameters']['camera_height_m'] = 0.0
+    uncal_yaml = tmp_path / 'uncalibrated.yaml'
+    uncal_yaml.write_text(yaml.safe_dump(doc))
+    rclpy.init(args=['--ros-args', '--params-file', str(uncal_yaml)])
+    node = None
+    try:
+        node = OnboardYoloNode(detector_factory=lambda model_dir, threads: FakeDetector(),
+                               pose_provider=lambda: (0.0, 0.0, 0.0))
+        assert node.state == 'DISABLED' and 'calibrat' in node.disabled_reason
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown()
 
 
 def test_disabled_without_calibration(ros):

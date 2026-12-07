@@ -1,6 +1,6 @@
 # onboard_yolo_ncnn_node (stage 3, #56): onboard YOLO26n detector that runs only while the Host is unreachable.
-# Design: docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md §6.10. Every value here is also the node's default.
-# camera_height_m stays 0.0 (not calibrated) until the extrinsics are measured, which keeps the node DISABLED.
+# Design: docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md §6.10. Code defaults keep camera_height_m = 0.0 (DISABLED).
+# Extrinsics measured on 2026-12-07 (4-DOF fit with roll, #59); model_dir stays "" until a model is placed on the RPi.
 onboard_yolo_ncnn_node:
   ros__parameters:
     # Input and output
@@ -28,7 +28,7 @@ onboard_yolo_ncnn_node:
 
     # Inference
     num_threads: 2
-    conf_thres: 0.40                                # set after the TB3 empty-corridor check
+    conf_thres: 0.30                                # selected on 2026-12-07 TB3 G4/G5 check (#59)
     iou_thres: 0.70
     max_det: 50
     max_frame_age_s: 0.5
@@ -44,13 +44,13 @@ onboard_yolo_ncnn_node:
     dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
     rotation_angle: 270                             # camera mounted sideways (#18): turn frames upright like the Host
 
-    # Extrinsics (fill in from the 2026-12-07 measurement)
-    camera_height_m: 0.0
-    camera_pitch_deg: 0.0
-    camera_yaw_deg: 0.0
-    camera_roll_deg: 0.0
-    camera_offset_x_m: 0.04
-    camera_offset_y_m: 0.0
+    # Extrinsics (measured 2026-12-07, 4-DOF fit with roll, #59)
+    camera_height_m: 0.1109
+    camera_pitch_deg: 5.753
+    camera_yaw_deg: -0.497
+    camera_roll_deg: -1.029
+    camera_offset_x_m: 0.100
+    camera_offset_y_m: -0.0115
 
     # Ground projection guards
     min_depression_deg: 1.0

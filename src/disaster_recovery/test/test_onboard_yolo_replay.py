@@ -105,10 +105,19 @@ def test_cli_writes_outputs(tmp_path, monkeypatch):
 
 
 def test_cli_refuses_uncalibrated_camera(tmp_path, monkeypatch):
-    """The shipped YAML has camera_height_m 0.0: without a fitted height the replay would only measure noise."""
+    """Without a calibrated camera_height_m (> 0) the replay would only measure noise, so CLI must refuse."""
+    import yaml
+
+    with open(rp.DEFAULT_PARAMS, encoding='utf-8') as f:
+        params = yaml.safe_load(f)
+    params['onboard_yolo_ncnn_node']['ros__parameters']['camera_height_m'] = 0.0
+    uncal_yaml = tmp_path / 'uncalibrated.yaml'
+    uncal_yaml.write_text(yaml.safe_dump(params))
+
     monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: FakeDetector())
     with pytest.raises(SystemExit, match='camera_height_m'):
-        rp.main(['--session', _session(tmp_path / 's'), '--model-dir', 'unused', '--out-dir', str(tmp_path / 'o')])
+        rp.main(['--session', _session(tmp_path / 's'), '--model-dir', 'unused',
+                 '--params-yaml', str(uncal_yaml), '--out-dir', str(tmp_path / 'o')])
 
 
 def test_replay_turns_frames_upright(tmp_path, monkeypatch):
@@ -130,8 +139,9 @@ def test_replay_turns_frames_upright(tmp_path, monkeypatch):
             return np.array([[220.0, 330.0, 260.0, 356.1, 0.9, 0.0]], np.float32)
 
     monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: Recording())
-    assert rp.main(['--session', session_dir, '--model-dir', 'unused',
-                    '--out-dir', str(tmp_path / 'o'), '--camera-height', '0.14']) == 0
+    assert rp.main(['--session', session_dir, '--model-dir', 'unused', '--out-dir', str(tmp_path / 'o'),
+                    '--camera-height', '0.14', '--camera-pitch', '0.0', '--camera-yaw', '0.0',
+                    '--camera-roll', '0.0', '--offset-x', '0.04', '--offset-y', '0.0']) == 0
     assert shapes and set(shapes) == {(640, 480, 3)} and ccw_hits == 3
     summary = json.loads((tmp_path / 'o' / 'summary.json').read_text())
     assert summary['rotation_angle'] == 270
