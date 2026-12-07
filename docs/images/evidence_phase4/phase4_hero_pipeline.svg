@@ -41,7 +41,7 @@
   <rect x="860" y="40" width="146" height="34" rx="17" fill="#0F766E"/>
   <text x="933.0" y="62.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">5 Hz / 10 Hz</text>
   <rect x="1016" y="40" width="144" height="34" rx="17" fill="#1D4ED8"/>
-  <text x="1088.0" y="62.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">89 / 100 PASS</text>
+  <text x="1088.0" y="62.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">90 / 100 PASS</text>
   <!-- n1 -->
   <rect x="24.0" y="116.0" width="344.0" height="152.0" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#card-shadow)"/>
   <rect x="24.7" y="116.7" width="342.6" height="38.0" rx="11.3" fill="#F1F5F9"/>
@@ -69,7 +69,7 @@
   <text x="444.0" y="201.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• 2×2 PCA 주축 + 1D 조화 궤적 예측</text>
   <text x="444.0" y="224.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• _is_static_wall_fragment · 회전≥0.25m (오탐 0)</text>
   <rect x="440.0" y="232.0" width="320.0" height="26.0" rx="7" fill="#F0FDFA" stroke="#0F766E" stroke-width="0.9" stroke-opacity="0.45"/>
-  <text x="600.0" y="249.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#0F766E">τ=4.5s FDE 4.4mm / 11.4cm · &lt;0.50ms</text>
+  <text x="600.0" y="249.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#0F766E">τ=4.5s FDE 23.7mm / 8.75cm · &lt;0.50ms</text>
   <!-- n3 -->
   <rect x="832.0" y="116.0" width="344.0" height="152.0" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#card-shadow)"/>
   <rect x="832.7" y="116.7" width="342.6" height="38.0" rx="11.3" fill="#EFF6FF"/>
@@ -83,7 +83,7 @@
   <text x="848.0" y="201.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="700" fill="#B45309">[축방향] 0.52m·w=3.8 스윕 + 0.09 m/s 감속</text>
   <text x="848.0" y="224.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#475569">[정적·시맨틱] Step A-2 무개입 + 시맨틱 A*</text>
   <rect x="844.0" y="232.0" width="320.0" height="26.0" rx="7" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="0.9" stroke-opacity="0.45"/>
-  <text x="1004.0" y="249.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#1D4ED8">안전창 33.9% · Step B-4 추가 +0.328 ms</text>
+  <text x="1004.0" y="249.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#1D4ED8">전주기 위상 스케줄링 · 추가 지연 &lt;1.0ms</text>
   <!-- n4 -->
   <rect x="832.0" y="314.0" width="344.0" height="152.0" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#card-shadow)"/>
   <rect x="832.7" y="314.7" width="342.6" height="38.0" rx="11.3" fill="#F5F3FF"/>
@@ -94,7 +94,7 @@
   <rect x="1110.0" y="322.7" width="56.0" height="22" rx="11" fill="#6D28D9"/>
   <text x="1138.0" y="337.9" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">ONNX</text>
   <text x="848.0" y="376.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="700" fill="#0F172A">12×12×4 (Ch0-Ch3) + 16-step 시계열 정책</text>
-  <text x="848.0" y="399.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• Ch0 LiDAR · Ch1 저상 · Ch2 가스 · Ch3 IMM</text>
+  <text x="848.0" y="399.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• Ch0 LiDAR · Ch1 저상 · Ch2 가스 · Ch3 감쇠등속</text>
   <text x="848.0" y="422.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• Sim v4.4 (-0.06) / Real v3 (-0.08) 정합</text>
   <rect x="844.0" y="430.0" width="320.0" height="26.0" rx="7" fill="#F5F3FF" stroke="#6D28D9" stroke-width="0.9" stroke-opacity="0.45"/>
   <text x="1004.0" y="447.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#6D28D9">Pure Pursuit + Clearance-Gated 블렌딩</text>
@@ -105,13 +105,13 @@
   <rect x="428.7" y="314.7" width="5.5" height="38.0" rx="2.5" fill="#BE123C"/>
   <line x1="429.0" y1="352.7" x2="771.0" y2="352.7" stroke="#CBD5E1" stroke-width="1.0"/>
   <text x="444.0" y="339.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="15.0" font-weight="700" fill="#BE123C">05 · 2-Circle Soft CBF-QP</text>
-  <rect x="696.8" y="322.7" width="65.2" height="22" rx="11" fill="#BE123C"/>
-  <text x="729.4" y="337.9" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">&lt;2.0ms</text>
+  <rect x="705.0" y="322.7" width="57.0" height="22" rx="11" fill="#BE123C"/>
+  <text x="733.5" y="337.9" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">10 Hz</text>
   <text x="444.0" y="376.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="700" fill="#0F172A">10 Hz 2-Circle ZCBF-QP (Ames et al., 2017)</text>
   <text x="444.0" y="399.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• mq2_escape 클래스·깊은 내부 분리 (mq2=0)</text>
   <text x="444.0" y="422.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• 초근접 광선 클램프 0.120m · 비상 후진 보존</text>
   <rect x="440.0" y="430.0" width="320.0" height="26.0" rx="7" fill="#FFF1F2" stroke="#BE123C" stroke-width="0.9" stroke-opacity="0.45"/>
-  <text x="600.0" y="447.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#BE123C">mean 0.407 ms · max 1.941 ms</text>
+  <text x="600.0" y="447.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#BE123C">호스트 mean 0.424ms · max 17.8ms</text>
   <!-- n6 -->
   <rect x="24.0" y="314.0" width="344.0" height="152.0" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#card-shadow)"/>
   <rect x="24.7" y="314.7" width="342.6" height="38.0" rx="11.3" fill="#ECFDF5"/>
@@ -122,10 +122,10 @@
   <rect x="301.0" y="322.7" width="57.0" height="22" rx="11" fill="#047857"/>
   <text x="329.5" y="337.9" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">SE(2)</text>
   <text x="40.0" y="376.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="700" fill="#0F172A">smoke 파라미터 미참조 (AST 단위 검증)</text>
-  <text x="40.0" y="399.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• 오염(spk≥0.03): cap 0.16m 차단 (54/54)</text>
-  <text x="40.0" y="422.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• 정상(inl≥25): 0.42m 보정 (오탐 0/40)</text>
+  <text x="40.0" y="399.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• 오염(spk≥0.03): cap 0.16m · 횡방향 차단</text>
+  <text x="40.0" y="422.5" text-anchor="start" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="13.2" font-weight="400" fill="#334155">• 정상(inl≥25): 0.42m coarse-to-fine 보정</text>
   <rect x="36.0" y="430.0" width="320.0" height="26.0" rx="7" fill="#ECFDF5" stroke="#047857" stroke-width="0.9" stroke-opacity="0.45"/>
-  <text x="196.0" y="447.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#047857">smoke 20/20 (5.4-6.4cm) · ArUco 도킹</text>
+  <text x="196.0" y="447.5" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#047857">smoke 20/20 (5.4-6.4cm) · ArUco 보조</text>
   <path d="M 371.0 192.0 L 424.0 192.0" fill="none" stroke="#334155" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-slate)"/>
   <path d="M 775.0 192.0 L 828.0 192.0" fill="none" stroke="#0F766E" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-teal)"/>
   <path d="M 1004.0 270.0 L 1004.0 310.0" fill="none" stroke="#1D4ED8" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-indigo)"/>
@@ -145,23 +145,23 @@
   <rect x="268.1" y="280.5" width="263.9" height="21.0" rx="10.5" fill="#FFFFFF" stroke="#047857" stroke-width="1.2"/>
   <text x="400.0" y="295.2" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#047857">SE(2) 피드백 (α=0.40) → IMM · LIFO</text>
   <rect x="24" y="486" width="1152" height="76" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3" filter="url(#card-shadow)"/>
-  <text x="139.2" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">100-Trial · vs OFF</text>
-  <text x="139.2" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#0F172A">89/100 (89.0%)</text>
-  <text x="139.2" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">Opt1 31/40 vs OFF 7/40 (p=1.11e-7)</text>
+  <text x="139.2" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">최종 100-Trial</text>
+  <text x="139.2" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#0F172A">90/100 (90.0%)</text>
+  <text x="139.2" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">동적 31/40 + 강건성 59/60 · 도착 93/100</text>
   <line x1="254.4" y1="498" x2="254.4" y2="550" stroke="#E2E8F0" stroke-width="1.2"/>
-  <text x="369.6" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">Gate 1 · Option 1</text>
+  <text x="369.6" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">동적 40회 (Opt1)</text>
   <text x="369.6" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#1D4ED8">31/40 (77.5%)</text>
-  <text x="369.6" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">B-4 30/40 · 충돌 6/40 · CF 15/20</text>
+  <text x="369.6" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">Sim 15/20 vs P3 4/20 (p=1.23e-3)</text>
   <line x1="484.8" y1="498" x2="484.8" y2="550" stroke="#E2E8F0" stroke-width="1.2"/>
-  <text x="600.0" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">Gate 2 · 시맨틱</text>
+  <text x="600.0" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">강건성 · 시맨틱</text>
   <text x="600.0" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#047857">59/60 · 10/10</text>
-  <text x="600.0" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">0/60 · Sim/Real 10/10 (mq2=0)</text>
+  <text x="600.0" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">충돌 0/60 · Sim/Real-ONNX 10/10</text>
   <line x1="715.2" y1="498" x2="715.2" y2="550" stroke="#E2E8F0" stroke-width="1.2"/>
-  <text x="830.4" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">실시간성</text>
-  <text x="830.4" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#BE123C">0.407ms · 12.96Hz</text>
-  <text x="830.4" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">CBF max 1.941 ms (&lt;2.0)</text>
+  <text x="830.4" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">CBF-QP (호스트)</text>
+  <text x="830.4" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#BE123C">0.424 ms mean</text>
+  <text x="830.4" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">최종 100회 max 17.8ms · 10 Hz 루프</text>
   <line x1="945.6" y1="498" x2="945.6" y2="550" stroke="#E2E8F0" stroke-width="1.2"/>
-  <text x="1060.8" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">단위 검증</text>
-  <text x="1060.8" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#6D28D9">101/101 PASS</text>
-  <text x="1060.8" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">8개 스위트 · 전체 124/126</text>
+  <text x="1060.8" y="507.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.5" font-weight="700" fill="#475569">RPi 4 ONNX 실측</text>
+  <text x="1060.8" y="533.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="19.5" font-weight="700" fill="#6D28D9">2.405 ms mean</text>
+  <text x="1060.8" y="552.0" text-anchor="middle" font-family="Noto Sans CJK KR, NanumGothic, DejaVu Sans, sans-serif" font-size="11.2" font-weight="400" fill="#475569">v3 Real 403.8KB · p95 5.258ms (1T)</text>
 </svg>

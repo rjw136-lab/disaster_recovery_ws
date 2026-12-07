@@ -22,8 +22,10 @@ import tempfile
 import xml.sax.saxutils as saxutils
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+Image: Any
+ImageFont: Any
 try:
     from PIL import Image, ImageFont
 except ImportError:
@@ -303,7 +305,8 @@ def svg_card(
     )
     # Tinted header bar
     out.append(
-        f'  <rect x="{x + 0.7:.1f}" y="{y + 0.7:.1f}" width="{w - 1.4:.1f}" height="{header_h:.1f}" rx="11.3" fill="{tint}"/>\n'
+        f'  <rect x="{x + 0.7:.1f}" y="{y + 0.7:.1f}" '
+        f'width="{w - 1.4:.1f}" height="{header_h:.1f}" rx="11.3" fill="{tint}"/>\n'
     )
     out.append(
         f'  <rect x="{x + 0.7:.1f}" y="{y + header_h - 7:.1f}" width="{w - 1.4:.1f}" height="7.7" fill="{tint}"/>\n'
@@ -480,10 +483,16 @@ def build_hero_pipeline_svg(
     )
     for px, py, pw, lbl, col in [
         (860, 40, 146, "5 Hz / 10 Hz", "#0F766E"),
-        (1016, 40, 144, "89 / 100 PASS", "#1D4ED8"),
+        (1016, 40, 144, "90 / 100 PASS", "#1D4ED8"),
     ]:
         parts.append(f'  <rect x="{px}" y="{py}" width="{pw}" height="34" rx="17" fill="{col}"/>\n')
-        parts.append(svg_text(px + pw / 2.0, py + 22.0, lbl, size=13.5, weight=700, fill="#FFFFFF", anchor="middle", verifier=v, box_name="header", max_width=pw - 10))
+        parts.append(
+            svg_text(
+                px + pw / 2.0, py + 22.0, lbl,
+                size=13.5, weight=700, fill="#FFFFFF", anchor="middle",
+                verifier=v, box_name="header", max_width=pw - 10,
+            )
+        )
 
     # Row 1 (Left -> Right): 01 -> 02 -> 03  (x = 24, 424, 824; w = 352; gap = 48; y = 116; h = 152)
     r1_y, card_w, card_h = 116, 344, 152
@@ -512,7 +521,7 @@ def build_hero_pipeline_svg(
                 ("• _is_static_wall_fragment · 회전≥0.25m (오탐 0)", False, None),
             ],
             verifier=v, box_name="n2", badge="10 Hz",
-            metric_chip="τ=4.5s FDE 4.4mm / 11.4cm · <0.50ms",
+            metric_chip="τ=4.5s FDE 23.7mm / 8.75cm · <0.50ms",
         )
     )
     parts.append(
@@ -526,7 +535,7 @@ def build_hero_pipeline_svg(
                 ("[정적·시맨틱] Step A-2 무개입 + 시맨틱 A*", False, PALETTE["static"]),
             ],
             verifier=v, box_name="n3", badge="3-Way",
-            metric_chip="안전창 33.9% · Step B-4 추가 +0.328 ms",
+            metric_chip="전주기 위상 스케줄링 · 추가 지연 <1.0ms",
         )
     )
 
@@ -539,7 +548,7 @@ def build_hero_pipeline_svg(
             PALETTE["rl"], PALETTE["rl_tint"],
             [
                 ("12×12×4 (Ch0-Ch3) + 16-step 시계열 정책", True, None),
-                ("• Ch0 LiDAR · Ch1 저상 · Ch2 가스 · Ch3 IMM", False, None),
+                ("• Ch0 LiDAR · Ch1 저상 · Ch2 가스 · Ch3 감쇠등속", False, None),
                 ("• Sim v4.4 (-0.06) / Real v3 (-0.08) 정합", False, None),
             ],
             verifier=v, box_name="n4", badge="ONNX",
@@ -556,8 +565,8 @@ def build_hero_pipeline_svg(
                 ("• mq2_escape 클래스·깊은 내부 분리 (mq2=0)", False, None),
                 ("• 초근접 광선 클램프 0.120m · 비상 후진 보존", False, None),
             ],
-            verifier=v, box_name="n5", badge="<2.0ms",
-            metric_chip="mean 0.407 ms · max 1.941 ms",
+            verifier=v, box_name="n5", badge="10 Hz",
+            metric_chip="호스트 mean 0.424ms · max 17.8ms",
         )
     )
     parts.append(
@@ -567,11 +576,11 @@ def build_hero_pipeline_svg(
             PALETTE["icp"], PALETTE["icp_tint"],
             [
                 ("smoke 파라미터 미참조 (AST 단위 검증)", True, None),
-                ("• 오염(spk≥0.03): cap 0.16m 차단 (54/54)", False, None),
-                ("• 정상(inl≥25): 0.42m 보정 (오탐 0/40)", False, None),
+                ("• 오염(spk≥0.03): cap 0.16m · 횡방향 차단", False, None),
+                ("• 정상(inl≥25): 0.42m coarse-to-fine 보정", False, None),
             ],
             verifier=v, box_name="n6", badge="SE(2)",
-            metric_chip="smoke 20/20 (5.4-6.4cm) · ArUco 도킹",
+            metric_chip="smoke 20/20 (5.4-6.4cm) · ArUco 보조",
         )
     )
 
@@ -581,7 +590,12 @@ def build_hero_pipeline_svg(
     parts.append(svg_path([(24 + card_w + 3, ym1), (428 - 4, ym1)], PALETTE["sensor"], "arr-slate", 2.6))
     parts.append(svg_path([(428 + card_w + 3, ym1), (832 - 4, ym1)], PALETTE["imm"], "arr-teal", 2.6))
     # Right downward turn: 03 -> 04
-    parts.append(svg_path([(832 + card_w / 2.0, r1_y + card_h + 2), (832 + card_w / 2.0, r2_y - 4)], PALETTE["cross"], "arr-indigo", 2.6))
+    parts.append(
+        svg_path(
+            [(832 + card_w / 2.0, r1_y + card_h + 2), (832 + card_w / 2.0, r2_y - 4)],
+            PALETTE["cross"], "arr-indigo", 2.6,
+        )
+    )
     # Bottom Row R -> L: 04 -> 05 -> 06
     parts.append(svg_path([(832 - 3, ym2), (428 + card_w + 4, ym2)], PALETTE["rl"], "arr-violet", 2.6))
     parts.append(svg_path([(428 - 3, ym2), (24 + card_w + 4, ym2)], PALETTE["cbf"], "arr-crimson", 2.6))
@@ -603,24 +617,43 @@ def build_hero_pipeline_svg(
     # Bottom KPI Bar (x=24, y=486, w=1152, h=76)
     v.register_box("kpi_bar", 24, 486, 1152, 76)
     parts.append(
-        '  <rect x="24" y="486" width="1152" height="76" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3" filter="url(#card-shadow)"/>\n'
+        '  <rect x="24" y="486" width="1152" height="76" rx="12" fill="#FFFFFF" '
+        'stroke="#CBD5E1" stroke-width="1.3" filter="url(#card-shadow)"/>\n'
     )
     kpis = [
-        ("100-Trial · vs OFF", "89/100 (89.0%)", "Opt1 31/40 vs OFF 7/40 (p=1.11e-7)", "#0F172A"),
-        ("Gate 1 · Option 1", "31/40 (77.5%)", "B-4 30/40 · 충돌 6/40 · CF 15/20", "#1D4ED8"),
-        ("Gate 2 · 시맨틱", "59/60 · 10/10", "0/60 · Sim/Real 10/10 (mq2=0)", "#047857"),
-        ("실시간성", "0.407ms · 12.96Hz", "CBF max 1.941 ms (<2.0)", "#BE123C"),
-        ("단위 검증", "101/101 PASS", "8개 스위트 · 전체 124/126", "#6D28D9"),
+        ("최종 100-Trial", "90/100 (90.0%)", "동적 31/40 + 강건성 59/60 · 도착 93/100", "#0F172A"),
+        ("동적 40회 (Opt1)", "31/40 (77.5%)", "Sim 15/20 vs P3 4/20 (p=1.23e-3)", "#1D4ED8"),
+        ("강건성 · 시맨틱", "59/60 · 10/10", "충돌 0/60 · Sim/Real-ONNX 10/10", "#047857"),
+        ("CBF-QP (호스트)", "0.424 ms mean", "최종 100회 max 17.8ms · 10 Hz 루프", "#BE123C"),
+        ("RPi 4 ONNX 실측", "2.405 ms mean", "v3 Real 403.8KB · p95 5.258ms (1T)", "#6D28D9"),
     ]
     kw = 1152.0 / len(kpis)
     for i, (kt, kv, ks, kc) in enumerate(kpis):
         kx = 24.0 + i * kw
         if i > 0:
-            parts.append(f'  <line x1="{kx:.1f}" y1="498" x2="{kx:.1f}" y2="550" stroke="#E2E8F0" stroke-width="1.2"/>\n')
+            parts.append(
+                f'  <line x1="{kx:.1f}" y1="498" x2="{kx:.1f}" y2="550" '
+                'stroke="#E2E8F0" stroke-width="1.2"/>\n'
+            )
         cx = kx + kw / 2.0
-        parts.append(svg_text(cx, 507, kt, size=11.5, weight=700, fill="#475569", anchor="middle", verifier=v, box_name="kpi_bar", max_width=kw - 12))
-        parts.append(svg_text(cx, 533, kv, size=19.5, weight=700, fill=kc, anchor="middle", verifier=v, box_name="kpi_bar", max_width=kw - 12))
-        parts.append(svg_text(cx, 552, ks, size=11.2, weight=400, fill="#475569", anchor="middle", verifier=v, box_name="kpi_bar", max_width=kw - 10))
+        parts.append(
+            svg_text(
+                cx, 507, kt, size=11.5, weight=700, fill="#475569",
+                anchor="middle", verifier=v, box_name="kpi_bar", max_width=kw - 12,
+            )
+        )
+        parts.append(
+            svg_text(
+                cx, 533, kv, size=19.5, weight=700, fill=kc,
+                anchor="middle", verifier=v, box_name="kpi_bar", max_width=kw - 12,
+            )
+        )
+        parts.append(
+            svg_text(
+                cx, 552, ks, size=11.2, weight=400, fill="#475569",
+                anchor="middle", verifier=v, box_name="kpi_bar", max_width=kw - 10,
+            )
+        )
 
     parts.append("</svg>\n")
     return "".join(parts), v.verify_all(reg_font, bold_font, font_idx)
@@ -657,7 +690,8 @@ def build_detailed_architecture_svg(
     parts.append(
         svg_text(
             48, 76,
-            "5 Hz Scan-Gated IMM · Geometric 3-Way Spatio-Temporal Router · 4-Ch RL · 2-Circle Soft CBF-QP · 2-Branch ICP",
+            "5 Hz Scan-Gated IMM · Geometric 3-Way Spatio-Temporal Router · "
+            "4-Ch RL · 2-Circle Soft CBF-QP · 2-Branch ICP",
             size=12.5, weight=400, fill="#CBD5E1", verifier=v, box_name="header", max_width=820,
         )
     )
@@ -668,7 +702,12 @@ def build_detailed_architecture_svg(
         (1030, 68, "#BE123C", "CBF-QP · ICP"),
     ]:
         parts.append(f'  <circle cx="{lx}" cy="{ly - 4}" r="5" fill="{col}"/>\n')
-        parts.append(svg_text(lx + 11, ly, txt, size=12.0, weight=700, fill="#E2E8F0", verifier=v, box_name="header", max_width=120))
+        parts.append(
+            svg_text(
+                lx + 11, ly, txt, size=12.0, weight=700, fill="#E2E8F0",
+                verifier=v, box_name="header", max_width=120,
+            )
+        )
 
     MAIN_X = 24.0
     MAIN_W = 1122.0
@@ -680,8 +719,17 @@ def build_detailed_architecture_svg(
         th_box = 20.0
         ty = y_baseline - 15.0
         v.register_box(name, MAIN_X, ty, tw_box, th_box)
-        parts.append(f'  <rect x="{MAIN_X:.1f}" y="{ty:.1f}" width="{tw_box:.1f}" height="{th_box:.1f}" rx="6" fill="{bg}"/>\n')
-        parts.append(svg_text(MAIN_X + tw_box / 2.0, y_baseline - 1.2, text, size=11.2, weight=700, fill=fg, anchor="middle", verifier=v, box_name=name, max_width=tw_box - 10))
+        parts.append(
+            f'  <rect x="{MAIN_X:.1f}" y="{ty:.1f}" '
+            f'width="{tw_box:.1f}" height="{th_box:.1f}" rx="6" fill="{bg}"/>\n'
+        )
+        parts.append(
+            svg_text(
+                MAIN_X + tw_box / 2.0, y_baseline - 1.2, text,
+                size=11.2, weight=700, fill=fg, anchor="middle",
+                verifier=v, box_name=name, max_width=tw_box - 10,
+            )
+        )
 
     # -------------------- TIER 1: SENSING & LAYER-0 (y=122, h=124) --------------------
     add_tier_label("lbl_t1", 114, "TIER 1 · SENSING", "#E2E8F0", "#334155")
@@ -732,30 +780,63 @@ def build_detailed_architecture_svg(
     w2_left, w2_right, g2 = 640.0, 458.0, 24.0
     v.register_box("t2_imm", MAIN_X, t2_y, w2_left, t2_h)
     parts.append(
-        f'  <rect x="{MAIN_X}" y="{t2_y}" width="{w2_left}" height="{t2_h}" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#card-shadow)"/>\n'
-        f'  <rect x="{MAIN_X + 0.7}" y="{t2_y + 0.7}" width="{w2_left - 1.4}" height="34" rx="11.3" fill="{PALETTE["imm_tint"]}"/>\n'
-        f'  <rect x="{MAIN_X + 0.7}" y="{t2_y + 27.7}" width="{w2_left - 1.4}" height="7.7" fill="{PALETTE["imm_tint"]}"/>\n'
+        f'  <rect x="{MAIN_X}" y="{t2_y}" width="{w2_left}" height="{t2_h}" rx="12" '
+        'fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#card-shadow)"/>\n'
+        f'  <rect x="{MAIN_X + 0.7}" y="{t2_y + 0.7}" '
+        f'width="{w2_left - 1.4}" height="34" rx="11.3" fill="{PALETTE["imm_tint"]}"/>\n'
+        f'  <rect x="{MAIN_X + 0.7}" y="{t2_y + 27.7}" '
+        f'width="{w2_left - 1.4}" height="7.7" fill="{PALETTE["imm_tint"]}"/>\n'
         f'  <rect x="{MAIN_X + 0.7}" y="{t2_y + 0.7}" width="5.5" height="34" rx="2.5" fill="{PALETTE["imm"]}"/>\n'
-        f'  <line x1="{MAIN_X + 1}" y1="{t2_y + 34.7}" x2="{MAIN_X + w2_left - 1}" y2="{t2_y + 34.7}" stroke="#CBD5E1" stroke-width="1.0"/>\n'
-        f'  <line x1="{MAIN_X + 332}" y1="{t2_y + 44}" x2="{MAIN_X + 332}" y2="{t2_y + t2_h - 12}" stroke="#E2E8F0" stroke-width="1.1"/>\n'
+        f'  <line x1="{MAIN_X + 1}" y1="{t2_y + 34.7}" '
+        f'x2="{MAIN_X + w2_left - 1}" y2="{t2_y + 34.7}" stroke="#CBD5E1" stroke-width="1.0"/>\n'
+        f'  <line x1="{MAIN_X + 332}" y1="{t2_y + 44}" '
+        f'x2="{MAIN_X + 332}" y2="{t2_y + t2_h - 12}" stroke="#E2E8F0" stroke-width="1.1"/>\n'
     )
-    parts.append(svg_text(MAIN_X + 16, t2_y + 23.0, "④ CV + Harmonic IMM Tracker (dynamic_tracker.py)", size=14.5, weight=700, fill=PALETTE["imm"], verifier=v, box_name="t2_imm", max_width=510))
-    parts.append(f'  <rect x="{MAIN_X + w2_left - 90}" y="{t2_y + 6.7}" width="80" height="22" rx="11" fill="{PALETTE["imm"]}"/>\n')
-    parts.append(svg_text(MAIN_X + w2_left - 50, t2_y + 21.8, "5/10 Hz", size=11.5, weight=700, fill="#FFFFFF", anchor="middle", verifier=v, box_name="t2_imm", max_width=74))
+    parts.append(
+        svg_text(
+            MAIN_X + 16, t2_y + 23.0,
+            "④ CV + Harmonic IMM Tracker (dynamic_tracker.py)",
+            size=14.5, weight=700, fill=PALETTE["imm"],
+            verifier=v, box_name="t2_imm", max_width=510,
+        )
+    )
+    parts.append(
+        f'  <rect x="{MAIN_X + w2_left - 90}" y="{t2_y + 6.7}" '
+        f'width="80" height="22" rx="11" fill="{PALETTE["imm"]}"/>\n'
+    )
+    parts.append(
+        svg_text(
+            MAIN_X + w2_left - 50, t2_y + 21.8, "5/10 Hz",
+            size=11.5, weight=700, fill="#FFFFFF", anchor="middle",
+            verifier=v, box_name="t2_imm", max_width=74,
+        )
+    )
     for i, (txt, bld, col) in enumerate([
         ("비동기 갱신 & Option 1 오탐 필터", True, PALETTE["text_main"]),
         ("• 5 Hz 스탬프 갱신 + 10 Hz 비파괴 외삽", False, PALETTE["text_sub"]),
         ("• _is_static_wall_fragment 공선성 기각", False, PALETTE["text_sub"]),
         ("• 회전 순변위 ≥0.25m (정적 오탐 0건)", False, PALETTE["imm"]),
     ]):
-        parts.append(svg_text(MAIN_X + 16, t2_y + 58 + i * 22.5, txt, size=12.6, weight=700 if bld else 400, fill=col, verifier=v, box_name="t2_imm", max_width=308))
+        parts.append(
+            svg_text(
+                MAIN_X + 16, t2_y + 58 + i * 22.5, txt,
+                size=12.6, weight=700 if bld else 400, fill=col,
+                verifier=v, box_name="t2_imm", max_width=308,
+            )
+        )
     for i, (txt, bld, col) in enumerate([
         ("장기 예측 정확도 (τ ∈ [0, 4.5] s)", True, PALETTE["imm"]),
-        ("• Crossfire형 FDE: 4.4 mm (μ_harm = 1.0)", True, PALETTE["text_main"]),
-        ("• Gauntlet형  FDE: 11.4 cm (A = 0.93 m)", True, PALETTE["text_main"]),
-        ("• CPU < 0.50 ms · Ch3(12×12) 투영맵 생성", False, PALETTE["text_sub"]),
+        ("• Crossfire형 FDE: 23.7 mm (기준 <8cm)", True, PALETTE["text_main"]),
+        ("• Gauntlet형 FDE: 8.75 cm (기준 <20cm)", True, PALETTE["text_main"]),
+        ("• CPU < 0.50 ms · Ch3 감쇠등속 투영맵", False, PALETTE["text_sub"]),
     ]):
-        parts.append(svg_text(MAIN_X + 346, t2_y + 58 + i * 22.5, txt, size=12.6, weight=700 if bld else 400, fill=col, verifier=v, box_name="t2_imm", max_width=284))
+        parts.append(
+            svg_text(
+                MAIN_X + 346, t2_y + 58 + i * 22.5, txt,
+                size=12.6, weight=700 if bld else 400, fill=col,
+                verifier=v, box_name="t2_imm", max_width=284,
+            )
+        )
 
     parts.append(
         svg_card(
@@ -773,33 +854,34 @@ def build_detailed_architecture_svg(
     )
 
     # -------------------- TIER 3: GEOMETRIC 3-WAY ROUTER (y=530, h=222; gap=68px) --------------------
-    add_tier_label("lbl_t3", 522, "TIER 3 · 3-WAY ROUTER", "#DBEAFE", "#1D4ED8")
+    add_tier_label("lbl_t3", 522, "TIER 3 · ⑥ ROUTER", "#DBEAFE", "#1D4ED8")
     t3_y, t3_h = 530, 222
     v.register_box("t3_router", MAIN_X, t3_y, MAIN_W, t3_h)
     parts.append(
         f'  <rect x="{MAIN_X}" y="{t3_y}" width="{MAIN_W}" height="{t3_h}" rx="14" '
-        f'fill="{PALETTE["router_bg"]}" stroke="{PALETTE["router_stroke"]}" stroke-width="1.5" stroke-dasharray="7,4"/>\n'
+        f'fill="{PALETTE["router_bg"]}" stroke="{PALETTE["router_stroke"]}" '
+        'stroke-width="1.5" stroke-dasharray="7,4"/>\n'
     )
     bw3, bg3, by3, bh3 = 346.0, 22.0, t3_y + 16, 190.0
     bx0 = MAIN_X + 20.0
     parts.append(
         svg_card(
-            bx0, by3, bw3, bh3, "Branch A · 횡단 2D 스케줄러",
+            bx0, by3, bw3, bh3, "⑥-A · 횡단 2D 스케줄러",
             PALETTE["cross"], PALETTE["cross_tint"],
             [
                 ("width < 1.85m & |d_macro·u| ≤ 0.60", True, PALETTE["cross"]),
                 ("• 2D 양측 측면 레인 ±0.38m (벽 ≥0.17m)", False, None),
                 ("• ALIGN→HOLD→DASH · 구역 HOLD≤14s/CD 4s", False, None),
-                ("• 안전창 33.9% · CBF prefer_no_reverse", False, PALETTE["cbf"]),
+                ("• 전주기 위상탐색 · CBF prefer_no_reverse", False, PALETTE["cbf"]),
             ],
             verifier=v, box_name="t3_cross", parent="t3_router", badge="Crossfire",
             header_h=34, title_size=14.0, body_size=12.4, line_step=21.5,
-            metric_chip="B-4 14/20 → Opt1 CF 15/20 (Sim 8·Real 7)",
+            metric_chip="B-4 14/20 → Opt1 CF 15/20 (Sim 8·R-ONNX 7)",
         )
     )
     parts.append(
         svg_card(
-            bx0 + bw3 + bg3, by3, bw3, bh3, "Branch B · 축방향 스윕 A*",
+            bx0 + bw3 + bg3, by3, bw3, bh3, "⑥-B · 축방향 스윕 A*",
             PALETTE["axial"], PALETTE["axial_tint"],
             [
                 ("|d_path·u_hat| ≥ 0.65 & 광폭 우회", True, PALETTE["axial"]),
@@ -809,18 +891,18 @@ def build_detailed_architecture_svg(
             ],
             verifier=v, box_name="t3_axial", parent="t3_router", badge="Gauntlet",
             header_h=34, title_size=14.0, body_size=12.4, line_step=21.5,
-            metric_chip="Gauntlet: 16/20 (Sim 7 · Real 9)",
+            metric_chip="Gauntlet: 16/20 (Sim 7 · R-ONNX 9)",
         )
     )
     parts.append(
         svg_card(
-            bx0 + 2 * (bw3 + bg3), by3, bw3, bh3, "Branch C · 정적·오염 우회",
+            bx0 + 2 * (bw3 + bg3), by3, bw3, bh3, "⑥-C · 정적·오염 우회",
             PALETTE["static"], PALETTE["static_tint"],
             [
                 ("확정 트랙 0건 OR spike_ratio ≥ 0.03", True, PALETTE["static"]),
                 ("• 동적 비용맵 · 횡단 스케줄러 완전 우회", False, None),
                 ("• 정적·연기(Gate 2) + 시맨틱 A* 무개입", False, None),
-                ("• Sim/Real 시맨틱 10/10 (mq2=0, 오탐 0)", False, PALETTE["icp"]),
+                ("• Sim/Real-ONNX 시맨틱 10/10 (mq2=0)", False, PALETTE["icp"]),
             ],
             verifier=v, box_name="t3_static", parent="t3_router", badge="Bypass",
             header_h=34, title_size=14.0, body_size=12.4, line_step=21.5,
@@ -836,7 +918,7 @@ def build_detailed_architecture_svg(
             MAIN_X, t4_y, w3, t4_h, "⑦ 4-Ch Context-RL ONNX",
             PALETTE["rl"], PALETTE["rl_tint"],
             [
-                ("12×12×4 (Ch0-Ch3) + 16-step 시계열", True, None),
+                ("12×12×4 (Ch0-Ch3 감쇠등속) + 16-step", True, None),
                 ("• Regulated Pure Pursuit + Clearance-Gate", False, None),
                 ("• Sim v4.4 ONNX (cbf_v_min = -0.06 m/s)", False, None),
                 ("• Real v3 ONNX (cbf_v_min = -0.08 m/s)", False, None),
@@ -856,9 +938,9 @@ def build_detailed_architecture_svg(
                 ("• mq2_escape 클래스·깊은 내부 분리 (mq2=0)", False, None),
                 ("• 초근접 광선 클램프 0.120m · 비상 후진 보존", False, None),
             ],
-            verifier=v, box_name="t4_cbf", badge="<2.0ms",
+            verifier=v, box_name="t4_cbf", badge="10 Hz",
             header_h=34, title_size=14.2, body_size=12.6, line_step=22.0,
-            metric_chip="0.407ms (max 1.941) · 12.96 Hz",
+            metric_chip="호스트 0.424ms (max 17.8ms) · 10 Hz",
         )
     )
     parts.append(
@@ -867,9 +949,9 @@ def build_detailed_architecture_svg(
             PALETTE["icp"], PALETTE["icp_tint"],
             [
                 ("smoke 파라미터 미참조 (AST 검증)", True, None),
-                ("• 오염: cap 0.16m · corr_y 차단 (54/54)", False, PALETTE["cbf"]),
-                ("• 정상(inl≥25): 0.42m 정밀 보정 (오탐 0/40)", False, PALETTE["icp"]),
-                ("• 원점 ≤0.5m ArUco solvePnP (±2 cm 도킹)", False, None),
+                ("• 오염: cap 0.16m · 횡방향 corr_y 차단", False, PALETTE["cbf"]),
+                ("• 정상(inl≥25): 0.42m coarse-to-fine 보정", False, PALETTE["icp"]),
+                ("• 원점 ≤0.5m ArUco 보조 도킹 (벤치마크 OFF)", False, None),
             ],
             verifier=v, box_name="t4_icp", badge="SE(2)",
             header_h=34, title_size=14.2, body_size=12.6, line_step=22.0,
@@ -880,24 +962,43 @@ def build_detailed_architecture_svg(
     # -------------------- FOOTER KPI STRIP (y=1052, h=88) --------------------
     v.register_box("kpi_strip", 24, 1052, 1152, 88)
     parts.append(
-        '  <rect x="24" y="1052" width="1152" height="88" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3" filter="url(#card-shadow)"/>\n'
+        '  <rect x="24" y="1052" width="1152" height="88" rx="12" fill="#FFFFFF" '
+        'stroke="#CBD5E1" stroke-width="1.3" filter="url(#card-shadow)"/>\n'
     )
     kpis = [
-        ("100-Trial · vs OFF", "89 / 100 (89.0%)", "Opt1 31/40 vs OFF 7/40 (p=1.11e-7)", "#0F172A"),
-        ("Gate 1 · Option 1", "31 / 40 (77.5%)", "B-4 30/40 · 충돌 6/40 · CF 15/20", "#1D4ED8"),
-        ("Gate 2 · 시맨틱", "59/60 · 10/10", "0/60 · 5.70cm · Sim/Real 10/10", "#047857"),
-        ("실시간성 (100회)", "0.407ms · 12.96Hz", "CBF max 1.941ms · 추가 +0.328ms", "#BE123C"),
-        ("단위 검증 · 무결성", "101 / 101 PASS", "8개 스위트 · 전체 124/126", "#6D28D9"),
+        ("최종 100-Trial", "90 / 100 (90.0%)", "동적 31/40 + 강건성 59/60 · 도착 93/100", "#0F172A"),
+        ("동적 40회 (Opt1)", "31 / 40 (77.5%)", "Sim 15/20 vs P3 4/20 (p=1.23e-3)", "#1D4ED8"),
+        ("강건성 · 시맨틱", "59/60 · 10/10", "충돌 0/60 · Sim/Real-ONNX 10/10", "#047857"),
+        ("CBF-QP (호스트)", "0.424 ms mean", "최종 100회 max 17.8ms · 10 Hz 루프", "#BE123C"),
+        ("RPi 4 ONNX 실측", "2.405 ms mean", "v3 Real 403.8KB · p95 5.258ms (1T)", "#6D28D9"),
     ]
     kw = 1152.0 / len(kpis)
     for i, (kt, kv, ks, kc) in enumerate(kpis):
         kx = 24.0 + i * kw
         if i > 0:
-            parts.append(f'  <line x1="{kx:.1f}" y1="1064" x2="{kx:.1f}" y2="1128" stroke="#E2E8F0" stroke-width="1.2"/>\n')
+            parts.append(
+                f'  <line x1="{kx:.1f}" y1="1064" x2="{kx:.1f}" y2="1128" '
+                'stroke="#E2E8F0" stroke-width="1.2"/>\n'
+            )
         cx = kx + kw / 2.0
-        parts.append(svg_text(cx, 1076, kt, size=11.5, weight=700, fill="#475569", anchor="middle", verifier=v, box_name="kpi_strip", max_width=kw - 12))
-        parts.append(svg_text(cx, 1105, kv, size=19.5, weight=700, fill=kc, anchor="middle", verifier=v, box_name="kpi_strip", max_width=kw - 12))
-        parts.append(svg_text(cx, 1127, ks, size=11.2, weight=400, fill="#475569", anchor="middle", verifier=v, box_name="kpi_strip", max_width=kw - 10))
+        parts.append(
+            svg_text(
+                cx, 1076, kt, size=11.5, weight=700, fill="#475569",
+                anchor="middle", verifier=v, box_name="kpi_strip", max_width=kw - 12,
+            )
+        )
+        parts.append(
+            svg_text(
+                cx, 1105, kv, size=19.5, weight=700, fill=kc,
+                anchor="middle", verifier=v, box_name="kpi_strip", max_width=kw - 12,
+            )
+        )
+        parts.append(
+            svg_text(
+                cx, 1127, ks, size=11.2, weight=400, fill="#475569",
+                anchor="middle", verifier=v, box_name="kpi_strip", max_width=kw - 10,
+            )
+        )
 
     # -------------------- CLEAN INTER-TIER ARROWS --------------------
     # Arrows span from card bottom directly to next tier card top; pills sit in upper 28px cleanly ABOVE tier label!
@@ -914,8 +1015,18 @@ def build_detailed_architecture_svg(
     parts.append(svg_path([(953, t3_y + t3_h + 2), (953, t4_y - 4)], PALETTE["static"], "arr-slate", 2.2))
 
     t4_mid = t4_y + t4_h / 2.0
-    parts.append(svg_path([(MAIN_X + w3 + 2, t4_mid), (MAIN_X + w3 + g3 - 4, t4_mid)], PALETTE["rl"], "arr-violet", 2.6))
-    parts.append(svg_path([(MAIN_X + 2 * w3 + g3 + 2, t4_mid), (MAIN_X + 2 * (w3 + g3) - 4, t4_mid)], PALETTE["cbf"], "arr-crimson", 2.6))
+    parts.append(
+        svg_path(
+            [(MAIN_X + w3 + 2, t4_mid), (MAIN_X + w3 + g3 - 4, t4_mid)],
+            PALETTE["rl"], "arr-violet", 2.6,
+        )
+    )
+    parts.append(
+        svg_path(
+            [(MAIN_X + 2 * w3 + g3 + 2, t4_mid), (MAIN_X + 2 * (w3 + g3) - 4, t4_mid)],
+            PALETTE["cbf"], "arr-crimson", 2.6,
+        )
+    )
 
     # Right-margin SE(2) Feedback Bus
     parts.append(
@@ -925,10 +1036,13 @@ def build_detailed_architecture_svg(
         )
     )
     parts.append(
-        f'  <g transform="translate(1174, 654) rotate(-90)">\n'
-        f'    <rect x="-138" y="-11" width="276" height="22" rx="11" fill="#ECFDF5" stroke="{PALETTE["icp"]}" stroke-width="1.2"/>\n'
-        f'    <text x="0" y="4.2" text-anchor="middle" font-family="{FONT_FAMILY_SVG}" font-size="11.5" font-weight="700" fill="{PALETTE["icp"]}">SE(2) Drift Feedback (α=0.40) → IMM · LIFO</text>\n'
-        f'  </g>\n'
+        '  <g transform="translate(1174, 654) rotate(-90)">\n'
+        f'    <rect x="-138" y="-11" width="276" height="22" rx="11" '
+        f'fill="#ECFDF5" stroke="{PALETTE["icp"]}" stroke-width="1.2"/>\n'
+        f'    <text x="0" y="4.2" text-anchor="middle" font-family="{FONT_FAMILY_SVG}" '
+        f'font-size="11.5" font-weight="700" fill="{PALETTE["icp"]}">'
+        'SE(2) Drift Feedback (α=0.40) → IMM · LIFO</text>\n'
+        '  </g>\n'
     )
     v.register_box("feedback_rail_box", 1163, 516, 22, 276)
     v.register_text("feedback_rail", "SE(2) Drift Feedback (α=0.40) → IMM · LIFO", 11.5, True, 264)
@@ -963,16 +1077,16 @@ def convert_svg_to_png_2x(svg_path: Path, png_path: Path, width: int, height: in
         subprocess.run(["rsvg-convert", "-w", str(w2), "-h", str(h2), "-o", str(png_path), str(svg_path)], check=True)
         return "rsvg-convert"
     try:
-        import cairosvg  # type: ignore
+        import cairosvg
         cairosvg.svg2png(url=str(svg_path), write_to=str(png_path), output_width=w2, output_height=h2)
         return "cairosvg"
     except Exception:
         pass
     try:
-        import gi  # type: ignore
+        import gi
         gi.require_version("Rsvg", "2.0")
-        from gi.repository import Rsvg  # type: ignore
-        import cairo  # type: ignore
+        from gi.repository import Rsvg
+        import cairo
         handle = Rsvg.Handle.new_from_file(str(svg_path))
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, w2, h2)
         ctx = cairo.Context(surface)
@@ -982,7 +1096,10 @@ def convert_svg_to_png_2x(svg_path: Path, png_path: Path, width: int, height: in
         return "gi.Rsvg+cairo"
     except Exception:
         pass
-    if os.path.exists("/usr/bin/python3") and os.path.realpath(shutil.which("python3") or "") != os.path.realpath("/usr/bin/python3"):
+    if (
+        os.path.exists("/usr/bin/python3")
+        and os.path.realpath(shutil.which("python3") or "") != os.path.realpath("/usr/bin/python3")
+    ):
         helper = (
             "import sys, gi, cairo; gi.require_version('Rsvg', '2.0'); "
             "from gi.repository import Rsvg; "
@@ -1000,7 +1117,7 @@ def convert_svg_to_png_2x(svg_path: Path, png_path: Path, width: int, height: in
             return "usr-python3(gi.Rsvg+cairo)"
     if shutil.which("pdftoppm"):
         try:
-            import weasyprint  # type: ignore
+            import weasyprint
             svg_content = svg_path.read_text(encoding="utf-8")
             html = (
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
@@ -1013,13 +1130,23 @@ def convert_svg_to_png_2x(svg_path: Path, png_path: Path, width: int, height: in
                 pdf_tmp = Path(td) / "d.pdf"
                 png_pref = Path(td) / "d"
                 weasyprint.HTML(string=html).write_pdf(str(pdf_tmp))
-                subprocess.run(["pdftoppm", "-png", "-r", "192", "-singlefile", str(pdf_tmp), str(png_pref)], check=True)
+                subprocess.run(
+                    ["pdftoppm", "-png", "-r", "192", "-singlefile", str(pdf_tmp), str(png_pref)],
+                    check=True,
+                )
                 shutil.copyfile(str(png_pref) + ".png", str(png_path))
             return "weasyprint+pdftoppm(192dpi)"
         except Exception:
             pass
     if shutil.which("inkscape"):
-        subprocess.run(["inkscape", str(svg_path), f"--export-width={w2}", f"--export-height={h2}", f"--export-filename={png_path}"], check=True)
+        subprocess.run(
+            [
+                "inkscape", str(svg_path),
+                f"--export-width={w2}", f"--export-height={h2}",
+                f"--export-filename={png_path}",
+            ],
+            check=True,
+        )
         return "inkscape"
     raise RuntimeError("No supported SVG->PNG converter found.")
 
@@ -1052,7 +1179,10 @@ def main() -> None:
             with Image.open(png_p) as im:
                 res = f"{im.size[0]}x{im.size[1]} ({im.mode})"
                 assert im.size == (w * 2, h * 2), f"Got {im.size}, expected {(w*2, h*2)}"
-        print(f"[OK] {stem}: {backend} | SVG={svg_p.stat().st_size/1024:.1f}KB | PNG={png_p.stat().st_size/1024:.1f}KB ({res}) | {stats}")
+        print(
+            f"[OK] {stem}: {backend} | SVG={svg_p.stat().st_size/1024:.1f}KB | "
+            f"PNG={png_p.stat().st_size/1024:.1f}KB ({res}) | {stats}"
+        )
 
 
 if __name__ == "__main__":
