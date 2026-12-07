@@ -1,7 +1,7 @@
 # 📜 누적 변경 이력 (Changelog)
 
 > **Disaster Recovery TurtleBot3 Burger** 저장소의 초기 업로드(`2026-11-05`)부터 최신 커밋까지의 전체 패치 내역을 마일스톤·일자별로 정리한 누적 변경 이력 문서입니다.
-> 핵심 요약(최근 6건)은 [`README.md`](README.md#최근-변경사항-patch-notes--최근-6건)에서 확인할 수 있습니다.
+> 최근 마일스톤 요약은 상세판 [`README_DETAILED.md`](README_DETAILED.md#11-개발-목적-및-현황)에서, 쉬운 소개는 [`README.md`](README.md)에서 확인할 수 있습니다.
 
 ---
 

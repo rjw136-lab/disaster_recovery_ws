@@ -1,5 +1,8 @@
 # 🚨 Disaster Recovery TurtleBot3 Burger
 
+> **상세판 안내 (2026-12-07):** 이 문서는 모든 수치·통계 검정·수식·하드웨어 연결을 담은 상세판이다. 처음 보는 사람을 위한 쉬운 소개는 [`README.md`](README.md)에 있다.
+> 2026-12-07 이전 기록(`CHANGELOG.md`, 트러블슈팅 총정리 등)에서 말하는 `README.md`의 절 번호(§)와 내용은 이 문서를 가리킨다.
+
 <p align="center">
   <strong>통신 단절 적응형 실내 재난 탐사 및 자율 복귀 로봇 시스템</strong><br>
   <em>(TurtleBot3 Burger · ROS 2 Humble · Kyungpook National University)</em>
