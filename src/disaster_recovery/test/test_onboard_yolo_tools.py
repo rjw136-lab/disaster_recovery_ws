@@ -121,10 +121,20 @@ def _data_yaml(tmp_path, names='  0: low_obstacle\n  1: person\n', nc=2):
 def test_train_kwargs_pin_the_spec_hyperparameters(tmp_path):
     args = tr.parse_args(['--data', _data_yaml(tmp_path), '--out', str(tmp_path / 'runs'), '--name', 'v0'])
     kw = tr.build_train_kwargs(args)
-    assert kw['imgsz'] == 416 and kw['optimizer'] == 'SGD' and kw['lr0'] == 0.01 and kw['epochs'] == 100
+    assert kw['imgsz'] == 416 and kw['optimizer'] == 'SGD' and kw['lr0'] == 0.003 and kw['epochs'] == 100
+    assert kw['lrf'] == 0.01 and kw['cos_lr'] is True and kw['close_mosaic'] == 15
     assert kw['mosaic'] == 1.0 and (kw['hsv_h'], kw['hsv_s'], kw['hsv_v']) == (0.015, 0.7, 0.4)
+    assert kw['flipud'] == 0.0 and kw['fliplr'] == 0.5
     assert kw['project'] == str(tmp_path / 'runs') and kw['name'] == 'v0' and kw['exist_ok'] is False
     assert kw['seed'] == 0 and kw['deterministic'] is True
+
+
+def test_train_schedule_cli_overrides(tmp_path):
+    base = ['--data', _data_yaml(tmp_path), '--out', str(tmp_path / 'runs'), '--name', 'v0']
+    kw = tr.build_train_kwargs(tr.parse_args(base + ['--lr0', '0.01', '--no-cos-lr', '--close-mosaic', '10']))
+    assert kw['lr0'] == pytest.approx(0.01) and kw['cos_lr'] is False and kw['close_mosaic'] == 10
+    kw2 = tr.build_train_kwargs(tr.parse_args(base + ['--cos-lr']))
+    assert kw2['cos_lr'] is True
 
 
 def test_train_keeps_epoch_checkpoints_for_the_evolution_video(tmp_path):

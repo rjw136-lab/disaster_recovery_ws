@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Train the onboard YOLO26n (2 classes, imgsz 416) on a disaster_416 build.
 
-The hyperparameters the onboard spec fixes are not command-line options: imgsz 416 (the NCNN model is exported and
-run at the same size), optimizer SGD with lr0 0.01, 100 epochs, mosaic 1.0 and Ultralytics' HSV augmentation
-(hsv_h 0.015, hsv_s 0.7, hsv_v 0.4, written out so that a change of Ultralytics' defaults does not change the run).
+Fixed hyperparameters: imgsz 416 (the NCNN model is exported and run at the same size), optimizer SGD, lrf 0.01,
+mosaic 1.0, flipud 0.0, fliplr 0.5 and Ultralytics' HSV augmentation (hsv_h 0.015, hsv_s 0.7, hsv_v 0.4, written out
+so that a change of Ultralytics' defaults does not change the run). Tunable schedule defaults match the v3 recipe
+(#59): --lr0 0.003, --cos-lr (disable with --no-cos-lr), --close-mosaic 15, 100 epochs.
 The dataset must name exactly the classes the onboard node maps: 0 low_obstacle (Ch1), 1 person (Ch2).
 
 Run inside the ROS container (Ultralytics and CUDA live there), with the data and the runs on the HDD, e.g.
@@ -27,11 +28,13 @@ CLASSES = {0: "low_obstacle", 1: "person"}
 SPEC_HYPERPARAMETERS: Dict[str, Any] = {
     "imgsz": IMGSZ,
     "optimizer": "SGD",
-    "lr0": 0.01,
+    "lrf": 0.01,
     "mosaic": 1.0,
     "hsv_h": 0.015,
     "hsv_s": 0.7,
     "hsv_v": 0.4,
+    "flipud": 0.0,
+    "fliplr": 0.5,
 }
 
 
@@ -43,6 +46,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--weights", default="yolo26n.pt", help="start weights (COCO-pretrained YOLO26n)")
     ap.add_argument("--epochs", type=int, default=100)
     ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--lr0", type=float, default=0.003, help="initial SGD learning rate (v3 recipe default 0.003)")
+    ap.add_argument("--cos-lr", dest="cos_lr", action="store_true", default=True,
+                    help="use cosine learning-rate schedule (default: on)")
+    ap.add_argument("--no-cos-lr", dest="cos_lr", action="store_false",
+                    help="disable cosine learning-rate schedule")
+    ap.add_argument("--close-mosaic", type=int, default=15,
+                    help="disable mosaic augmentation for the last N epochs (default 15)")
     ap.add_argument("--device", default="0", help="CUDA device index, or cpu")
     ap.add_argument("--workers", type=int, default=6, help="dataloader workers (match the CPUs given by taskset)")
     ap.add_argument("--seed", type=int, default=0)
@@ -70,6 +80,9 @@ def build_train_kwargs(args: argparse.Namespace) -> Dict[str, Any]:
         "data": os.path.abspath(args.data),
         "epochs": int(args.epochs),
         "batch": int(args.batch),
+        "lr0": float(args.lr0),
+        "cos_lr": bool(args.cos_lr),
+        "close_mosaic": int(args.close_mosaic),
         "device": args.device,
         "workers": int(args.workers),
         "seed": int(args.seed),
