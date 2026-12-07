@@ -1,8 +1,5 @@
 # 🚨 Disaster Recovery TurtleBot3 Burger
 
-> **이 문서에 대해 (2026-12-07):** 기존 README의 내용(절 순서, 수치, 표, 그림, 수식, 코드)은 그대로 두고, 로봇 분야를 전공하지 않은 엔지니어와 채용 담당자도 읽을 수 있도록 문장 구조만 풀어 쓴 문서다. 원문은 [`README_DETAILED.md`](README_DETAILED.md)에 그대로 남아 있다.
-> 2026-12-07 이전 기록(`CHANGELOG.md`, 트러블슈팅 총정리 등)에서 말하는 `README.md`의 절 번호(§)와 내용은 원문 `README_DETAILED.md`를 가리킨다. 절 번호와 제목은 이 문서와 같다.
-
 <p align="center">
   <strong>통신이 끊겨도 스스로 돌아오는 실내 재난 탐사 로봇 시스템</strong><br>
   <em>(TurtleBot3 Burger · ROS 2 Humble · Kyungpook National University)</em>
