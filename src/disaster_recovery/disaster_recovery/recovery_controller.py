@@ -1325,8 +1325,6 @@ class RecoveryController(Node):
         if not math.isfinite(inc_f):
             return False
         if n_rays > 1:
-            if inc_f == 0.0:
-                return False
             span = float(n_rays - 1) * inc_f
             if not (math.isfinite(span) and math.isfinite(a_min + span)):
                 return False

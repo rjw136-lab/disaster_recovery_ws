@@ -145,7 +145,8 @@ def scan_range_limits(msg: Any) -> Optional[Tuple[float, float]]:
 def scan_angles_finite_f32(
     n_rays: int, angle_min: float, angle_increment: Optional[float]
 ) -> bool:
-    """True iff float32 ray bearings angle_min + arange(n_rays, float32) * float32(inc) stay finite (#58, #63)."""
+    """True iff float32 ray bearings angle_min + arange(n_rays, float32) * float32(inc) stay finite and, with
+    two or more rays, float32(inc) is non-zero: a zero increment puts every ray on angle_min (#58, #63)."""
     a_min = float(angle_min)
     if not math.isfinite(a_min):
         return False
@@ -162,6 +163,8 @@ def scan_angles_finite_f32(
             return True
         inc_f32 = np.float32(inc)
         if not np.isfinite(inc_f32):
+            return False
+        if n_rays > 1 and inc_f32 == 0.0:
             return False
         last = a_min_f32 + np.float32(n_rays - 1) * inc_f32
         return bool(np.isfinite(last))

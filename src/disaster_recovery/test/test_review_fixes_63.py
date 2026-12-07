@@ -349,6 +349,11 @@ def _make_proposed_ctrl() -> Tuple[Any, List[Tuple[float, float]]]:
         (0, 0.0, _LDS01_INC, True),
         (0, 0.0, None, False),
         (0, math.nan, _LDS01_INC, False),
+        (2, 0.0, 0.0, False),
+        (360, 0.0, 0.0, False),
+        (360, 0.0, -0.0, False),
+        (360, 0.0, 1.0e-50, False),
+        (0, 0.0, 0.0, True),
         (1, 0.0, 0.0, True),
         (1, 0.0, None, True),
         (360, 0.0, None, True),
@@ -473,3 +478,28 @@ def test_p2_5_cb_scan_zero_angle_increment_single_ray_stays_usable() -> None:
     )
     c.cb_scan(one_ray_scan)
     assert c._scan_angles_finite() is True
+
+
+def _teleop_tracker_occupancy(angle_increment: float) -> int:
+    """Occupied tracker cells after one NORMAL_TELEOP tick on a 360-ray scan at 1 m."""
+    c, _ = _make_proposed_ctrl()
+    c.state = SystemState.NORMAL_TELEOP
+    c.previous_state = SystemState.NORMAL_TELEOP
+    c.local_grid_res_m = 0.04
+    scan = SimpleNamespace(
+        ranges=[1.0] * 360,
+        angle_min=0.0,
+        angle_increment=angle_increment,
+        header=SimpleNamespace(stamp=SimpleNamespace(sec=100, nanosec=0)),
+    )
+    c.cb_scan(scan)
+    c.control_loop()
+    return int(np.count_nonzero(c.dynamic_tracker.static_occ))
+
+
+def test_p2_5_teleop_tracker_ignores_zero_angle_increment_multi_ray() -> None:
+    """P2-5: NORMAL_TELEOP updates the tracker without _scan_angles_finite(); a 0-increment scan must not collapse
+    every ray onto angle_min there either (the tracker's own check must reject it, as it does for inf)."""
+    assert _teleop_tracker_occupancy(_LDS01_INC) > 50
+    assert _teleop_tracker_occupancy(math.inf) == 0
+    assert _teleop_tracker_occupancy(0.0) == 0
