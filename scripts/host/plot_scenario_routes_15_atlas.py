@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Generate the 15-Scenario 2D Structural Map & 4-Stage Return Route Atlas."""
+"""Generate the 15-Scenario 2D Structural Map & 3-Stage Clean Return Route Atlas."""
 
+from __future__ import annotations
+
+import argparse
 import json
 import os
-import sys
 import shutil
+import sys
 import urllib.request
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.lines as mlines
-import matplotlib.patches as mpatches
-from matplotlib.collections import LineCollection, PolyCollection
-import numpy as np
+import matplotlib.lines as mlines  # noqa: E402
+import matplotlib.patches as mpatches  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.collections import LineCollection, PolyCollection  # noqa: E402
+import numpy as np  # noqa: E402
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 WS_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
@@ -25,8 +28,7 @@ from world_map_geometry import extract_world_footprint  # noqa: E402
 
 WS_WORLDS = os.path.join(WS_ROOT, "src", "disaster_recovery", "worlds")
 BM_ROOT = os.path.join(WS_ROOT, "benchmark_results")
-HDD_ROOT = "/hdd/rl_v2_exp" if os.path.exists("/hdd/rl_v2_exp") else os.path.expanduser("~/hdd/rl_v2_exp")
-
+MODEL_ROOTS = ""
 
 # Required Gazebo models for the House and Maze maps. Keep local installations
 # when available; otherwise cache the official SDF files inside the workspace.
@@ -55,13 +57,12 @@ REFERENCE_MODEL_FILES = {
 
 def ensure_reference_model_cache(ws_root: str) -> str:
     """Resolve House/Maze SDFs and the Tunnel COLLADA mesh; never accept blank geometry."""
-    roots = []
+    roots: List[str] = []
     raw_roots = [
         os.environ.get("GAZEBO_MODEL_PATH", ""),
         os.environ.get("GAZEBO_MODELS_DIR", ""),
         os.path.expanduser("~/.gazebo/models"),
         os.path.join(os.path.dirname(ws_root), ".gazebo", "models"),
-        "/home/jwroh/ws/.gazebo/models",
         "/opt/ros/humble/share/turtlebot3_gazebo/models",
         "/opt/ros/jazzy/share/turtlebot3_gazebo/models",
         "/usr/share/gazebo-11/models",
@@ -112,7 +113,6 @@ def ensure_reference_model_cache(ws_root: str) -> str:
     return os.pathsep.join([MODEL_CACHE_ROOT] + roots)
 
 
-
 # (scenario_key, title_label, trial_1idx, world_filename, roi)
 PANELS: List[Tuple[str, str, int, str, Tuple[float, float, float, float]]] = [
     ("collapsed", "#1 Collapsed (Basic) (T#03)", 3, "disaster_collapsed_building.world", (-4.5, 12.5, -5.5, 13.5)),
@@ -121,48 +121,101 @@ PANELS: List[Tuple[str, str, int, str, Tuple[float, float, float, float]]] = [
     ("house", "#4 House (Indoor) (T#04)", 4, "disaster_house_world.world", (-7.6, 7.6, -5.6, 5.4)),
     ("maze", "#5 Maze (Dynamic) (T#07)", 7, "disaster_maze_world.world", (-2.75, 2.75, -2.75, 2.75)),
     ("collapsed_hard", "#6 Collapsed HARD (T#01)", 1, "disaster_collapsed_building.world", (-4.5, 12.5, -5.5, 13.5)),
-    ("collapsed_heavy_hard", "#7 Collapsed EXTREME (T#01)", 1, "disaster_collapsed_building.world", (-4.5, 12.5, -5.5, 13.5)),
+    (
+        "collapsed_heavy_hard",
+        "#7 Collapsed EXTREME (T#01)",
+        1,
+        "disaster_collapsed_building.world",
+        (-4.5, 12.5, -5.5, 13.5),
+    ),
     ("tunnel_hard", "#8 Tunnel HARD (T#01)", 1, "disaster_tunnel_world.world", (-5.5, 5.5, -4.2, 19.8)),
     ("house_hard", "#9 House HARD (T#08)", 8, "disaster_house_world.world", (-7.6, 7.6, -5.6, 5.4)),
     ("maze_hard", "#10 Maze HARD (T#01)", 1, "disaster_maze_world.world", (-2.75, 2.75, -2.75, 2.75)),
     ("u_pocket_trap", "#11 U-Pocket Trap (T#10)", 10, "disaster_u_pocket_world.world", (-1.3, 11.4, -3.5, 3.5)),
-    ("slip_chicane", "#12 Slip Chicane (mu=0.32) (T#01)", 1, "disaster_slip_chicane_world.world", (-1.7, 11.4, -2.6, 2.6)),
-    ("dynamic_gauntlet", "#13 Dynamic Gauntlet (T#01)", 1, "disaster_dynamic_gauntlet_world.world", (-4.2, 4.2, -4.2, 4.2)),
-    ("dynamic_crossfire_alley", "#14 Dynamic Crossfire Alley (T#01)", 1, "disaster_dynamic_crossfire_world.world", (-1.7, 11.4, -2.6, 2.6)),
-    ("smoke_lidar_corruption", "#15 Smoke LiDAR Hazard (T#01)", 1, "disaster_smoke_hazard_world.world", (-1.7, 11.4, -2.6, 2.6)),
+    (
+        "slip_chicane",
+        "#12 Slip Chicane (mu=0.32) (T#01)",
+        1,
+        "disaster_slip_chicane_world.world",
+        (-1.7, 11.4, -2.6, 2.6),
+    ),
+    (
+        "dynamic_gauntlet",
+        "#13 Dynamic Gauntlet (T#01)",
+        1,
+        "disaster_dynamic_gauntlet_world.world",
+        (-4.2, 4.2, -4.2, 4.2),
+    ),
+    (
+        "dynamic_crossfire_alley",
+        "#14 Dynamic Crossfire Alley (T#01)",
+        1,
+        "disaster_dynamic_crossfire_world.world",
+        (-1.7, 11.4, -2.6, 2.6),
+    ),
+    (
+        "smoke_lidar_corruption",
+        "#15 Smoke LiDAR Hazard (T#01)",
+        1,
+        "disaster_smoke_hazard_world.world",
+        (-1.7, 11.4, -2.6, 2.6),
+    ),
 ]
 
 
-def _load_stage_trials(sc: str) -> Dict[str, dict]:
-    """Load the 5 benchmark stage JSON records (baseline, p1, p2a, p2b, p3) for scenario sc."""
-    basic5 = {"collapsed", "collapsed_heavy", "tunnel", "house", "maze"}
-    new2 = {"dynamic_crossfire_alley", "smoke_lidar_corruption"}
-    if sc in basic5:
-        p_b_p1 = os.path.join(BM_ROOT, "ab_comparison", f"ab_{sc}_10trials.json")
-        p_p2a = os.path.join(BM_ROOT, "phase2a_sim2sim", f"ab_{sc}_10trials.json")
-    elif sc in new2:
-        p_b_p1 = os.path.join(HDD_ROOT, "bench_hard8_phase1", f"ab_{sc}_10trials.json")
-        p_p2a = os.path.join(HDD_ROOT, "bench_hard8_phase2a", f"ab_{sc}_10trials.json")
-    else:
-        p_b_p1 = os.path.join(HDD_ROOT, "bench_hard8_10trials", "phase1", f"ab_{sc}_10trials.json")
-        p_p2a = os.path.join(HDD_ROOT, "bench_hard8_10trials", "phase2a", f"ab_{sc}_10trials.json")
-    p_p2b = os.path.join(BM_ROOT, "phase2b_strict", f"ab_{sc}_10trials.json")
-    p_p3_opt2 = os.path.join(BM_ROOT, "phase3_option2", f"ab_{sc}_10trials.json")
-    p_p3 = p_p3_opt2 if os.path.exists(p_p3_opt2) else os.path.join(BM_ROOT, "phase3_semantic_v3", f"ab_{sc}_10trials.json")
+def _stage_json_paths(sc: str, bm_root: str = BM_ROOT) -> Tuple[str, str]:
+    """Return repository-local clean benchmark JSON paths for Phase 2-B and Phase 3."""
+    p_p2b = os.path.join(bm_root, "phase2b_strict_clean", f"ab_{sc}_10trials.json")
+    p_p3 = os.path.join(bm_root, "phase3_option2_clean", f"ab_{sc}_10trials.json")
+    return p_p2b, p_p3
 
-    j_bp1 = json.load(open(p_b_p1, "r", encoding="utf-8"))
-    j_p2a = json.load(open(p_p2a, "r", encoding="utf-8"))
-    j_p2b = json.load(open(p_p2b, "r", encoding="utf-8"))
-    j_p3 = json.load(open(p_p3, "r", encoding="utf-8"))
-    p2b_trials = j_p2b["proposed"]["trials"]
-    p3_trials = j_p3["proposed"]["trials"]
+
+def _validate_baseline_parity(
+    sc: str,
+    p2b_baseline: List[dict],
+    p3_baseline: List[dict],
+) -> None:
+    """Verify baseline trials match on seed and debris_positions between clean Phase 2-B and Phase 3."""
+    p2b_by_trial = {int(r["trial"]): r for r in p2b_baseline if r.get("trial") is not None}
+    p3_by_trial = {int(r["trial"]): r for r in p3_baseline if r.get("trial") is not None}
+    if not p2b_by_trial or set(p2b_by_trial.keys()) != set(p3_by_trial.keys()):
+        raise RuntimeError(
+            f"{sc}: baseline trial IDs differ between phase2b_strict_clean and phase3_option2_clean: "
+            f"{sorted(p2b_by_trial.keys())} vs {sorted(p3_by_trial.keys())}"
+        )
+
+    for tid in sorted(p2b_by_trial.keys()):
+        r2b = p2b_by_trial[tid]
+        r3 = p3_by_trial[tid]
+        if r2b.get("seed") != r3.get("seed"):
+            raise RuntimeError(
+                f"{sc} Trial #{tid}: baseline seed mismatch between phase2b_strict_clean "
+                f"({r2b.get('seed')}) and phase3_option2_clean ({r3.get('seed')})"
+            )
+        if r2b.get("debris_positions") != r3.get("debris_positions"):
+            raise RuntimeError(
+                f"{sc} Trial #{tid}: baseline debris_positions mismatch between "
+                "phase2b_strict_clean and phase3_option2_clean"
+            )
+
+
+def _load_stage_trials(sc: str, bm_root: str = BM_ROOT) -> Dict[str, List[dict]]:
+    """Load the 3 clean benchmark stage records (baseline, p2b, p3) from benchmark_results."""
+    p_p2b, p_p3 = _stage_json_paths(sc, bm_root=bm_root)
+
+    with open(p_p2b, "r", encoding="utf-8") as fh:
+        j_p2b = json.load(fh)
+    with open(p_p3, "r", encoding="utf-8") as fh:
+        j_p3 = json.load(fh)
+
+    bas_p2b = j_p2b["baseline"]["trials"]
+    bas_p3 = j_p3["baseline"]["trials"]
+    _validate_baseline_parity(sc, bas_p2b, bas_p3)
 
     return {
-        "bas": j_bp1["baseline"]["trials"],
-        "p1": j_bp1["proposed"]["trials"],
-        "p2a": j_p2a["proposed"]["trials"],
-        "p2b": p2b_trials,
-        "p3": p3_trials,
+        "bas": bas_p2b,
+        "p2b": j_p2b["proposed"]["trials"],
+        "p3": j_p3["proposed"]["trials"],
     }
 
 
@@ -179,7 +232,7 @@ def _select_trial(records: List[dict], trial_num: int, scenario: str, stage: str
 
 
 def _validate_stage_identity(scenario: str, trial_num: int, records: Dict[str, dict]) -> None:
-    """Reject cross-run overlays when the four phases do not share the same trial seed."""
+    """Reject cross-run overlays when the three phases do not share the same trial seed."""
     trials = {stage: rec.get("trial") for stage, rec in records.items()}
     if any(value is None or int(value) != int(trial_num) for value in trials.values()):
         raise RuntimeError(
@@ -206,7 +259,17 @@ def _validate_stage_identity(scenario: str, trial_num: int, records: Dict[str, d
     )
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Generate the 15-Scenario 2D Structural Map & 3-Stage Clean Return Route Atlas."
+    )
+    parser.add_argument(
+        "--out",
+        default=os.path.join(WS_ROOT, "docs", "images", "scenario_routes_15_atlas.png"),
+        help="Output PNG path.",
+    )
+    args = parser.parse_args(argv)
+
     global MODEL_ROOTS
     MODEL_ROOTS = ensure_reference_model_cache(WS_ROOT)
     print(f"[MODEL] Gazebo model lookup roots: {MODEL_ROOTS}")
@@ -217,25 +280,19 @@ def main() -> int:
         stages = _load_stage_trials(sc)
         selected = {
             "baseline": _select_trial(stages["bas"], t_idx, sc, "baseline"),
-            "phase1": _select_trial(stages["p1"], t_idx, sc, "phase1"),
-            "phase2a": _select_trial(stages["p2a"], t_idx, sc, "phase2a"),
             "phase2b": _select_trial(stages["p2b"], t_idx, sc, "phase2b"),
             "phase3": _select_trial(stages["p3"], t_idx, sc, "phase3"),
         }
         _validate_stage_identity(sc, t_idx, selected)
         r_bas = selected["baseline"]
-        r_p1 = selected["phase1"]
-        r_p2a = selected["phase2a"]
         r_p2b = selected["phase2b"]
         r_p3 = selected["phase3"]
 
-        gauntlet_trials = {}
+        gauntlet_trials: Dict[int, Dict[str, dict]] = {}
         if sc == "dynamic_gauntlet":
             for trial_num in (1, 2):
                 records = {
                     "baseline": _select_trial(stages["bas"], trial_num, sc, "baseline"),
-                    "phase1": _select_trial(stages["p1"], trial_num, sc, "phase1"),
-                    "phase2a": _select_trial(stages["p2a"], trial_num, sc, "phase2a"),
                     "phase2b": _select_trial(stages["p2b"], trial_num, sc, "phase2b"),
                     "phase3": _select_trial(stages["p3"], trial_num, sc, "phase3"),
                 }
@@ -317,16 +374,24 @@ def main() -> int:
             amp = 0.36 / 0.95
             for cx, cy0, col in ((2.15, 0.00, "#dc2626"), (5.05, 0.725, "#ea580c")):
                 ax.plot([cx, cx], [cy0 - amp, cy0 + amp], color=col, ls="--", lw=2.0, alpha=0.85, zorder=2)
-                ax.add_patch(mpatches.Circle((cx, cy0), 0.21, facecolor="#fca5a5", edgecolor=col, ls="--", lw=1.2, alpha=0.75, zorder=2))
+                ax.add_patch(
+                    mpatches.Circle(
+                        (cx, cy0), 0.21, facecolor="#fca5a5",
+                        edgecolor=col, ls="--", lw=1.2, alpha=0.75, zorder=2,
+                    )
+                )
         else:
             for _, dx, dy, dr in fp.dynamic_markers:
-                ax.add_patch(mpatches.Circle((dx, dy), max(dr, 0.16), facecolor="#fca5a5", edgecolor="#b91c1c", ls="--", lw=1.0, alpha=0.7, zorder=2))
+                ax.add_patch(
+                    mpatches.Circle(
+                        (dx, dy), max(dr, 0.16), facecolor="#fca5a5",
+                        edgecolor="#b91c1c", ls="--", lw=1.0, alpha=0.7, zorder=2,
+                    )
+                )
 
         if sc == "dynamic_gauntlet":
             stage_colors = {
                 "baseline": "#dc2626",
-                "phase1": "#2563eb",
-                "phase2a": "#ea580c",
                 "phase2b": "#0891b2",
                 "phase3": "#16a34a",
             }
@@ -397,8 +462,6 @@ def main() -> int:
 
             for rec, col, ls, lw, zo in (
                 (r_bas, "#dc2626", ":", 1.30, 5),
-                (r_p1, "#2563eb", "-.", 1.45, 6),
-                (r_p2a, "#ea580c", "--", 1.45, 7),
                 (r_p2b, "#0891b2", "-", 1.90, 8),
                 (r_p3, "#16a34a", "-", 2.35, 9),
             ):
@@ -428,8 +491,6 @@ def main() -> int:
                     f"{label}:{'O' if records[key]['success'] else 'X'}"
                     for label, key in (
                         ("BAS", "baseline"),
-                        ("P1", "phase1"),
-                        ("P2A", "phase2a"),
                         ("P2B", "phase2b"),
                         ("P3", "phase3"),
                     )
@@ -446,8 +507,6 @@ def main() -> int:
                 geometry_tag = ""
             tag_s = (
                 f"[{geometry_tag}BAS:{'O' if r_bas['success'] else 'X'} | "
-                f"P1:{'O' if r_p1['success'] else 'X'} | "
-                f"P2A:{'O' if r_p2a['success'] else 'X'} | "
                 f"P2B:{'O' if r_p2b['success'] else 'X'} | "
                 f"P3:{'O' if r_p3['success'] else 'X'}]"
             )
@@ -461,42 +520,56 @@ def main() -> int:
         ax.tick_params(labelsize=7.5)
 
     handles = [
-        mlines.Line2D([], [], color="#cbd5e1", marker="s", markersize=8, markeredgecolor="#475569", ls="None", label="Gazebo Walls / Obstacles"),
-        mlines.Line2D([], [], color="#2563eb", marker="*", markersize=11, markeredgecolor="#0f172a", ls="None", label="Base Camp"),
+        mlines.Line2D(
+            [], [], color="#cbd5e1", marker="s", markersize=8,
+            markeredgecolor="#475569", ls="None", label="Gazebo Walls / Obstacles",
+        ),
+        mlines.Line2D(
+            [], [], color="#2563eb", marker="*", markersize=11,
+            markeredgecolor="#0f172a", ls="None", label="Base Camp",
+        ),
         mlines.Line2D([], [], color="#dc2626", ls=":", lw=1.6, label="Baseline"),
-        mlines.Line2D([], [], color="#2563eb", ls="-.", lw=1.6, label="Phase 1"),
-        mlines.Line2D([], [], color="#ea580c", ls="--", lw=1.6, label="Phase 2-A"),
         mlines.Line2D([], [], color="#0891b2", ls="-", lw=2.0, label="Phase 2-B"),
         mlines.Line2D([], [], color="#16a34a", ls="-", lw=2.5, label="Phase 3"),
         mlines.Line2D([], [], color="#64748b", ls=":", lw=1.5, label="T1 Outbound"),
         mlines.Line2D([], [], color="#64748b", ls="-", lw=1.5, label="T1 Return"),
         mlines.Line2D([], [], color="#64748b", ls="-.", lw=1.5, label="T2 Outbound"),
         mlines.Line2D([], [], color="#64748b", ls="--", lw=1.5, label="T2 Return"),
-        mlines.Line2D([], [], color="#a855f7", marker="o", markersize=7, markeredgecolor="#581c87", ls="None", label="T1 Debris"),
-        mlines.Line2D([], [], color="#e879f9", marker="s", markersize=7, markeredgecolor="#581c87", ls="None", label="T2 Debris"),
+        mlines.Line2D(
+            [], [], color="#a855f7", marker="o", markersize=7,
+            markeredgecolor="#581c87", ls="None", label="T1 Debris",
+        ),
+        mlines.Line2D(
+            [], [], color="#e879f9", marker="s", markersize=7,
+            markeredgecolor="#581c87", ls="None", label="T2 Debris",
+        ),
         mlines.Line2D([], [], color="#64748b", marker="X", markersize=7, ls="None", label="T1 Turnoff"),
         mlines.Line2D([], [], color="#64748b", marker="D", markersize=7, ls="None", label="T2 Turnoff"),
-        mlines.Line2D([], [], color="#fca5a5", marker="o", markersize=8, markeredgecolor="#dc2626", ls="--", lw=1.4, label="Dynamic Moving Obstacle"),
+        mlines.Line2D(
+            [], [], color="#fca5a5", marker="o", markersize=8,
+            markeredgecolor="#dc2626", ls="--", lw=1.4, label="Dynamic Moving Obstacle",
+        ),
     ]
     fig.legend(
         handles=handles,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.962),
-        ncol=8,
+        ncol=7,
         fontsize=8.0,
         frameon=True,
         facecolor="#ffffff",
         edgecolor="#cbd5e1",
     )
     fig.suptitle(
-        "15 Disaster Scenarios: 2D Architectural Walls, Outbound Routes, Debris & 5-Stage Return Trajectories",
+        "15 Disaster Scenarios: 2D Architectural Walls, Outbound Routes, Debris & 3-Stage Clean Return Trajectories",
         fontsize=14.5,
         fontweight="bold",
         y=0.988,
         color="#0f172a",
     )
-    fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.90])
-    out_png = os.path.join(WS_ROOT, "docs", "images", "scenario_routes_15_atlas.png")
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.90))
+    out_png = args.out
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
     fig.savefig(out_png, dpi=180)
     plt.close(fig)
     print(f"[SAVED] {out_png} ({os.path.getsize(out_png)} B)")
