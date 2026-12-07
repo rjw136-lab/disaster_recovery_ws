@@ -483,3 +483,81 @@ def test_tb3_share_subsamples_public_frames_and_never_tb3(tmp_path):
                     '--ratios', '1,0,0', '--viz', '0']) == 0
     assert len(_manifest(alone)) == 20
     assert json.loads((alone / 'build_report.json').read_text())['mix']['tb3_target_met'] is False
+
+
+# ---------------------------------------------------------------------------
+# pseudo_label_persons: Roboflow ODSR class filtering + person pseudo-labels
+# ---------------------------------------------------------------------------
+def test_pseudo_label_roboflow_filters_classes_and_appends_persons(tmp_path):
+    """ODSR-style multi-class export keeps only --keep-classes -> 0, drops excluded frames, adds person -> 1."""
+    import yaml
+    import pseudo_label_persons as plp
+
+    src = tmp_path / 'agv__odsr-ihs__v1'
+    for sp, items in {
+        'train': {
+            '000001': '0 0.5 0.5 0.1 0.1\n5 0.3 0.3 0.1 0.1\n',     # slippers + socks only -> dropped
+            '000002': '2 0.25 0.75 0.20 0.10\n0 0.8 0.8 0.1 0.1\n',  # wire kept (0), slipper dropped
+            '000003': '12 0.60 0.50 0.15 0.25\n6 0.10 0.20 0.05 0.05\n',  # trashcan + clutter -> two 0s
+        },
+        'valid': {
+            '000004': '10 0.40 0.40 0.30 0.20\n',  # book kept (0)
+        },
+        'test': {
+            '000005': '1 0.5 0.5 0.4 0.4\n',  # chair only -> dropped
+        },
+    }.items():
+        os.makedirs(src / sp / 'images', exist_ok=True)
+        os.makedirs(src / sp / 'labels', exist_ok=True)
+        for stem, txt in items.items():
+            _write_img(str(src / sp / 'images' / f'{stem}.jpg'), w=416, h=416)
+            (src / sp / 'labels' / f'{stem}.txt').write_text(txt, encoding='utf-8')
+    (src / 'data.yaml').write_text(yaml.safe_dump({
+        'train': '../train/images', 'val': '../valid/images', 'test': '../test/images',
+        'nc': 17, 'names': [str(i) for i in range(17)],
+        'roboflow': {'workspace': 'agv', 'project': 'odsr-ihs', 'version': 1, 'license': 'CC BY 4.0'},
+    }), encoding='utf-8')
+
+    def fake_predict(paths):
+        out = []
+        for p in paths:
+            stem = os.path.splitext(os.path.basename(p))[0]
+            if stem == '000002':
+                # One valid person box + one tiny box (< 6 px) that must be filtered out
+                out.append(((416, 416), [[100.0, 50.0, 200.0, 350.0], [10.0, 10.0, 14.0, 20.0]], [0.85, 0.70]))
+            else:
+                out.append(((416, 416), [], []))
+        return out
+
+    dst = tmp_path / 'odsr_ihs_4cls_pseudo'
+    report = plp.run_roboflow_filter_and_pseudo(
+        str(src), str(dst), plp.parse_keep_classes('2,6,10,12'), fake_predict,
+        project_name='odsr-ihs-4cls-pseudo', batch=2,
+    )
+    assert report['frames'] == 3 and report['low_obstacle_boxes'] == 4
+    assert report['frames_with_person'] == 1 and report['person_boxes'] == 1
+    assert sorted(os.listdir(dst / 'train' / 'labels')) == ['000002.txt', '000003.txt']
+    assert sorted(os.listdir(dst / 'valid' / 'labels')) == ['000004.txt']
+    assert os.listdir(dst / 'test' / 'labels') == []
+
+    # Check exact remapped low_obstacle + normalized person box
+    lbl2 = (dst / 'train' / 'labels' / '000002.txt').read_text(encoding='utf-8').splitlines()
+    assert lbl2[0] == '0 0.25 0.75 0.20 0.10'
+    assert len(lbl2) == 2 and lbl2[1].startswith('1 ')
+    xc, yc, bw, bh = [float(v) for v in lbl2[1].split()[1:]]
+    assert (xc, yc, bw, bh) == pytest.approx((150.0 / 416.0, 200.0 / 416.0, 100.0 / 416.0, 300.0 / 416.0), abs=1e-5)
+
+    # Symlinks are relative and resolve to existing source images
+    link = dst / 'train' / 'images' / '000002.jpg'
+    assert link.is_symlink() and not os.path.isabs(os.readlink(link)) and link.is_file()
+
+    dy = yaml.safe_load((dst / 'data.yaml').read_text(encoding='utf-8'))
+    assert dy['nc'] == 2 and dy['names'] == ['low_obstacle', 'person']
+    assert dy['roboflow'] == {
+        'workspace': 'agv', 'project': 'odsr-ihs-4cls-pseudo', 'version': 1, 'license': 'CC BY 4.0',
+    }
+
+    with pytest.raises(ValueError):
+        plp.parse_keep_classes('')
+    with pytest.raises(ValueError):
+        plp.parse_keep_classes('2,-1')
