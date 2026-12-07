@@ -38,7 +38,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`90/100` (`90.0%`)** · 도착 `93/100` (`93.0%`) (최종 안정화; 이 중 강건성 60회는 초기 통합 `gate2` 결과 재사용; 초기 통합 `89/100` · 도착 `94/100`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`; 초기 `30/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 초기 `30/40` 대비 양측 Fisher `p = 3.93×10⁻⁷`, 최종 `31/40` 대비 `p = 1.11×10⁻⁷` [벽체 필터·HOLD 상한 변경 포함]) · Phase 3 Option 2 동적 2대 맵 Sim 단독 `4/20` (`20.0%`, 동일 Sim 트랙 비교 최종 `15/20` `p = 1.23×10⁻³` · 초기 `14/20` `p = 3.64×10⁻³`; Sim+Real-ONNX 탐색적 풀링 최종 `31/40` `p = 5.23×10⁻⁵` · 초기 `30/40` `p = 7.53×10⁻⁵`) · 강건성 3대 맵 Sim 단독 `22/30` (`73.3%`, 동일 Sim 트랙 `29/30` `p = 2.57×10⁻²`; Sim+Real-ONNX 풀링 `59/60` `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 측정 · RPi 4 미측정) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 32스위트 `518/521 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`] + 증빙 재작도 2스위트 `6/6` 포함 전체 `518/521`) |
+| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 33스위트 `527/530 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`] + 증빙 재작도 2스위트 `6/6` + 스트림 게이트 1스위트 `9/9` 포함 전체 `527/530`) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -71,7 +71,7 @@
 
 | 구분 | 구성 모듈 및 현황 | 상태 |
 | :--- | :--- | :-: |
-| **온보드 자율 복귀 (RPi 4)** | Heartbeat(3.0 s)·가스(`/gas/level >= 0.40`) 워치독, LIFO 오도메트리 로거(0.30 m / 25°), `RollingLocalGrid(6.0m×6.0m, 0.04m) + 2D A*`(분리형 거리 변환·열린 코너 예산 분리·side-pin/oscillation 탈출), 4-Ch CPPO ONNX(RPi 4 `2.405 ms`), 2-Circle Soft CBF-QP(횡방향 특이점 완화·데드존 후 재검증), CV+Harmonic IMM, `CrossingLaneScheduler`, 순수 관측 2분기 2D ICP, ArUco 도킹(`10.0 cm`·즉시 취소), `camera_ros` Full-FOV `1640:1232`, MicroSD 블랙박스, AB13X USB 오디오 캡처 | ✅ 시뮬 · 1차 실주행 패치 |
+| **온보드 자율 복귀 (RPi 4)** | Heartbeat(3.0 s)·가스(`/gas/level >= 0.40`) 워치독, LIFO 오도메트리 로거(0.30 m / 25°), `RollingLocalGrid(6.0m×6.0m, 0.04m) + 2D A*`(분리형 거리 변환·열린 코너 예산 분리·side-pin/oscillation 탈출), 4-Ch CPPO ONNX(RPi 4 `2.405 ms`), 2-Circle Soft CBF-QP(횡방향 특이점 완화·데드존 후 재검증), CV+Harmonic IMM, `CrossingLaneScheduler`, 순수 관측 2분기 2D ICP, ArUco 도킹(`10.0 cm`·즉시 취소), `camera_ros` Full-FOV `1640:1232`, MicroSD 블랙박스, AB13X USB 오디오 캡처, `stream_gate_node`(Wi-Fi 송신 게이트, 실차 미검증) | ✅ 시뮬 · 1차 실주행 패치 |
 | **관제 · AI · 시뮬 (Host PC)** | `web_telemetry_node` (`phase4_telemetry_hud.html` 통합 웹 HUD), `host_ai_pipeline` (YOLO26n + Faster-Whisper), `semantic_map_node` (`/semantic_map/markers` · `cached_objects` · intrinsics 스케일링), Cartographer[^hess2016]/`slam_toolbox`[^macenski2021] + RViz2, `sim.py`, `ab_disaster_benchmark.py`, `run_phase4_semantic_benchmark.py`, `record_phase4_semantic_3d.py` | ✅ 구현 · 실차 관제 검증 |
 | **하드웨어 가스 센서** | MQ-2 → 10k/20k 분압 → ADS1115(I2C `0x48`) 드라이버(`ads1115_mq2.py`, `8/8 PASS`) | ⏳ 결선 예정 |
 
@@ -81,7 +81,7 @@
 
 | 일자 | 마일스톤 요약 |
 | :--- | :--- |
-| **2026-12-02 - 2026-12-07 (`최신`)** | **감사 정합화 · 제어기 회귀/안전 보강 · 온보드 YOLO26n NCNN (`#44`-`#60`)**: 감사 정정·논문 정합화(`#44`), 실차 횡방향·코너·ArUco·CBF·비유한/스캔범위 가드 및 모듈 분할(`#45`-`#54`, `#57`-`#58`), 온보드 YOLO26n NCNN 0-3단계 및 카메라 롤 4-DOF 보정·v3 학습 레시피(`#55`-`#56`, `#59`, PR #6), `README.md` 정밀 감사 수정·학습 곡선 이력 재작성 CLI 구축(`#60`) |
+| **2026-12-02 - 2026-12-08 (`최신`)** | **감사 정합화 · 제어기 회귀/안전 보강 · 온보드 YOLO26n NCNN · Wi-Fi 스트림 게이트 (`#44`-`#60`, `#62`)**: 감사 정정·논문 정합화(`#44`), 실차 횡방향·코너·ArUco·CBF·비유한/스캔범위 가드 및 모듈 분할(`#45`-`#54`, `#57`-`#58`), 온보드 YOLO26n NCNN 0-3단계 및 카메라 롤 4-DOF 보정·v3 학습 레시피(`#55`-`#56`, `#59`, PR #6), `README.md` 정밀 감사 수정·학습 곡선 이력 재작성 CLI·클린 3단계 아틀라스 구축(`#60`), `stream_gate_node` Wi-Fi 영상·음성 송신 차단 구현(`#62`, raw bytes 중계·내부 토픽 분리, 실차 미검증) |
 | **2026-12-01 - 2026-12-02** | **RPi 4 실기 ONNX 지연 실측 · 통합 웹 관제 대시보드 (`f24de6f`)**: Raspberry Pi 4 Model B Rev 1.4 (`onnxruntime 1.19.2`)에서 `real_tb3_policy_student_phase4.onnx` 지연 실측(`threads=1` mean **`2.405 ms`** / p95 `5.258 ms` / max `29.487 ms`, `threads=4` mean **`2.691 ms`** / p95 `5.979 ms`, [`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json)) 및 통합 웹 관제 대시보드(`web_telemetry_node` + `phase4_telemetry_hud.html`, 단일 명령 자동 기동·`/map` SLAM·TB3 URDF·YOLO MJPEG·D-Pad·`H` 키 토글·오프라인 데모) 구축 |
 | **2026-12-01** | **1차 실내 실주행 네비게이션·안전 패치 (`03bd890`)**: 2D 분리형 거리 변환 가속, 열린 공간 `soft_cost=5.0` 제거, `hard_deadline`·trailing breadcrumb 예산 분리, `ROTATE_ALIGN` 히스테리시스·side-pin/oscillation 탈출, 2-Circle `lateral_singularity` 완화·회복 광선 과클램프 제거·`enforce_post_deadzone_safety`, `cancel_aruco_docking()`·지연 `/aruco/dock_complete` 무시·열린 코너 RL-A\* 조향 상쇄 가드 |
 | **2026-12-01 - 2026-12-02** | **카메라 Full-FOV 대역폭 최적화 및 ArUco `10.0 cm` 통일 (`5876fda`, `b74457e`)**: `camera_ros` `640×480 @ 15 FPS` · `sensor_mode:=1640:1232` · `jpeg_quality:=70` · `camera_info_url -> imx219_640x480_fullfov.yaml` [`fx=530.0 px`], 해상도 비례 intrinsics 자동 스케일링 및 실차 트러블슈팅 보고서 정리([`docs/TROUBLESHOOTING_REPORT.md`](docs/TROUBLESHOOTING_REPORT.md)) |
@@ -145,6 +145,7 @@ flowchart LR
         GB["gas_sensor_node"]
         CAM["camera_ros (IMX219)<br/>Full-FOV 1640:1232 · 15 FPS"]
         MIC["audio_capture_node<br/>AB13X USB mic"]
+        SG["stream_gate_node<br/>raw bytes 송신 게이트"]
         LDS["LDS-01 driver"]
     end
 
@@ -163,10 +164,13 @@ flowchart LR
     SLAM -- "/map" --> HUD
     RC -- "/recovery/status" --> HUD
     HB -- "/heartbeat" --> RC
+    HB -- "/heartbeat" --> SG
     TELEOP -- "/cmd_vel_remote" --> RC
-    CAM -- "/camera/image_raw/compressed" --> AI
+    CAM -- "/robot_local/camera/image_raw/compressed" --> SG
+    SG -- "/camera/image_raw/compressed" --> AI
     CAM -- "/camera/camera_info" --> SM
-    MIC -- "/audio/raw" --> AI
+    MIC -- "/robot_local/audio/raw" --> SG
+    SG -- "/audio/raw" --> AI
     AI -- "/detection/objects" --> SM
     LDS -- "/scan" --> SM
     SLAM -- "/map TF" --> SM
@@ -418,7 +422,7 @@ $$
 
 - **목적**: 통신 단절(`/heartbeat` `3.0 s` 초과) 시 Host YOLO26n·`semantic_map_node`가 멈추면 제어기는 단절 전 캐시만 쓰며, LiDAR 평면(`0.171 m`) 아래 저상 장애물(약 `0.095 m`)은 LiDAR로도 보이지 않는다. 이를 위해 YOLO26n을 `{0: low_obstacle, 1: person}` 2클래스로 재학습하고, 단절 중에만 RPi 4 CPU(NPU 없음)에서 NCNN FP32(`imgsz 416`)로 추론하는 비상 탐지 노드를 구현했다(로봇 실주행 미검증).
 - **상태 전환 (`FailoverSupervisor`)**: `IDLE`(이미지 미구독·추론 없음) → 첫 heartbeat 수신 뒤 `3.0 s` 무수신 시 `ACTIVE`(제어기 자율 복귀 기준과 동일) → 간격 `≤ 0.5 s`로 이어진 heartbeat가 `2.0 s` 이상일 때만 `IDLE` 복귀(링크 플래핑 중 탐지 유지). 모델·매니페스트·ncnn·카메라 보정(`camera_height_m > 0`) 중 하나라도 없으면 `DISABLED`(무발행). `/cmd_vel`·제어기 파라미터는 어떤 경우에도 건드리지 않는다.
-- **처리 한 주기 (`2.5 Hz`, SoC `76 °C` 이상 `1.5 Hz`, `70 °C` 이하 복귀)**: ① 최신 압축 이미지 1장(`BEST_EFFORT`, `KEEP_LAST 1`, `0.5 s` 초과 시 폐기) + 그 순간 TF2 `odom → base_footprint` 자세 고정(추론 약 0.3 s 동안의 이동 오차 방지) → ② 270° 회전(옆으로 단 카메라, `#18`)·레터박스 → NCNN FP32 추론(스레드 2, 혼합 INT8/FP16이 RPi 4에서 FP32보다 `1.5-2.2배` 느림[^stopel2026]) → `conf ≥ 0.30` 클래스별 NMS → ③ 상자 하단 중심 지면 역투영 `d = R_z(ψ)·R_y(θ)·R_x(φ)·d0`, `P = C + t·d`(2026-12-07 4-DOF 실측: `h 0.1109 m`, `pitch 5.753°`, `yaw -0.497°`, `roll -1.029°`, 오프셋 `(0.100, -0.0115) m`, 타일 교점 8개 RMS `1.88 cm`); 하강각 `< 1°`·`0.20-3.0 m` 밖 폐기(1픽셀 거리 변화 `d²/(h·fy)` = 이 카메라에서 1 m 약 1.7 cm, 3 m 약 15 cm) → ④ 클래스별 최근접 연결(게이트 저상 `0.5 m`·사람 `0.8 m`), 위치 중앙값 창 `W = 5` + EMA `α = 0.7`, **3회 탐지 후 발행**[^abaza2026], `5 s` 미관측 시 추적 삭제 → ⑤ Host와 같은 JSON으로 `/semantic_map/cached_objects` 발행(제어기 코드 무변경): `low_obstacle` → `Ch1`(`0.22 m`), `person` → `Ch2`(`0.55 m`)로 Phase 4 4-Ch 정책 입력·CBF(활성 시)·시맨틱 A\*(`enable_semantic_astar_cost` 활성 시)에 반영.
+- **처리 한 주기 (`2.5 Hz`, SoC `76 °C` 이상 `1.5 Hz`, `70 °C` 이하 복귀)**: ① 로봇 내부 압축 이미지 1장(`/robot_local/camera/image_raw/compressed`, `BEST_EFFORT`, `KEEP_LAST 1`, `0.5 s` 초과 시 폐기 — `stream_gate_node` 차단 중에도 수신 유지) + 그 순간 TF2 `odom → base_footprint` 자세 고정(추론 약 0.3 s 동안의 이동 오차 방지) → ② 270° 회전(옆으로 단 카메라, `#18`)·레터박스 → NCNN FP32 추론(스레드 2, 혼합 INT8/FP16이 RPi 4에서 FP32보다 `1.5-2.2배` 느림[^stopel2026]) → `conf ≥ 0.30` 클래스별 NMS → ③ 상자 하단 중심 지면 역투영 `d = R_z(ψ)·R_y(θ)·R_x(φ)·d0`, `P = C + t·d`(2026-12-07 4-DOF 실측: `h 0.1109 m`, `pitch 5.753°`, `yaw -0.497°`, `roll -1.029°`, 오프셋 `(0.100, -0.0115) m`, 타일 교점 8개 RMS `1.88 cm`); 하강각 `< 1°`·`0.20-3.0 m` 밖 폐기(1픽셀 거리 변화 `d²/(h·fy)` = 이 카메라에서 1 m 약 1.7 cm, 3 m 약 15 cm) → ④ 클래스별 최근접 연결(게이트 저상 `0.5 m`·사람 `0.8 m`), 위치 중앙값 창 `W = 5` + EMA `α = 0.7`, **3회 탐지 후 발행**[^abaza2026], `5 s` 미관측 시 추적 삭제 → ⑤ Host와 같은 JSON으로 `/semantic_map/cached_objects` 발행(제어기 코드 무변경): `low_obstacle` → `Ch1`(`0.22 m`), `person` → `Ch2`(`0.55 m`)로 Phase 4 4-Ch 정책 입력·CBF(활성 시)·시맨틱 A\*(`enable_semantic_astar_cost` 활성 시)에 반영.
 - **RPi 4 예산**: RPi 4에서 로봇 전체 스택 동시 실행 측정 시 추론+NMS 평균 `289.3 ms`(p95 `301.4 ms`) → 주기 `400 ms`(`2.5 Hz`). `v3` 학습 전 동일 구조 YOLO26n(416, NCNN FP32, 2스레드) 측정값이며, 노드 전체의 로봇 실측은 4단계에서 한다.
 - **학습 (`v3`)**: COCO 사전학습 YOLO26n, `imgsz 416`, 100에폭, SGD `lr0 0.003` 코사인, 배치 32, `close_mosaic 15`, Tesla V100. 데이터 `build_v3_clean`(학습 `6,431` / 검증 `1,573` / 시험 `1,572`장; ORG·쓰러진 사람은 장면 단위 분할, ODSR-IHS는 사진 단위 분할이라 유사 사진이 분할 간에 섞였을 수 있음): ORG 반사 바닥 장애물 마스크 → 상자[^xue2024], Roboflow `ODSR-IHS` 바닥 장애물 4종(신발·양말 제외), Roboflow 쓰러진 사람 2종, ORG·ODSR-IHS 사진의 `yolo26x` 사람 의사 라벨, TB3 빈 복도 91장 배경. 배포 모델은 검증 mAP50-95 최고점 `best.pt`(49에폭)가 실기 무늬 없는 상자 `0/9`·사람 거리 `-17.1%`였으므로 `last.pt`(100에폭)를 채택(시험 AP50 `0.801` vs `best` `0.794`).
 
@@ -936,8 +940,8 @@ source install/setup.bash
 | # | 기기 | 명령 |
 | :-: | :--- | :--- |
 | 1 | RPi 4 | `ros2 launch turtlebot3_bringup robot.launch.py` (또는 `bash scripts/rpi/start_all.sh` / `python3 scripts/rpi/start.py`) |
-| 2 | RPi 4 | `ros2 run camera_ros camera_node --ros-args -p width:=640 -p height:=480 -p format:=BGR888 -p sensor_mode:=1640:1232 -p FrameDurationLimits:="[66666, 66666]" -p jpeg_quality:=70 -p camera_info_url:=file://<ws>/src/disaster_recovery/config/imx219_640x480_fullfov.yaml` (또는 `bash scripts/rpi/start_camera.sh`가 경로 자동 탐색) |
-| 3 | RPi 4 | `ros2 launch disaster_recovery robot_onboard_real.launch.py` (또는 기본 `robot_onboard.launch.py`) |
+| 2 | RPi 4 | `ros2 run camera_ros camera_node --ros-args -p width:=640 -p height:=480 -p format:=BGR888 -p sensor_mode:=1640:1232 -p FrameDurationLimits:="[66666, 66666]" -p jpeg_quality:=70 -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed -p camera_info_url:=file://<ws>/src/disaster_recovery/config/imx219_640x480_fullfov.yaml` (또는 `bash scripts/rpi/start_camera.sh`가 경로 자동 탐색 및 `stream_gate_node` 연동) |
+| 3 | RPi 4 | `ros2 launch disaster_recovery robot_onboard_real.launch.py` (또는 기본 `robot_onboard.launch.py`; 두 launch 모두 `audio_capture_node`·`stream_gate_node` 동시 기동, 단독 실행 시 `ros2 run disaster_recovery stream_gate_node`) |
 | 4 | Host | `ros2 run disaster_recovery web_telemetry_node` (단일 통합 관제 HUD) 또는 `ros2 launch disaster_recovery host_station.launch.py` (`use_rviz:=true` / `use_web_hud:=true`) |
 | 5 | Host | `python3 scripts/host/wasd_teleop.py topic:=/cmd_vel_remote` (또는 `teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd_vel_remote`) |
 | 6 | Host | `ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false` + `ros2 run rviz2 rviz2 -d src/disaster_recovery/config/disaster_cartographer.rviz` |
@@ -946,6 +950,7 @@ source install/setup.bash
 
 ```bash
 ros2 topic echo /recovery/status
+ros2 topic echo /stream_gate/status
 ros2 topic echo /disaster/victim_alert
 ros2 topic echo /disaster/audio_alert
 ```
@@ -967,7 +972,7 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 32스위트 `518/521 passed`)
+### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 33스위트 `527/530 passed`)
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
@@ -993,7 +998,7 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 32개 스위트 (518/521 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 증빙 재작도 2스위트 6/6 포함)
+# 전체 33개 스위트 (527/530 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 증빙 재작도 2스위트 6/6 · 스트림 게이트 1스위트 9/9 포함)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
@@ -1031,6 +1036,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_plot_scenario_routes_atlas.py` *(증빙 재작도)* | **`3/3 PASS`** | 클린 3단계 아틀라스 로더의 저장소 `benchmark_results` 경로 고정·15시나리오 시드 일치 검증 및 시드·잔해 불일치 즉시 거부(`#60`) |
 | `test_replot_learning_curves.py` *(증빙 재작도)* | **`3/3 PASS`** | 저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3` · v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`) |
 | `test_semantic_rl_env.py` | `8/9 passed` | Phase 3 3-Ch 환경 (1건 실패: `test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad`, Phase 4 `train_phase2_v100.py` `load_warm_start` 키 변경 미동기화) |
+| `test_stream_gate.py` *(신규)* | **`9/9 PASS`** | Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`): 첫 Heartbeat 전 전달 · `3.0 s` 단절 차단 · `2.0 s` 안정 복귀 · 플래핑 유지 · 카운터 · `rclpy` raw bytes 바이트 단위 일치 · 출력 QoS(카메라 `BEST_EFFORT 1` · 음성 `RELIABLE 10`) · 단절/복귀 중계 및 YAML 정합(`#62`) |
 
 ---
 
@@ -1076,11 +1082,11 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 ### 6.3 ROS 2 토픽 · 서비스 및 주요 파라미터
 
 <details>
-<summary><strong>ROS 2 토픽 · 서비스 표 (29개) 펼쳐보기</strong></summary>
+<summary><strong>ROS 2 토픽 · 서비스 표 (32개) 펼쳐보기</strong></summary>
 
 | 토픽 | 타입 | 발행 → 구독 |
 | :--- | :--- | :--- |
-| `/heartbeat` | `std_msgs/Header` | host_ai_pipeline → recovery_controller (10 Hz) |
+| `/heartbeat` | `std_msgs/Header` | host_ai_pipeline → recovery_controller, stream_gate_node, onboard_yolo_ncnn_node (10 Hz) |
 | `/host/enable_heartbeat` | `std_msgs/Bool` | web_telemetry_node (`H` 키/킬스위치) → host_ai_pipeline (통신 단절/복구 토글) |
 | `/cmd_vel_remote` | `geometry_msgs/Twist` | teleop, web_telemetry_node (D-Pad) → recovery_controller |
 | `/cmd_vel` | `geometry_msgs/Twist` | recovery_controller, aruco_docking → turtlebot3_node, web_telemetry_node |
@@ -1092,11 +1098,14 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `/gas/voltage` | `std_msgs/Float32` | gas_sensor_node → (모니터링) MQ-2 출력 전압 |
 | `/gas/rs_ro` | `std_msgs/Float32` | gas_sensor_node → (모니터링) 데이터시트 ppm 곡선용 Rs/Ro |
 | `/gas/sensor_ok` | `std_msgs/Bool` | gas_sensor_node → (모니터링) I2C 읽기 실패 시 false |
-| `/camera/image_raw` | `sensor_msgs/Image` | camera_ros / v4l2_camera → aruco_docking, blackbox |
-| `/camera/image_raw/compressed` | `sensor_msgs/CompressedImage` | image_transport → host_ai_pipeline (BEST_EFFORT, depth 1, JPEG q=70) |
+| `/camera/image_raw` | `sensor_msgs/Image` | camera_ros / v4l2_camera → aruco_docking, blackbox (로봇 내부용, 게이트 미경유) |
+| `/robot_local/camera/image_raw/compressed` | `sensor_msgs/CompressedImage` | camera_ros (`-r` 리매핑) → stream_gate_node, onboard_yolo_ncnn_node (로봇 내부용, JPEG q=70) |
+| `/camera/image_raw/compressed` | `sensor_msgs/CompressedImage` | stream_gate_node → host_ai_pipeline (BEST_EFFORT, KEEP_LAST 1, raw bytes 중계 · 단절 시 차단) |
 | `/camera/camera_info` | `sensor_msgs/CameraInfo` | camera_ros (`imx219_640x480_fullfov.yaml`) → aruco_docking, semantic_map_node |
 | `/detection/image` | `sensor_msgs/Image` | host_ai_pipeline → RViz2, web_telemetry_node (`/video/yolo` MJPEG) |
-| `/audio/raw` | `std_msgs/UInt8MultiArray` | audio_capture_node → host_ai_pipeline (48 kHz S16_LE mono, 0.5 s/msg) |
+| `/robot_local/audio/raw` | `std_msgs/UInt8MultiArray` | audio_capture_node → stream_gate_node (로봇 내부용, 48 kHz S16_LE mono, 0.5 s/msg) |
+| `/audio/raw` | `std_msgs/UInt8MultiArray` | stream_gate_node → host_ai_pipeline (RELIABLE, KEEP_LAST 10, raw bytes 중계 · 단절 시 차단) |
+| `/stream_gate/status` | `std_msgs/String` | stream_gate_node → (모니터링, 1 Hz JSON: 상태 · 스트림별 전달/폐기 메시지 수와 바이트 수) |
 | `/aruco/debug_image` | `sensor_msgs/Image` | aruco_docking → (모니터링) |
 | `/aruco/dock_trigger` | `std_msgs/Bool` | recovery_controller → aruco_docking (`True`: 도킹 개시 / `False`: 즉시 취소·정지) |
 | `/aruco/dock_complete` | `std_msgs/Bool` | aruco_docking → recovery_controller (도킹 상태 외 지연 메시지 무시) |
@@ -1153,7 +1162,8 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `alpha_max_step_base` / `alpha_max_step_sem_gain` / `alpha_valve_deadband` | `0.15` / `0.10` / `0.02` | RL 블렌딩 슬루율 기본/시맨틱 가산 및 불감대 |
 | `use_aruco_docking` / `aruco_docking_timeout_sec` / `search_timeout_sec` | false (실차·폴백 `true`) / 12.0 / 10.0 | ArUco 도킹 전환 / 제어기 2차 타임아웃 / 마커 탐색 타임아웃 |
 | `marker_size_m` / `target_dock_dist_m` / `camera_rotation_deg` | **`0.10`** (시뮬·실차 통일, `10.0 cm`) / 0.20 / 270 (폴백 `0`) | ArUco 마커 크기 / 목표 정지 거리 / 카메라 회전 보정 |
-| `alsa_device` / `sample_rate` / `chunk_duration_sec` | `plughw:1,0` / 48000 / 0.5 | USB 마이크 장치 / 샘플레이트 / `/audio/raw` 청크 길이 |
+| `alsa_device` / `sample_rate` / `chunk_duration_sec` / `audio_topic` | `plughw:1,0` / 48000 / 0.5 / `/robot_local/audio/raw` | USB 마이크 장치 / 샘플레이트 / 청크 길이 / 내부 음성 토픽 |
+| `stream_gate_node`: `heartbeat_timeout_s` / `failback_stable_s` / `failback_max_gap_s` | `3.0` / `2.0` / `0.5` | Wi-Fi 송신 게이트 단절 판정 / 복귀 안정 시간 / 최대 Heartbeat 간격 (`#62`) |
 
 Host AI 파라미터 (`host_ai_pipeline` 기본값): `yolo_max_fps=15.0`, `whisper_device='cuda'`, `whisper_compute_type='int8'`, `audio_sample_rate=48000`, `sample_rate_hz=16000`, `audio_buffer_sec=2.0`(50% 중첩), `voice_activity_threshold=0.012`(RMS).  
 시맨틱 매핑 파라미터 상세(`cluster_radius_m=0.45`, `ch1_obstacle_radius_m=0.22`, `ch2_hazard_radius_m=0.55` 등): [`config/semantic_map_params.yaml`](src/disaster_recovery/config/semantic_map_params.yaml) · 실차 프로파일: [`config/recovery_params_real.yaml`](src/disaster_recovery/config/recovery_params_real.yaml).
@@ -1177,7 +1187,7 @@ Host AI 파라미터 (`host_ai_pipeline` 기본값): `yolo_max_fps=15.0`, `whisp
 2. **`dynamic_gauntlet` 전역 시뮬레이션 시각(`t_sim`) 비초기화 표본 분산**: Gazebo 동적 장애물 플러그인이 에피소드 간 전역 `t_sim` 위상을 리셋하지 않아 동일 시드라도 실행 시점의 동적 기둥 초기 위상에 따른 표본 분산이 존재한다.
 3. **CV+Harmonic IMM의 비주기·의도 기반 보행자 한계**: 현재 2-모델 IMM은 등속 직선(CV)과 1D 조화왕복(Harmonic) 운동학에 최적화되어 있어, 급정지·급선회·사회적 상호작용을 포함하는 비주기적·의도 기반 보행자 예측에는 한계가 있다.
 4. **로봇 최대 속도 대비 `2.8-3.0배` 초고속 장애물 물리 한계**: TurtleBot3 Burger 최대 선속도(`0.15-0.20 m/s`) 대비 `2.8-3.0배` 이상 고속 접근하는 동적 장애물에서는 기구학·제동 거리 제약으로 CBF-QP와 시공간 스케줄러만으로는 물리적 회피 한계가 발생한다.
-5. **하드웨어·운용 잔여 항목**: 도킹 기하 가정(출발 위치 정면 벽 마커), MQ-2 실물 미결선(`gas_stale_triggers_recovery: false`), 블랙박스 Wi-Fi 스트리밍 차단 미구현, 통신 단절 이후 신규 등장 조난자의 Host YOLO 비전 탐지 불가 → RPi 4 CPU 온보드 YOLO26n 비상 탐지 노드 구현(`#55`·`#56`·`#59`, [설계 문서](docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md); 설계값: NCNN FP32 416, `2.5 Hz`·SoC `76 °C` 이상 `1.5 Hz`, Heartbeat `3.0 s` 단절 시 발행 시작·`2.0 s` 안정 복귀 시 중지, 3회 탐지 후 캐시 반영, 최대 `3.0 m`)[^xue2024][^stopel2026][^abaza2026]. 잔여: 실차 4단계 라이브 검증 미실시, 로봇 launch 미연결·RPi 모델 미배치(`model_dir: ""` → 노드 비활성), 제어기 캐시의 온보드 탐지 만료 미구현(오탐이 시행 종료까지 잔존). NPU/Hailo는 더 높은 탐지 주기가 필요할 때의 선택지.
+5. **하드웨어·운용 잔여 항목**: 도킹 기하 가정(출발 위치 정면 벽 마커), MQ-2 실물 미결선(`gas_stale_triggers_recovery: false`), Wi-Fi 영상·음성 송신 차단(`stream_gate_node` `#62` 구현 완료: `FailoverSupervisor` `3.0 s` 단절 차단·`2.0 s` 안정 복귀, raw bytes 무버퍼 중계, DDS lease 만료 전[Fast DDS 기본 `20 s` · Cyclone 기본 `10 s`] 및 약한 링크 구간 대역폭 보호; **실차 미검증** — `wlan0` 송신량·약한 링크 지연 비교·RPi `camera_ros` 리매핑 확인 대기), 통신 단절 이후 신규 등장 조난자의 Host YOLO 비전 탐지 불가 → RPi 4 CPU 온보드 YOLO26n 비상 탐지 노드 구현(`#55`·`#56`·`#59`, [설계 문서](docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md); 설계값: NCNN FP32 416, `2.5 Hz`·SoC `76 °C` 이상 `1.5 Hz`, Heartbeat `3.0 s` 단절 시 발행 시작·`2.0 s` 안정 복귀 시 중지, 3회 탐지 후 캐시 반영, 최대 `3.0 m`)[^xue2024][^stopel2026][^abaza2026]. 잔여: 실차 4단계 라이브 검증 미실시, 로봇 launch 미연결·RPi 모델 미배치(`model_dir: ""` → 노드 비활성), 제어기 캐시의 온보드 탐지 만료 미구현(오탐이 시행 종료까지 잔존). NPU/Hailo는 더 높은 탐지 주기가 필요할 때의 선택지.
 
 ### 최신 Phase 4 · 실주행 핵심 해결 이슈 (상위 7건 / 전체 33건)
 
@@ -1287,12 +1297,12 @@ disaster_recovery_ws/
 │   ├── dataset/                         # 온보드 YOLO26n 데이터셋 도구 (TB3 프레임 수집 · ORG 마스크 변환 · disaster_416 병합)
 │   ├── yolo/                            # 온보드 YOLO26n 학습(416, SGD) · FP32 NCNN 내보내기 · 출력·빈 장면 오탐 검사 · 3단계 카메라 외부 파라미터 맞춤(`fit_camera_extrinsics.py`) · 수집 세션 재생(`replay_onboard_pipeline.py`)
 │   └── rpi/                             # RPi 4 온보드 실행·보조 스크립트
-│       ├── start.py / stop.py           # 로봇 단독 올인원 기동 / 종료 스크립트 (Full-FOV 1640:1232 · camera_info_url · 10.0 cm 마커)
-│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232 @ 15 FPS, JPEG q=70) + 복귀 패키지 일괄 실행/종료
-│       ├── start_camera.sh              # camera_ros (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, camera_info_url 자동 연동)
-│       ├── start_audio.sh               # AB13X USB 마이크 캡처 노드
+│       ├── start.py / stop.py           # 로봇 단독 올인원 기동 / 종료 스크립트 (Full-FOV 1640:1232 · camera_info_url · 카메라 리매핑 · stream_gate_node · 10.0 cm 마커)
+│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232 @ 15 FPS, JPEG q=70, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 포함) 일괄 실행/종료
+│       ├── start_camera.sh              # camera_ros (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local 리매핑 + stream_gate_node 연동)
+│       ├── start_audio.sh               # AB13X USB 마이크 캡처 노드 (/robot_local/audio/raw + stream_gate_node 연동)
 │       ├── aruco_detector.py            # ArUco 3D 포즈 추정 (기본 10.0 cm) & 웹 스트리밍 보조 스크립트
-│       ├── audio_capture_node.py        # 단독 실행용 USB 마이크 캡처 노드
+│       ├── audio_capture_node.py        # 단독 실행용 USB 마이크 캡처 노드 (/robot_local/audio/raw)
 │       └── generate_marker.py           # ArUco 마커 이미지 생성기
 ├── docs/
 │   ├── DISASTER_RECOVERY_GUIDEBOOK.md   # 종합 설계 문서
@@ -1341,8 +1351,8 @@ disaster_recovery_ws/
     │   └── disaster_station.rviz        # AI 영상(`/detection/image`)·시맨틱 마커 포함 관제용 RViz2 레이아웃
     ├── launch/
     │   ├── disaster_world.launch.py     # 다중 재난 월드 + 커스텀 버거 모델 스폰 런치
-    │   ├── robot_onboard.launch.py      # RPi 4 온보드 기본 런치 (recovery / aruco / gas / blackbox / audio)
-    │   ├── robot_onboard_real.launch.py # 실물 TurtleBot3 Burger(Track B, 10 cm ArUco) 전용 온보드 런치
+    │   ├── robot_onboard.launch.py      # RPi 4 온보드 기본 런치 (recovery / aruco / gas / blackbox / audio / stream_gate)
+    │   ├── robot_onboard_real.launch.py # 실물 TurtleBot3 Burger(Track B, 10 cm ArUco, stream_gate 포함) 전용 온보드 런치
     │   └── host_station.launch.py       # Host PC (AI 파이프라인 · semantic_map_node · use_rviz · use_web_hud)
     ├── models/turtlebot3_burger/        # LiDAR <visualize>true</visualize> 및 카메라 포함 SDF
     ├── web/
@@ -1374,8 +1384,10 @@ disaster_recovery_ws/
     │   ├── web_telemetry_node.py        # 통합 웹 관제 브리지 노드 (`http://localhost:8080`, host_station+Cartographer 자동 기동, SSE/MJPEG/D-Pad)
     │   ├── gas_sensor_node.py           # ADS1115 → EMA → /gas/level
     │   ├── ads1115_mq2.py               # ADS1115 드라이버 + MQ-2 계산 (ROS 비의존)
-    │   ├── blackbox_recorder.py         # MicroSD 영상·CSV 기록
-    │   └── audio_capture_node.py        # arecord → /audio/raw
+    │   ├── blackbox_recorder.py         # MicroSD 영상(/camera/image_raw)·CSV 기록 (Wi-Fi 송신 차단은 stream_gate_node 담당)
+    │   ├── stream_gate_core.py          # Wi-Fi 송신 게이트 순수 상태 머신·카운터 (FailoverSupervisor 재사용, ROS 비의존)
+    │   ├── stream_gate_node.py          # Wi-Fi 송신 게이트 노드 (/robot_local/* → raw bytes 중계·차단, /stream_gate/status 1 Hz)
+    │   └── audio_capture_node.py        # arecord → /robot_local/audio/raw (stream_gate_node 중계)
     └── test/
         ├── test_ads1115_mq2.py          # ADS1115/MQ-2 단위 테스트 (8/8 PASS)
         ├── test_cbf_safety_shield.py    # 2-Circle Soft CBF-QP · mq2_escape · 초근접 클램프 · NaN·inf 안전 정지 · 가중치/경계 검사 · 분할 전 특성화 테스트 (107/108 passed)
@@ -1408,7 +1420,8 @@ disaster_recovery_ws/
         ├── test_scan_range_validity.py  # LaserScan 유효 범위(REP 117): 제어기 범위 초과 → +inf · 연기 모델 불변 · 블랙박스 최솟값 테스트 (10/10 PASS)
         ├── test_semantic_controller.py  # 1ch/3ch/4ch ONNX 자동 판별, 시맨틱 캐시, 스위치 테스트 (4/4 PASS)
         ├── test_semantic_mapper.py      # 단안-LiDAR 투영, Eq.3 보정, Alg.1/2, intrinsics 스케일링 테스트 (18/18 PASS)
-        └── test_semantic_rl_env.py      # 3ch 관측 공간, Modality Dropout 테스트 (8/9 passed)
+        ├── test_semantic_rl_env.py      # 3ch 관측 공간, Modality Dropout 테스트 (8/9 passed)
+        └── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·rclpy 바이트 일치·QoS·단절/복귀·YAML 정합 테스트 (9/9 PASS)
 ```
 
 </details>
@@ -1439,7 +1452,7 @@ disaster_recovery_ws/
 | | [RPi 4 실기 ONNX 지연 벤치마크](benchmark_results/rpi4_onnx_latency_benchmark.json) | Raspberry Pi 4 Model B Rev 1.4 (`onnxruntime 1.19.2`) 실측 지연 JSON (`threads=1`: `2.405 ms`) |
 | | [통합 웹 관제 브리지 노드](src/disaster_recovery/disaster_recovery/web_telemetry_node.py) | `http://localhost:8080` 웹 HUD ([`phase4_telemetry_hud.html`](src/disaster_recovery/web/phase4_telemetry_hud.html)) · 단일 명령 자동 기동 |
 | **⑤ 이력·아카이브** | [변경 이력 (CHANGELOG)](CHANGELOG.md) | 2026-11-05 부터 누적 패치노트 |
-| | [트러블슈팅 총정리](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md) | `#01` - `#60` 시도 내역 통합 |
+| | [트러블슈팅 총정리](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md) | `#01` - `#60`·`#62` 시도 내역 통합 (`#61` 예약) |
 | | [붕괴건물 15회 분석 (초기)](docs/붕괴건물_15회_자율복귀_벤치마크_분석보고서.md) | 2026-11-13 초기 실패 원인 진단 |
 | **⑥ 지식재산권** | [선행 특허 분석](docs/PATENT_ANALYSIS_AND_PRIOR_ART.md) | 선행 특허 · 진보성 분석 (v3.0) |
 
