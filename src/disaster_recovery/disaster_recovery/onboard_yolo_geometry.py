@@ -5,7 +5,8 @@ plane z = 0 of base_footprint (x forward, y left, z up). Free of ROS: numpy, cv2
 
 The camera frame here is x forward, y left, z up; a pixel's normalised coordinates (x_n right, y_n down) give the
 direction d0 = (1, -x_n, -y_n). Pitch tilts the camera down (R_y maps (1, 0, 0) to (cos, 0, -sin)), yaw turns it
-left (R_z). With the lens at C = (offset_x, offset_y, height), the floor is reached at t = height / (-d_z).
+left (R_z), and roll turns it clockwise looking along +x (R_x, so R = R_z @ R_y @ R_x). With the lens at
+C = (offset_x, offset_y, height), the floor is reached at t = height / (-d_z).
 At h = 0.14 m one pixel of the bottom row is about 1.4 cm at 1 m, 5.4 cm at 2 m and 12 cm at 3 m, so the range
 guard stops at 3.0 m and a ray must point at least 1 degree below the horizon.
 The robot's camera is mounted sideways (#18). Like the Host (host_ai_pipeline.rotate_image, rotation_angle 270), the
@@ -24,12 +25,16 @@ from disaster_recovery.semantic_mapper_core import CameraIntrinsics
 
 @dataclass(frozen=True)
 class CameraExtrinsics:
-    """Lens pose in base_footprint: height above the floor, downward pitch, leftward yaw and the lens offset."""
+    """Lens pose in base_footprint: height above the floor, downward pitch, leftward yaw, offset and roll.
+
+    Positive roll_deg rotates the camera clockwise looking forward along +x (R = R_z(yaw) @ R_y(pitch) @ R_x(roll)).
+    """
     height_m: float
     pitch_deg: float
     yaw_deg: float = 0.0
     offset_x_m: float = 0.04
     offset_y_m: float = 0.0
+    roll_deg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -49,11 +54,16 @@ class GroundPoint:
     truncated: bool
 
 
-def _rotation(pitch_deg: float, yaw_deg: float) -> np.ndarray:
+def _rotation(pitch_deg: float, yaw_deg: float, roll_deg: float = 0.0) -> np.ndarray:
     p, y = math.radians(pitch_deg), math.radians(yaw_deg)
     r_y = np.array([[math.cos(p), 0.0, math.sin(p)], [0.0, 1.0, 0.0], [-math.sin(p), 0.0, math.cos(p)]])
     r_z = np.array([[math.cos(y), -math.sin(y), 0.0], [math.sin(y), math.cos(y), 0.0], [0.0, 0.0, 1.0]])
-    return r_z @ r_y
+    rot = r_z @ r_y
+    if roll_deg == 0.0:
+        return rot
+    r = math.radians(roll_deg)
+    r_x = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(r), -math.sin(r)], [0.0, math.sin(r), math.cos(r)]])
+    return rot @ r_x
 
 
 class GroundProjector:
@@ -72,7 +82,7 @@ class GroundProjector:
         self.has_distortion = bool(np.any(self.dist != 0.0))
         self.extrinsics = extrinsics
         self.guards = guards
-        self._rot = _rotation(extrinsics.pitch_deg, extrinsics.yaw_deg)
+        self._rot = _rotation(extrinsics.pitch_deg, extrinsics.yaw_deg, extrinsics.roll_deg)
         self._lens = np.array([extrinsics.offset_x_m, extrinsics.offset_y_m, extrinsics.height_m])
 
     def _intrinsics_for(self, image_w: int, image_h: int) -> CameraIntrinsics:

@@ -281,6 +281,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--camera-height", type=float, default=None, help="override camera_height_m")
     ap.add_argument("--camera-pitch", type=float, default=None, help="override camera_pitch_deg")
     ap.add_argument("--camera-yaw", type=float, default=None, help="override camera_yaw_deg")
+    ap.add_argument("--camera-roll", type=float, default=None, help="override camera_roll_deg")
     ap.add_argument("--offset-x", type=float, default=None, help="override camera_offset_x_m")
     ap.add_argument("--offset-y", type=float, default=None, help="override camera_offset_y_m")
     ap.add_argument("--rotation", type=int, default=None, choices=geo.ROTATIONS,
@@ -294,10 +295,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         p = dict(yaml.safe_load(f)["onboard_yolo_ncnn_node"]["ros__parameters"])
     for key, value in (("conf_thres", args.conf), ("rate_hz", args.rate), ("num_threads", args.threads),
                        ("camera_height_m", args.camera_height), ("camera_pitch_deg", args.camera_pitch),
-                       ("camera_yaw_deg", args.camera_yaw), ("camera_offset_x_m", args.offset_x),
-                       ("camera_offset_y_m", args.offset_y), ("rotation_angle", args.rotation)):
+                       ("camera_yaw_deg", args.camera_yaw), ("camera_roll_deg", args.camera_roll),
+                       ("camera_offset_x_m", args.offset_x), ("camera_offset_y_m", args.offset_y),
+                       ("rotation_angle", args.rotation)):
         if value is not None:
             p[key] = value
+    p.setdefault("camera_roll_deg", 0.0)
     if not float(p["camera_height_m"]) > 0.0:
         raise SystemExit("camera_height_m is not calibrated (<= 0): pass --camera-height or a fitted params YAML")
 
@@ -308,7 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         [float(c) for c in p["dist_coeffs"]],
         geo.CameraExtrinsics(height_m=float(p["camera_height_m"]), pitch_deg=float(p["camera_pitch_deg"]),
                              yaw_deg=float(p["camera_yaw_deg"]), offset_x_m=float(p["camera_offset_x_m"]),
-                             offset_y_m=float(p["camera_offset_y_m"])),
+                             offset_y_m=float(p["camera_offset_y_m"]), roll_deg=float(p["camera_roll_deg"])),
         geo.GroundGuards(min_depression_deg=float(p["min_depression_deg"]), min_range_m=float(p["min_range_m"]),
                          max_range_m=float(p["max_range_m"]), bottom_margin_px=int(p["bottom_margin_px"])),
         rotation_deg=rotation)
@@ -329,7 +332,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     summary.update({"session": os.path.basename(os.path.normpath(args.session)), "rate_hz": float(p["rate_hz"]),
                     "conf_thres": float(p["conf_thres"]), "rotation_angle": rotation,
                     "extrinsics": {k: float(p[k]) for k in ("camera_height_m", "camera_pitch_deg", "camera_yaw_deg",
-                                                            "camera_offset_x_m", "camera_offset_y_m")}})
+                                                            "camera_roll_deg", "camera_offset_x_m",
+                                                            "camera_offset_y_m")}})
     write_outputs(args.out_dir, frames, timeline, summary, rotation_deg=rotation)
     print(json.dumps(summary, indent=2))
     return 0

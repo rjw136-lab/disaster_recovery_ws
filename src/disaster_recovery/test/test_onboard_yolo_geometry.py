@@ -194,3 +194,52 @@ def test_pixel_of_ground_point_rejects_behind_camera():
         proj.pixel_of_ground_point(-1.0, 0.0, W, H)
     with pytest.raises(ValueError):
         proj.pixel_of_ground_point(0.04, 0.0, W, H)
+
+
+def test_roll_zero_is_bitwise_identical_and_sign_is_right_handed():
+    """roll_deg=0.0 must be bit-for-bit identical to R_z @ R_y; positive roll rotates clockwise looking forward."""
+    p, y = math.radians(5.5), math.radians(-1.2)
+    r_y = np.array([[math.cos(p), 0.0, math.sin(p)], [0.0, 1.0, 0.0], [-math.sin(p), 0.0, math.cos(p)]])
+    r_z = np.array([[math.cos(y), -math.sin(y), 0.0], [math.sin(y), math.cos(y), 0.0], [0.0, 0.0, 1.0]])
+    expected_rot = r_z @ r_y
+
+    ext0 = CameraExtrinsics(height_m=0.14, pitch_deg=5.5, yaw_deg=-1.2, roll_deg=0.0, offset_x_m=0.04)
+    proj0 = GroundProjector(K, [0.0] * 5, ext0, GroundGuards())
+    assert np.array_equal(proj0._rot, expected_rot)
+
+    # Positive roll about +x (forward): camera tilts clockwise looking ahead, so a level floor seam tilts up on the
+    # right (smaller v for y < 0) and down on the left (larger v for y > 0).
+    ext_pos = CameraExtrinsics(height_m=0.14, pitch_deg=6.0, yaw_deg=0.0, roll_deg=2.0, offset_x_m=0.04)
+    proj_pos = GroundProjector(K, [0.0] * 5, ext_pos, GroundGuards())
+    _, v_left = proj_pos.pixel_of_ground_point(1.2, 0.3, W, H)
+    _, v_right = proj_pos.pixel_of_ground_point(1.2, -0.3, W, H)
+    assert v_left > v_right
+
+    # Negative roll (-1.0 deg): opposite slope (matches raw camera tilted CCW looking ahead).
+    ext_neg = CameraExtrinsics(height_m=0.14, pitch_deg=6.0, yaw_deg=-0.5, roll_deg=-1.0, offset_x_m=0.04)
+    proj_neg = GroundProjector(K, [0.0] * 5, ext_neg, GroundGuards())
+    _, v_left_n = proj_neg.pixel_of_ground_point(1.2, 0.3, W, H)
+    _, v_right_n = proj_neg.pixel_of_ground_point(1.2, -0.3, W, H)
+    assert v_right_n > v_left_n
+
+
+def test_round_trip_with_roll_distortion_and_270_rotation():
+    """Round-trip project_pixel <-> pixel_of_ground_point holds with roll=-1 deg, distortion and 270 deg rotation."""
+    import cv2
+    from disaster_recovery.onboard_yolo_geometry import rotate_camera
+
+    dist = [-0.18, 0.04, 0.001, -0.0006, 0.005]
+    ext = CameraExtrinsics(height_m=0.112, pitch_deg=5.75, yaw_deg=-0.5, roll_deg=-1.0,
+                           offset_x_m=0.10, offset_y_m=-0.0115)
+    proj = GroundProjector(K, dist, ext, GroundGuards(), rotation_deg=270)
+    k_up, dist_up = rotate_camera(K, dist, 270)
+    cam = np.array([[k_up.fx, 0.0, k_up.cx], [0.0, k_up.fy, k_up.cy], [0.0, 0.0, 1.0]])
+
+    for x, y in [(0.6, 0.0), (1.2, 0.3), (1.2, -0.3), (1.8, 0.3), (1.8, -0.3)]:
+        u_ideal, v_ideal = proj.pixel_of_ground_point(x, y, k_up.width, k_up.height)
+        pts = np.array([[(u_ideal - k_up.cx) / k_up.fx, (v_ideal - k_up.cy) / k_up.fy, 1.0]])
+        distorted, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), cam, np.asarray(dist_up, dtype=np.float64))
+        u_d, v_d = float(distorted[0, 0, 0]), float(distorted[0, 0, 1])
+        pt, reason = proj.project_pixel(u_d, v_d, k_up.width, k_up.height)
+        assert reason == '' and pt is not None, (x, y, reason)
+        assert pt.x == pytest.approx(x, abs=1e-5) and pt.y == pytest.approx(y, abs=1e-5)

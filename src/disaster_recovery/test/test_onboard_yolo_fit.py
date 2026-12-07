@@ -156,3 +156,49 @@ def test_cli_fails_when_over_3cm_or_no_near_marks(tmp_path):
     out_few = tmp_path / 'few.json'
     assert fit.main(['--marks', str(few_csv), '--rotation', '0', '--json', str(out_few)]) == 1
     assert json.loads(out_few.read_text())['pass'] is False
+
+
+def test_fit_recovers_known_extrinsics_with_roll():
+    """Fit must recover all 4 parameters (height, pitch, yaw, roll) with roll accurate within 1e-3 deg."""
+    true_roll = CameraExtrinsics(height_m=0.111, pitch_deg=5.75, yaw_deg=-0.5, roll_deg=-1.0,
+                                 offset_x_m=0.10, offset_y_m=-0.0115)
+    proj = GroundProjector(K, DIST, true_roll, GroundGuards())
+    marks = [(*proj.pixel_of_ground_point(x, y, K.width, K.height), x, y) for x, y in TAPE]
+    ext, residuals = fit.fit_extrinsics(marks, K, DIST, offset_x_m=0.10, offset_y_m=-0.0115)
+    assert ext.height_m == pytest.approx(true_roll.height_m, abs=1e-4)
+    assert ext.pitch_deg == pytest.approx(true_roll.pitch_deg, abs=1e-3)
+    assert ext.yaw_deg == pytest.approx(true_roll.yaw_deg, abs=1e-3)
+    assert ext.roll_deg == pytest.approx(true_roll.roll_deg, abs=1e-3)
+    assert float(np.max(residuals)) < 1e-6
+
+
+def test_fit_cli_recovers_roll_with_distortion_and_270_rotation(tmp_path):
+    """CLI must recover (h, pitch, yaw, roll) and write camera_roll_deg under distortion + 270 deg rotation."""
+    import yaml
+
+    dist = [-0.21, 0.05, 0.0012, -0.0007, 0.01]
+    true_roll = CameraExtrinsics(height_m=0.111, pitch_deg=5.75, yaw_deg=-0.5, roll_deg=-1.0,
+                                 offset_x_m=0.10, offset_y_m=-0.0115)
+    k_up, dist_up = rotate_camera(K, dist, 270)
+    proj = GroundProjector(k_up, dist_up, true_roll, GroundGuards())
+    rows = []
+    for x, y in TAPE:
+        ur, vr = fit._reprojected_pixel(proj, x, y, k_up, dist_up)
+        u, v = unrotate_point(ur, vr, K.width, K.height, 270)
+        rows.append(f'{u:.6f},{v:.6f},{x},{y}')
+    marks = tmp_path / 'tape_roll.csv'
+    marks.write_text('u,v,x_m,y_m\n' + '\n'.join(rows) + '\n')
+    with open(fit.DEFAULT_PARAMS, encoding='utf-8') as f:
+        params = yaml.safe_load(f)
+    params['onboard_yolo_ncnn_node']['ros__parameters']['dist_coeffs'] = dist
+    params_path = tmp_path / 'params.yaml'
+    params_path.write_text(yaml.safe_dump(params))
+    out = tmp_path / 'fit_roll.json'
+    assert fit.main(['--marks', str(marks), '--params-yaml', str(params_path), '--json', str(out),
+                     '--offset-x', '0.10', '--offset-y', '-0.0115']) == 0
+    doc = json.loads(out.read_text())
+    assert doc['pass'] is True
+    assert doc['camera_height_m'] == pytest.approx(true_roll.height_m, abs=1e-4)
+    assert doc['camera_pitch_deg'] == pytest.approx(true_roll.pitch_deg, abs=1e-3)
+    assert doc['camera_yaw_deg'] == pytest.approx(true_roll.yaw_deg, abs=1e-3)
+    assert doc['camera_roll_deg'] == pytest.approx(true_roll.roll_deg, abs=1e-3)

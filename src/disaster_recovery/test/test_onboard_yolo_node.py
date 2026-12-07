@@ -433,3 +433,42 @@ def test_contract_ch2_person_and_nonzero_corr_se2(ros):
     x, y, r = ch2[0]
     assert x == pytest.approx(1.0, abs=0.02) and y == pytest.approx(-0.5 + 2.04, abs=0.02)
     assert r == pytest.approx(0.55)
+
+
+def test_node_reads_camera_roll_deg_from_yaml(tmp_path):
+    """OnboardYoloNode must read camera_roll_deg from a ROS params YAML and reflect it in GroundProjector."""
+    from disaster_recovery.onboard_yolo_geometry import CameraExtrinsics, GroundGuards, GroundProjector
+    from disaster_recovery.semantic_mapper_core import CameraIntrinsics
+
+    yaml_src = os.path.join(_PKG, 'config', 'onboard_yolo_params.yaml')
+    with open(yaml_src, encoding='utf-8') as f:
+        doc = yaml.safe_load(f)
+    p = doc['onboard_yolo_ncnn_node']['ros__parameters']
+    assert 'camera_roll_deg' in p
+    p['camera_height_m'] = 0.14
+    p['camera_pitch_deg'] = 4.0
+    p['camera_yaw_deg'] = 0.0
+    p['camera_roll_deg'] = -2.0
+    p['rotation_angle'] = 0
+    params_path = tmp_path / 'roll_params.yaml'
+    params_path.write_text(yaml.safe_dump(doc))
+
+    rclpy.init(args=['--ros-args', '--params-file', str(params_path)])
+    node = None
+    try:
+        node = OnboardYoloNode(detector_factory=lambda model_dir, threads: FakeDetector(),
+                               pose_provider=lambda: (0.0, 0.0, 0.0))
+        assert node.state == 'IDLE'
+        assert node._projector.extrinsics.roll_deg == pytest.approx(-2.0)
+        k = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
+        ext = CameraExtrinsics(height_m=0.14, pitch_deg=4.0, yaw_deg=0.0, roll_deg=-2.0,
+                               offset_x_m=float(p['camera_offset_x_m']), offset_y_m=float(p['camera_offset_y_m']))
+        expected, _ = GroundProjector(k, [0.0] * 5, ext, GroundGuards()).project_pixel(480.0, 300.0, 640, 480)
+        got, reason = node._projector.project_pixel(480.0, 300.0, 640, 480)
+        assert reason == '' and expected is not None and got is not None
+        assert got.x == pytest.approx(expected.x, abs=1e-6)
+        assert got.y == pytest.approx(expected.y, abs=1e-6)
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown()

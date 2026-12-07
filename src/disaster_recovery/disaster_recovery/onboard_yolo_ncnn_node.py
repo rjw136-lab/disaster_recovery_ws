@@ -105,6 +105,7 @@ PARAM_DEFAULTS: Dict[str, Any] = {
     'camera_height_m': 0.0,
     'camera_pitch_deg': 0.0,
     'camera_yaw_deg': 0.0,
+    'camera_roll_deg': 0.0,
     'camera_offset_x_m': 0.04,
     'camera_offset_y_m': 0.0,
     'min_depression_deg': 1.0,
@@ -223,7 +224,7 @@ class OnboardYoloNode(Node):
             [float(c) for c in p['dist_coeffs']],
             CameraExtrinsics(height_m=float(p['camera_height_m']), pitch_deg=float(p['camera_pitch_deg']),
                              yaw_deg=float(p['camera_yaw_deg']), offset_x_m=float(p['camera_offset_x_m']),
-                             offset_y_m=float(p['camera_offset_y_m'])),
+                             offset_y_m=float(p['camera_offset_y_m']), roll_deg=float(p['camera_roll_deg'])),
             GroundGuards(min_depression_deg=float(p['min_depression_deg']), min_range_m=float(p['min_range_m']),
                          max_range_m=float(p['max_range_m']), bottom_margin_px=int(p['bottom_margin_px'])),
             rotation_deg=rot_for_proj)
@@ -250,7 +251,8 @@ class OnboardYoloNode(Node):
         self.create_timer(0.1, self._tick)
         self.get_logger().info(
             f"onboard YOLO ready (IDLE): rate {self._rate_hz} Hz, conf {p['conf_thres']}, "
-            f"camera h {p['camera_height_m']} m pitch {p['camera_pitch_deg']} deg")
+            f"camera h {p['camera_height_m']} m pitch {p['camera_pitch_deg']} yaw {p['camera_yaw_deg']} "
+            f"roll {p['camera_roll_deg']} deg")
 
     def destroy_node(self) -> bool:
         if self._worker is not None:

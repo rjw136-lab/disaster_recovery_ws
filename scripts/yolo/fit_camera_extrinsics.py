@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fit the camera's height, pitch and yaw from floor tape marks (onboard YOLO26n stage 3, #56, design §7).
+"""Fit the camera's height, pitch, yaw and roll from floor tape marks (onboard YOLO26n stage 3, #56, design §7).
 
 Input: a CSV with one row per tape mark, columns u,v (the tape centre in the photo, pixels) and x_m,y_m (where the
 tape is, in base_footprint: metres ahead of and to the left of the wheel axle centre). The lens offset ahead of the
@@ -45,7 +45,7 @@ PASS_WITHIN_M = 2.0
 DEFAULT_PARAMS = os.path.join(_PKG, "config", "onboard_yolo_params.yaml")
 # Guards wide open while fitting: the node's guards are about detections, not about tape marks.
 _FIT_GUARDS = geo.GroundGuards(min_depression_deg=1e-6, min_range_m=0.0, max_range_m=1e6, bottom_margin_px=0)
-_STEPS = np.array([1e-6, 1e-5, 1e-5])  # numerical Jacobian steps: metres, degrees, degrees
+_STEPS = np.array([1e-6, 1e-5, 1e-5, 1e-5])  # numerical Jacobian steps: metres, degrees, degrees, degrees
 
 
 def load_marks(csv_path: str) -> List[Mark]:
@@ -64,7 +64,7 @@ def load_marks(csv_path: str) -> List[Mark]:
 def _projector(theta: np.ndarray, intrinsics: CameraIntrinsics, dist: Sequence[float], offset_x_m: float,
                offset_y_m: float) -> geo.GroundProjector:
     ext = geo.CameraExtrinsics(height_m=float(theta[0]), pitch_deg=float(theta[1]), yaw_deg=float(theta[2]),
-                               offset_x_m=offset_x_m, offset_y_m=offset_y_m)
+                               offset_x_m=offset_x_m, offset_y_m=offset_y_m, roll_deg=float(theta[3]))
     return geo.GroundProjector(intrinsics, dist, ext, _FIT_GUARDS)
 
 
@@ -101,7 +101,7 @@ def _gauss_newton(residual: Callable[[np.ndarray], Optional[np.ndarray]], theta0
     for _ in range(iters):
         cols = []
         for i, h in enumerate(_STEPS):
-            e = np.zeros(3)
+            e = np.zeros(len(theta))
             e[i] = h
             rp, rm = residual(theta + e), residual(theta - e)
             if rp is None or rm is None:
@@ -124,12 +124,14 @@ def _gauss_newton(residual: Callable[[np.ndarray], Optional[np.ndarray]], theta0
 
 
 def fit_extrinsics(marks: Sequence[Mark], intrinsics: CameraIntrinsics, dist_coeffs: Sequence[float],
-                   offset_x_m: float, offset_y_m: float, init: Tuple[float, float, float] = (0.14, 0.0, 0.0),
+                   offset_x_m: float, offset_y_m: float,
+                   init: Sequence[float] = (0.14, 0.0, 0.0, 0.0),
                    iters: int = 50) -> Tuple[geo.CameraExtrinsics, np.ndarray]:
-    """(height, pitch, yaw) that best put the marks' pixels on the tape, and each mark's ground residual (m)."""
+    """(height, pitch, yaw, roll) that best put the marks' pixels on the tape, and each mark's ground residual (m)."""
     dist = [float(c) for c in dist_coeffs]
     w, h = intrinsics.width, intrinsics.height
     uv = _undistorted_pixels(marks, intrinsics, dist)
+    init_vec = list(init) + [0.0] * max(0, 4 - len(init))
 
     def pixel_res(theta: np.ndarray) -> Optional[np.ndarray]:
         if theta[0] <= 0.0:
@@ -153,10 +155,10 @@ def fit_extrinsics(marks: Sequence[Mark], intrinsics: CameraIntrinsics, dist_coe
             out.extend([pt.x - x, pt.y - y])
         return np.array(out)
 
-    theta = _gauss_newton(pixel_res, np.array(init, dtype=np.float64), iters)
+    theta = _gauss_newton(pixel_res, np.array(init_vec[:4], dtype=np.float64), iters)
     theta = _gauss_newton(ground_res, theta, iters)
     ext = geo.CameraExtrinsics(height_m=float(theta[0]), pitch_deg=float(theta[1]), yaw_deg=float(theta[2]),
-                               offset_x_m=offset_x_m, offset_y_m=offset_y_m)
+                               offset_x_m=offset_x_m, offset_y_m=offset_y_m, roll_deg=float(theta[3]))
     return ext, ground_residuals(marks, intrinsics, dist, ext)
 
 
@@ -183,8 +185,10 @@ def draw(img: np.ndarray, out_png: str, marks: Sequence[Mark], ext: geo.CameraEx
         cv2.drawMarker(img, (int(round(pu)), int(round(pv))), (0, 0, 255), cv2.MARKER_CROSS, 14, 2)
         cv2.putText(img, f"({x:.1f},{y:.1f}) {100.0 * res:.1f}cm", (int(u) + 8, int(v) - 8),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.putText(img, f"h {ext.height_m:.4f} m  pitch {ext.pitch_deg:.3f}  yaw {ext.yaw_deg:.3f} deg", (10, 24),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(
+        img,
+        f"h {ext.height_m:.4f}m p {ext.pitch_deg:.3f} y {ext.yaw_deg:.3f} r {ext.roll_deg:.3f} deg",
+        (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 2, cv2.LINE_AA)
     os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
     cv2.imwrite(out_png, img)
 
@@ -241,7 +245,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     all_finite = all(r["residual_m"] is not None for r in rows)
     passed = enough_marks and has_near_mark and all_finite and not any(r["flag"] for r in rows)
     print(f"camera_height_m: {ext.height_m:.4f}\ncamera_pitch_deg: {ext.pitch_deg:.3f}\n"
-          f"camera_yaw_deg: {ext.yaw_deg:.3f}\ncamera_offset_x_m: {off_x:.3f}\ncamera_offset_y_m: {off_y:.3f}")
+          f"camera_yaw_deg: {ext.yaw_deg:.3f}\ncamera_roll_deg: {ext.roll_deg:.3f}\n"
+          f"camera_offset_x_m: {off_x:.3f}\ncamera_offset_y_m: {off_y:.3f}")
     for r in rows:
         mark = "  <-- over 3 cm within 2 m" if r["flag"] else ""
         print(f"  tape ({r['x_m']:+.2f}, {r['y_m']:+.2f}) m  residual {r['residual_m']} m{mark}")
@@ -262,8 +267,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         draw(geo.rotate_frame(img, rotation), args.out_png, marks, ext, residuals, k, dist)
     if args.json:
         doc = {"camera_height_m": ext.height_m, "camera_pitch_deg": ext.pitch_deg, "camera_yaw_deg": ext.yaw_deg,
-               "camera_offset_x_m": off_x, "camera_offset_y_m": off_y, "rotation_angle": rotation, "marks": rows,
-               "pass": passed}
+               "camera_roll_deg": ext.roll_deg, "camera_offset_x_m": off_x, "camera_offset_y_m": off_y,
+               "rotation_angle": rotation, "marks": rows, "pass": passed}
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2)
     return 0 if passed else 1

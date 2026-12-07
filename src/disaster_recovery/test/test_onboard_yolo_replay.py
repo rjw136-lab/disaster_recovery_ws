@@ -172,3 +172,42 @@ def test_replay_uses_custom_odom_frame(tmp_path, monkeypatch):
                     '--out-dir', str(out)]) == 0
     timeline = json.loads((out / 'timeline.json').read_text())
     assert timeline[2]['published']['frame_id'] == 'custom_odom'
+
+
+def test_replay_reads_camera_roll_deg_from_yaml(tmp_path, monkeypatch):
+    """Replay must load camera_roll_deg from the params YAML and apply it to ground projection."""
+    import yaml
+
+    class OffCenterDetector(FakeDetector):
+        def detect(self, bgr, conf_thres, iou_thres, max_det):
+            # Bottom centre (480, 300) is 160 px right of cx=320 so roll shifts ground x significantly.
+            return np.array([[460.0, 250.0, 500.0, 300.0, 0.9, 0.0]], np.float32)
+
+    session = _session(tmp_path / 's_roll', n=3)
+    with open(rp.DEFAULT_PARAMS, encoding='utf-8') as f:
+        params = yaml.safe_load(f)
+    p = params['onboard_yolo_ncnn_node']['ros__parameters']
+    p['camera_height_m'] = 0.14
+    p['camera_pitch_deg'] = 4.0
+    p['camera_yaw_deg'] = 0.0
+    p['camera_roll_deg'] = -2.0
+    p['rotation_angle'] = 0
+    params_path = tmp_path / 'params_roll.yaml'
+    params_path.write_text(yaml.safe_dump(params))
+
+    out = tmp_path / 'out_roll'
+    monkeypatch.setattr(rp, 'make_detector', lambda model_dir, threads: OffCenterDetector())
+    assert rp.main(['--session', session, '--model-dir', 'unused', '--params-yaml', str(params_path),
+                    '--out-dir', str(out)]) == 0
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['extrinsics']['camera_roll_deg'] == pytest.approx(-2.0)
+
+    k = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
+    ext = CameraExtrinsics(height_m=0.14, pitch_deg=4.0, yaw_deg=0.0, roll_deg=-2.0,
+                           offset_x_m=float(p['camera_offset_x_m']), offset_y_m=float(p['camera_offset_y_m']))
+    expected, reason = GroundProjector(k, [0.0] * 5, ext, GroundGuards()).project_pixel(480.0, 300.0, 640, 480)
+    assert reason == '' and expected is not None
+    timeline = json.loads((out / 'timeline.json').read_text())
+    det_g = timeline[0]['detections'][0]['ground']
+    assert det_g['x'] == pytest.approx(expected.x, abs=1e-4)
+    assert det_g['y'] == pytest.approx(expected.y, abs=1e-4)
