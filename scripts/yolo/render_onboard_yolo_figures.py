@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""README figures for the onboard YOLO26n detector (#55, #56, #59): learning curves and an epoch-evolution GIF.
+"""README figures for the onboard YOLO26n detector (#55, #56, #59): learning curves, an epoch-evolution GIF and a
+replay GIF.
 
 curves     reads an Ultralytics results.csv (committed copy:
            benchmark_results/learning_curve_histories/onboard_yolo_v3/results.csv) and draws loss, mAP and
@@ -11,6 +12,11 @@ evolution  runs the periodic checkpoints of one training run on the same TB3 fra
            from 0), so epoch0.pt is the model after 1 epoch. Frames are turned upright the way the node does
            (rotation 270, the camera is mounted sideways, #18). Needs ultralytics (the ROS container); the
            checkpoints and frames stay outside the repository.
+replay     redraws saved runs of scripts/yolo/replay_onboard_pipeline.py (their timeline.json) from the raw session
+           frames and joins them into one GIF. Detections, distances and published objects come from the timeline,
+           i.e. from the run on the unmodified frames; nothing is detected again. --mosaic pixelates a box of one
+           frame (upright-frame pixels) before the boxes and labels are drawn, to hide a face; such frames are
+           labelled "face pixelated". Needs cv2, PyYAML and ffmpeg (the ROS container).
 
   python3 scripts/yolo/render_onboard_yolo_figures.py curves \\
       --csv benchmark_results/learning_curve_histories/onboard_yolo_v3/results.csv \\
@@ -18,12 +24,18 @@ evolution  runs the periodic checkpoints of one training run on the same TB3 fra
   python3 scripts/yolo/render_onboard_yolo_figures.py evolution --weights-dir <run>/weights \\
       --frame <raw_tb3>/session_20261207_g4-obj-121cm/000004.jpg --label "box 1.21 m" ... \\
       --out docs/images/evidence_onboard_yolo/onboard_yolo_v3_epoch_evolution.gif
+  python3 scripts/yolo/render_onboard_yolo_figures.py replay \
+      --segment <evidence>/replay_v3_last_roll_g4-obj-121cm <raw_tb3>/session_20261207_g4-obj-121cm "box 1.21 m" \
+      --mosaic 0:000000.jpg:105,0,162,32 --out docs/images/evidence_onboard_yolo/onboard_yolo_g4_replay.gif
 """
 import argparse
 import csv
+import json
 import os
+import subprocess
 import sys
-from typing import Dict, List, Sequence, Tuple
+import tempfile
+from typing import Dict, List, Mapping, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -169,6 +181,92 @@ def render_evolution(weights_dir: str, checkpoints: Sequence[Tuple[str, int]], f
     return counts
 
 
+MosaicBoxes = Dict[Tuple[int, str], List[Tuple[int, int, int, int]]]
+
+
+def parse_mosaic(specs: Sequence[str]) -> MosaicBoxes:
+    """'SEGMENT:FILE:x1,y1,x2,y2' (segment index from 0, upright-frame pixels) -> boxes to pixelate per frame."""
+    out: MosaicBoxes = {}
+    for spec in specs:
+        parts = spec.split(":")
+        if len(parts) != 3:
+            raise ValueError(f"mosaic spec is SEGMENT:FILE:x1,y1,x2,y2, got {spec!r}")
+        coords = [int(v) for v in parts[2].split(",")]
+        if len(coords) != 4 or coords[2] <= coords[0] or coords[3] <= coords[1]:
+            raise ValueError(f"mosaic box needs x1 < x2 and y1 < y2, got {spec!r}")
+        out.setdefault((int(parts[0]), parts[1]), []).append((coords[0], coords[1], coords[2], coords[3]))
+    return out
+
+
+def pixelate(img: np.ndarray, box: Tuple[int, int, int, int], block: int) -> np.ndarray:
+    """Copy of img whose box is replaced by block x block squares (a mosaic over a face)."""
+    import cv2
+
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3])
+    out = img.copy()
+    if x2 <= x1 or y2 <= y1:
+        return out
+    small = cv2.resize(out[y1:y2, x1:x2], (max(1, (x2 - x1) // block), max(1, (y2 - y1) // block)),
+                       interpolation=cv2.INTER_AREA)
+    out[y1:y2, x1:x2] = cv2.resize(small, (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
+    return out
+
+
+def render_replay(segments: Sequence[Tuple[str, str, str]], mosaic: Mapping[Tuple[int, str],
+                  Sequence[Tuple[int, int, int, int]]], out_gif: str, rotation: int, fps: float, width: int,
+                  block: int) -> List[int]:
+    """Write the joined replay GIF; return the number of frames per segment."""
+    import cv2
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import replay_onboard_pipeline as rp
+
+    canvases: List[np.ndarray] = []
+    counts: List[int] = []
+    used: Set[Tuple[int, str]] = set()
+    for si, (replay_dir, session_dir, label) in enumerate(segments):
+        with open(os.path.join(replay_dir, "timeline.json"), encoding="utf-8") as fh:
+            timeline = json.load(fh)
+        view = rp._bounds(timeline)
+        for i, entry in enumerate(timeline):
+            path = os.path.join(session_dir, str(entry["file"]))
+            bgr = cv2.imread(path, cv2.IMREAD_COLOR)
+            if bgr is None:
+                raise FileNotFoundError(path)
+            upright = geo.rotate_frame(bgr, rotation)
+            key = (si, str(entry["file"]))
+            boxes = mosaic.get(key, [])
+            for box in boxes:
+                upright = pixelate(upright, box, block)
+            if boxes:
+                used.add(key)
+            left = rp.annotate(upright, entry)
+            scale = rp.FRAME_H / float(left.shape[0])
+            left = cv2.resize(left, (int(round(left.shape[1] * scale)), rp.FRAME_H))
+            right = np.full((rp.FRAME_H, rp.PANEL, 3), 30, np.uint8)
+            top = (rp.FRAME_H - rp.PANEL) // 2
+            right[top:top + rp.PANEL] = rp.birdseye(timeline, i, rp.PANEL, view)
+            text = label + ("  (face pixelated)" if boxes else "")
+            cv2.putText(right, text, (8, rp.FRAME_H - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (235, 235, 235), 1,
+                        cv2.LINE_AA)
+            canvases.append(np.hstack([left, right]))
+        counts.append(len(timeline))
+    missing = sorted(set(mosaic) - used)
+    if missing:
+        raise ValueError(f"mosaic boxes for frames not in any timeline: {missing}")
+    os.makedirs(os.path.dirname(os.path.abspath(out_gif)), exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for k, canvas in enumerate(canvases):
+            cv2.imwrite(os.path.join(tmp, f"{k:04d}.png"), canvas)
+        graph = (f"scale={width}:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];"
+                 "[b][p]paletteuse=dither=bayer")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps:g}", "-i",
+                        os.path.join(tmp, "%04d.png"), "-filter_complex", graph, "-loop", "0", out_gif],
+                       check=True)
+    return counts
+
+
 def main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -188,10 +286,25 @@ def main(argv: Sequence[str]) -> int:
     e.add_argument("--imgsz", type=int, default=416)
     e.add_argument("--total-epochs", type=int, default=100)
     e.add_argument("--panel-height", type=int, default=400)
+    r = sub.add_parser("replay")
+    r.add_argument("--segment", nargs=3, action="append", required=True,
+                   metavar=("REPLAY_DIR", "SESSION_DIR", "LABEL"))
+    r.add_argument("--mosaic", action="append", default=[], help="SEGMENT:FILE:x1,y1,x2,y2 (repeatable)")
+    r.add_argument("--out", required=True)
+    r.add_argument("--rotation", type=int, default=270)
+    r.add_argument("--fps", type=float, default=2.0)
+    r.add_argument("--width", type=int, default=640)
+    r.add_argument("--block", type=int, default=8, help="mosaic square size in upright-frame pixels")
     args = ap.parse_args(argv)
     if args.cmd == "curves":
         best, last = plot_curves(load_results(args.csv), args.out, args.close_mosaic, args.title)
         print(f"wrote {args.out} (best epoch {best}, last epoch {last})")
+        return 0
+    if args.cmd == "replay":
+        segments = [(str(a), str(b), str(c)) for a, b, c in args.segment]
+        frames = render_replay(segments, parse_mosaic(args.mosaic), args.out, args.rotation, args.fps,
+                               args.width, args.block)
+        print(f"wrote {args.out} (frames per segment {frames})")
         return 0
     if len(args.frame) != len(args.label):
         ap.error("give one --label per --frame")
