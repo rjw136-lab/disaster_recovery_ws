@@ -146,6 +146,7 @@ flowchart LR
         CAM["camera_ros (IMX219)<br/>Full-FOV 1640:1232 · 15 FPS"]
         MIC["audio_capture_node<br/>AB13X USB mic"]
         SG["stream_gate_node<br/>raw bytes 송신 게이트"]
+        YOLO["onboard_yolo_ncnn_node<br/>NCNN FP32 · 2.5 Hz (단절 중)"]
         LDS["LDS-01 driver"]
     end
 
@@ -165,8 +166,10 @@ flowchart LR
     RC -- "/recovery/status" --> HUD
     HB -- "/heartbeat" --> RC
     HB -- "/heartbeat" --> SG
+    HB -- "/heartbeat" --> YOLO
     TELEOP -- "/cmd_vel_remote" --> RC
     CAM -- "/robot_local/camera/image_raw/compressed" --> SG
+    CAM -- "/robot_local/camera/image_raw/compressed" --> YOLO
     SG -- "/camera/image_raw/compressed" --> AI
     CAM -- "/camera/camera_info" --> SM
     MIC -- "/robot_local/audio/raw" --> SG
@@ -176,6 +179,7 @@ flowchart LR
     SLAM -- "/map TF" --> SM
     SM -- "/semantic_map/markers" --> SLAM
     SM -. "/semantic_map/cached_objects" .-> RC
+    YOLO -. "/semantic_map/cached_objects (단절 중)" .-> RC
     CAM --> AD
     CAM --> BB
     LDS -- "/scan" --> RC
@@ -1083,7 +1087,7 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 ### 6.3 ROS 2 토픽 · 서비스 및 주요 파라미터
 
 <details>
-<summary><strong>ROS 2 토픽 · 서비스 표 (32개) 펼쳐보기</strong></summary>
+<summary><strong>ROS 2 토픽 · 서비스 표 (33개) 펼쳐보기</strong></summary>
 
 | 토픽 | 타입 | 발행 → 구독 |
 | :--- | :--- | :--- |
@@ -1107,6 +1111,7 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `/robot_local/audio/raw` | `std_msgs/UInt8MultiArray` | audio_capture_node → stream_gate_node (로봇 내부용, 48 kHz S16_LE mono, 0.5 s/msg) |
 | `/audio/raw` | `std_msgs/UInt8MultiArray` | stream_gate_node → host_ai_pipeline (RELIABLE, KEEP_LAST 10, raw bytes 중계 · 단절 시 차단) |
 | `/stream_gate/status` | `std_msgs/String` | stream_gate_node → (모니터링, 1 Hz JSON: 상태 · 스트림별 전달/폐기 메시지 수와 바이트 수) |
+| `/onboard_yolo/status` | `std_msgs/String` | onboard_yolo_ncnn_node → (모니터링, 1 Hz JSON: 상태 · 추론 지연 · 트랙 · 드롭 · 온도) |
 | `/aruco/debug_image` | `sensor_msgs/Image` | aruco_docking → (모니터링) |
 | `/aruco/dock_trigger` | `std_msgs/Bool` | recovery_controller → aruco_docking (`True`: 도킹 개시 / `False`: 즉시 취소·정지) |
 | `/aruco/dock_complete` | `std_msgs/Bool` | aruco_docking → recovery_controller (도킹 상태 외 지연 메시지 무시) |
@@ -1116,7 +1121,7 @@ OpenCR은 TurtleBot3 순정 펌웨어(모터·`/odom`)를 그대로 유지하고
 | `/disaster/audio_alert` | `std_msgs/String` | host_ai_pipeline → semantic_map_node, web_telemetry_node (관제) |
 | `/detection/objects` | `std_msgs/String` | host_ai_pipeline → semantic_map_node, web_telemetry_node (YOLO 감지 객체 JSON + stamp) |
 | `/semantic_map/markers` | `visualization_msgs/MarkerArray` | semantic_map_node → RViz2 (조난자·장애물·가스·음성 4종 영구 마커) |
-| `/semantic_map/cached_objects` | `std_msgs/String` | semantic_map_node → recovery_controller (RPi 4 온보드 캐시 동기화) |
+| `/semantic_map/cached_objects` | `std_msgs/String` | semantic_map_node, onboard_yolo_ncnn_node (단절 중) → recovery_controller (RPi 4 온보드 캐시 동기화) |
 | `/semantic_map/save_map` | `std_srvs/srv/Trigger` | 관제/사용자 → semantic_map_node (raw_map, yaml, json, overlay 4종 아티팩트 저장 서비스) |
 | `/recovery/reset_episode` | `std_msgs/Bool` | benchmark_harness → recovery_controller (에피소드 상태·트래커·CBF·시맨틱 캐시 원자적 초기화) |
 
@@ -1337,7 +1342,7 @@ disaster_recovery_ws/
     │   ├── recovery_params_real.yaml    # 실물 TurtleBot3 Burger(Track B) 안전 프로파일 (`cbf_v_min: -0.08`, `cbf_w_w: 0.12`, `shortcut_rejoin_dist_m: 1.6`, `unstuck_window_sec: 4.5`, `marker_size_m: 0.10`)
     │   ├── semantic_map_params.yaml     # Phase 3/4 단안-LiDAR 투영·마커 승격·위험 반경 파라미터
     │   ├── imx219_640x480_fullfov.yaml  # Sony IMX219 Full-FOV 2×2 비닝 (1640:1232 → 640×480, fx=fy=530.0 px) 카메라 내부 파라미터
-    │   ├── onboard_yolo_params.yaml     # 온보드 YOLO26n 3단계 노드 파라미터 (`camera_height_m: 0.0` 미보정이면 꺼짐, `rotation_angle: 270`)
+    │   ├── onboard_yolo_params.yaml     # 온보드 YOLO26n 3단계 노드 파라미터 (2026-12-07 실측 `camera_height_m: 0.1109` · `model_dir: ""` 모델 배치 전 비활성 · `image_topic: /robot_local/camera/image_raw/compressed` · `rotation_angle: 270`)
     │   ├── debris_obstacle.sdf          # Gazebo 시뮬레이션용 낙하 붕괴 잔해(Debris) SDF 모델
     │   ├── sim_policy_student_phase4.onnx           # Phase 4 Track A 시뮬용 4ch CPPO 신경망 (574.2 KB, Sim v4.4)
     │   ├── real_tb3_policy_student_phase4.onnx      # Phase 4 Track B 실물 TB3용 4ch CPPO 신경망 (403.8 KB, Real v3, RPi 4 2.405 ms)
