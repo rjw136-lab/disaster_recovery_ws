@@ -433,10 +433,10 @@ $$
   - 이 진단이 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
 
 
-**15종 재난 시나리오 2D 궤적 아틀라스 (Baseline–Phase 3 5-Stage, Phase 4 궤적 미포함; Phase 4 대표 궤적은 §4.1 참조) 및 3D Gazebo 월드 (9개 고유 맵)**
+**15종 재난 시나리오 2D 궤적 아틀라스 (실제 표시 궤적은 Baseline·Phase 2-B·Phase 3 3단계; 그림 제목은 5-Stage이나 15칸 모두 Phase 1·Phase 2-A 궤적이 없고 `P1:X | P2A:X`로 표기됨; Phase 4 궤적 미포함, Phase 4 대표 궤적은 §4.1 참조; 현행 생성 스크립트로는 이 그림이 재현되지 않음) 및 3D Gazebo 월드 (9개 고유 맵)**
 
 <p align="center">
-  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (Baseline to Phase 3 5-Stage)">
+  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (Baseline, Phase 2-B and Phase 3 routes shown)">
 </p>
 
 <p align="center">
