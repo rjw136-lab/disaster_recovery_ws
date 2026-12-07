@@ -50,7 +50,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`90/100` (`90.0%`)** 성공 · 도착 `93/100` (`93.0%`)<br>(최종 안정화 기준. 이 100회 중 강건성 60회는 초기 통합 결과를 그대로 썼다. 초기 통합은 `89/100` · 도착 `94/100`)<br>동적 2대 맵 (40회): **`31/40` (`77.5%`)**, 충돌 `6/40` (최종 안정화. 초기 `30/40`)<br>강건성 3대 맵 (60회): **`59/60` (`98.3%`)** · 충돌 **`0/60`** | • **기능 제거 실험(Ablation):** 시공간 회피 기능을 끈 상태(Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정을 모두 끄고 CBF·`Ch3`는 켬)에서 동적 2대 맵 `7/40` (`17.5%`). 초기 `30/40`과의 차이는 양측 Fisher `p = 3.93×10⁻⁷`, 최종 `31/40`과의 차이는 `p = 1.11×10⁻⁷`이다(최종에는 벽체 필터·HOLD 상한 변경도 포함).<br>• **Phase 3 Option 2, 동적 2대 맵, Sim 단독:** `4/20` (`20.0%`). 같은 Sim 트랙끼리 비교하면 최종 `15/20` `p = 1.23×10⁻³`, 초기 `14/20` `p = 3.64×10⁻³`. Sim+Real-ONNX를 합친 탐색적 비교는 최종 `31/40` `p = 5.23×10⁻⁵`, 초기 `30/40` `p = 7.53×10⁻⁵`.<br>• **강건성 3대 맵, Sim 단독:** `22/30` (`73.3%`). 같은 Sim 트랙 `29/30` `p = 2.57×10⁻²`, Sim+Real-ONNX 합산 `59/60` `p = 5.17×10⁻⁴`.<br>• **제어 주기:** 제어 타이머는 `10 Hz`다. 기록된 `ctrl_hz`는 4배 가속 시뮬레이션에서 `/status` 메시지를 받은 실제 시간(wall-clock) 간격이며, 실제 제어 주기가 아니다. 최종 안정화 100회에서 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회에서 최소 `3.233 Hz`이고 `27/150`회가 `< 10 Hz`였다. |
 | **Phase 4 시맨틱 10-Trial 최종 성적**<br>(`enable_semantic_astar_cost:=true`는 Phase 4 두 모드에만 적용했다. Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | • 같은 개선 하네스(`out_wps`) 기준 Phase 2-B (시맨틱 미인식)는 `2/10` (`20.0%`)이다. 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`. Sim+Real `20/20`을 합친 탐색적 비교는 `p = 7.69×10⁻⁶`이다(같은 시드 공유).<br>• Phase 3 (시맨틱 인식)는 `10/10` (`100.0%`)이다.<br>• 평균 종말오차(기지 도착 위치 오차): **`3.50-3.54 cm`**<br>• 정적 월드에서 동적 장애물 오탐: **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`. i9-10900X 시뮬레이션 호스트에서 측정했고 RPi 4에서는 미측정) | • `frozen_residual` 구조의 4-Ch 모델(입력 `1120`차원). `Ch1=Ch2=Ch3=0`이면 이전 버전과 출력이 같다(비퇴행, `max_abs_diff = 0.0`).<br>• **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 제어 예산의 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 20스위트)** | **`388/389 passed`**<br>(전체 34스위트 `562/565 passed`) | • 스위트별 통과 수: ADS1115 `8` · CBF `107/108` · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · **ReviewFixes63 `29`** · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `388/389`<br>• CBF의 실패 1건(`test_qp_latency_under_025ms`)은 중앙값 `0.253-0.267 ms`가 예산 `0.25 ms` 경계에 걸려 실행마다 통과·실패가 갈린다.<br>• 전체 `562/565`에는 구버전 학습/환경 테스트 실패 2건, 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`], 증빙 재작도 2스위트 `6/6`, Wi-Fi 스트림 게이트 1스위트 `15/15`가 포함된다. |
+| **단위 테스트 (핵심 런타임·안전·회귀 20스위트)** | **`394/395 passed`**<br>(전체 34스위트 `568/571 passed`) | • 스위트별 통과 수: ADS1115 `8` · CBF `107/108` · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · **ReviewFixes63 `35`** · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `394/395`<br>• CBF의 실패 1건(`test_qp_latency_under_025ms`)은 중앙값 `0.253-0.267 ms`가 예산 `0.25 ms` 경계에 걸려 실행마다 통과·실패가 갈린다.<br>• 전체 `568/571`에는 구버전 학습/환경 테스트 실패 2건, 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`], 증빙 재작도 2스위트 `6/6`, Wi-Fi 스트림 게이트 1스위트 `15/15`가 포함된다. |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크**<br>(15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | • 비교: `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`)<br>• 무결성 감사 `AUD-01`-`AUD-05` 이상 `0건`<br>• Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -1260,7 +1260,7 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 20스위트 `388/389 passed` / 전체 34스위트 `562/565 passed`)
+### 5.3 단위 테스트 (핵심 20스위트 `394/395 passed` / 전체 34스위트 `568/571 passed`)
 
 단위 테스트는 각 기능이 정해진 입력에 정해진 결과를 내는지 자동으로 확인하는 코드다. 아래 명령으로 실행한다.
 - 첫 번째 명령: 실행 중 안전과 실주행 회귀에 직접 관련된 핵심 20개 스위트
@@ -1268,7 +1268,7 @@ ros2 topic echo /disaster/audio_alert
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
-# 핵심 런타임·안전·실주행 회귀 20개 스위트 (388/389 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
+# 핵심 런타임·안전·실주행 회귀 20개 스위트 (394/395 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
 python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_ads1115_mq2.py \
   src/disaster_recovery/test/test_cbf_safety_shield.py \
@@ -1291,7 +1291,7 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 34개 스위트 (562/565 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 증빙 재작도 2스위트 6/6 · 스트림 게이트 1스위트 15/15 포함)
+# 전체 34개 스위트 (568/571 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 증빙 재작도 2스위트 6/6 · 스트림 게이트 1스위트 15/15 포함)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
@@ -1313,7 +1313,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_real_field_fixes.py` *(신규)* | **`9/9 PASS`** | 열린 공간 `soft_cost=5.0` 제거 · 열린 코너 A\* 기아 방지 · `ROTATE_ALIGN` 히스테리시스 · RL-A\* 조향 상쇄 가드 · `cancel_aruco_docking`·지연 완료 무시 · 비유효 `camera_info` 기각·해상도 스케일링 |
 | `test_recovery_controller_api.py` *(신규)* | **`1/1 PASS`** | 모듈 분리 뒤에도 공개 클래스·함수를 `disaster_recovery.recovery_controller`에서 import할 수 있고 `__all__`에 들어 있는지(`#51`) |
 | `test_recovery_math.py` *(신규)* | **`1/1 PASS`** | 스캔 방위각 일괄 정규화 `normalize_angles`가 `normalize_angle`과 원소별로 비트가 같은지: `±π` 경계·여러 바퀴·`±inf`·`nan`·`-0.0` 포함(`#51`) |
-| `test_review_fixes_63.py` *(신규)* | **`29/29 PASS`** | 외부 검토 수정(`#63`): 단축 금지 시 격자 밖(`+3.6 m`·`-3.4 m`·`margin=2` 경계) `_astar_pass_a` 안전 건너뛰기 및 단축 허용 불변(P1-1), `recovery_math.scan_angles_finite_f32` 경계값 20건 및 트래커 일치·`1e37`×360 차단(P2-1), `cb_scan` `angle_increment=0.0` 다광선(2·360광선) 실패 안전 정지 및 복구·단일 광선 유지(P2-5) |
+| `test_review_fixes_63.py` *(신규)* | **`35/35 PASS`** | 외부 검토 수정(`#63`): 단축 금지 시 격자 밖(`+3.6 m`·`-3.4 m`·`margin=2` 경계) `_astar_pass_a` 안전 건너뛰기 및 단축 허용 불변(P1-1), `recovery_math.scan_angles_finite_f32` 경계값 25건 및 트래커 일치·`1e37`×360 차단(P2-1), `cb_scan` `angle_increment=0.0` 다광선(2·360광선) 실패 안전 정지 및 복구·단일 광선 유지·텔레옵 중 트래커 점유 셀 0(P2-5) |
 | `test_s2_api.py` *(신규)* | **`3/3 PASS`** | 수치 핫패스 3개 모듈(`cbf_safety_shield`·`dynamic_tracker`·`local_grid_planner`)의 공개 이름 import, 패키지 내 단방향 의존, 진입점 시그니처 53개 고정(`#52`) |
 | `test_s3_api.py` *(신규)* | **`8/8 PASS`** | 정책 추론 2개 모듈(`rl_context_policy`·`td3_policy`)의 공개 이름 import, 패키지 내 단방향 의존, 패치 기하가 트래커와 같음, 진입점 시그니처 30개, torch 클래스 `state_dict` 키, torch를 막은 자식 프로세스의 import·ONNX 추론, `_wrap_angle`·에고 격자가 `recovery_math`·`dynamic_tracker`의 객체와 같음(`#54`) |
 | `test_scan_range_validity.py` *(신규)* | **`10/10 PASS`** | LaserScan 유효 범위(REP 117): `scan_range_limits`는 유한하고 `0 <= range_min < range_max`인 범위만 인정, 제어기 `cb_scan`은 `range_max` 초과 유한값만 `+inf`로(LDS-01 결측 `0.0`·초근접·`+inf`·NaN 유지, 범위 없는 메시지는 무변경), 연기 시뮬레이션의 스파이크·결측이 범위 유무와 무관하게 같은 광선에 같은 값, 블랙박스 최솟값은 `[range_min, range_max]` 안 값만(경계 포함, 범위 없으면 기존 `0.05 m` 하한)(`#57`) |
@@ -1515,7 +1515,7 @@ ROS 2에서 프로그램(노드)끼리는 이름 붙은 통로(토픽)로 메시
 
 | 이슈 | 해결 방법 |
 | :--- | :--- |
-| **외부 검토 경계·스캔 각도 결함 (`#63`)**<br>• 단축 금지(`_no_shortcut_until`) 중 격자 밖(`+3.6 m`·`-3.4 m`) 목표가 `_astar_pass_a`에서 `IndexError`·음수 인덱스 감김 유발<br>• 제어기가 `1e37`×360 각도를 float64로만 검사해 float32 소비자에서 `inf/NaN` 발생<br>• `cb_scan`이 `angle_increment=0` 다광선을 `None`으로 바꿔 모든 광선이 한 방위에 몰림 | • `local_grid_planner.py`: `_astar_pass_a`에 `in_bounds(margin=2)` 가드 추가(`world_to_grid` 17곳 전수 점검)<br>• `recovery_math.py`·`dynamic_tracker.py`·`recovery_controller.py`: `scan_angles_finite_f32` 공용화 및 `_scan_angles_finite()` float32 검사 연동<br>• `recovery_controller.py`: `cb_scan`에서 다광선 `angle_increment=0.0`을 비유한 각도와 같은 안전 정지 경로로 처리<br>• 검증: `test_review_fixes_63.py` `29/29 PASS`, 전체 34스위트 `562/565 passed` |
+| **외부 검토 경계·스캔 각도 결함 (`#63`)**<br>• 단축 금지(`_no_shortcut_until`) 중 격자 밖(`+3.6 m`·`-3.4 m`) 목표가 `_astar_pass_a`에서 `IndexError`·음수 인덱스 감김 유발<br>• 제어기가 `1e37`×360 각도를 float64로만 검사해 float32 소비자에서 `inf/NaN` 발생<br>• `cb_scan`이 `angle_increment=0` 다광선을 `None`으로 바꿔 모든 광선이 한 방위에 몰림 | • `local_grid_planner.py`: `_astar_pass_a`에 `in_bounds(margin=2)` 가드 추가(`world_to_grid` 17곳 전수 점검)<br>• `recovery_math.py`·`dynamic_tracker.py`·`recovery_controller.py`: `scan_angles_finite_f32` 공용화 및 `_scan_angles_finite()` float32 검사 연동<br>• `recovery_controller.py`: `cb_scan`에서 다광선 `angle_increment=0.0`을 비유한 각도와 같은 안전 정지 경로로 처리<br>• `recovery_math.py`: 공용 검사가 광선 2개 이상에서 간격 0(float32 기준)을 거부해, 각도 검사 없이 도는 텔레옵 중 트래커 갱신에도 한 방위로 몰린 점이 들어가지 않게 함(검증 중 발견)<br>• 검증: `test_review_fixes_63.py` `35/35 PASS`, 전체 34스위트 `568/571 passed` |
 | **실차 실내 주행 문제 (`03bd890`)**<br>• 장애물이 차체 옆에 가까우면 제자리에서 좌우로 진동(lateral stall)<br>• 열린 코너에서 A\*가 시간 안에 경로를 못 냄(starvation)<br>• 모터 데드존 보상 뒤 CBF 경계 침범 | • `cbf_safety_shield.py`: 2-Circle 횡방향 특이점 완화(`lateral_singularity`), 회복 광선 래치 즉시 해제, `enforce_post_deadzone_safety()` 추가<br>• `local_grid_planner.py`: 2D 분리형 거리 변환 가속, 열린 공간 `soft_cost=5.0` 제거, `hard_deadline`/trailing breadcrumb 예산 분리, `ROTATE_ALIGN` 히스테리시스, side-pin/oscillation 탈출<br>• `recovery_controller.py`: 열린 코너 RL-A\* 조향 상쇄 가드<br>• 검증: `test_lateral_stall_fixes.py` `03bd890` 당시 `6/6`·현행 `57/57`, `test_real_field_fixes.py` `9/9 PASS` |
 | **도킹 종료 문제 (`03bd890`, `5876fda`)**<br>• 하트비트 복구나 백업 타임아웃 뒤에도 ArUco 도킹 회전이 남음<br>• 도킹 중이 아닐 때 늦게 온 `/aruco/dock_complete` 때문에 상태가 잘못 바뀜(오전이) | • `recovery_controller.py`: `cancel_aruco_docking()`(`/aruco/dock_trigger=False`) 발행, 도킹 중이 아닐 때 늦게 온 `/aruco/dock_complete` 무시<br>• `aruco_docking.py`: `False` 트리거를 받으면 즉시 `Twist(0, 0)`으로 정지하고, 다시 트리거할 수 있게 함 |
 | **카메라 문제 (`5876fda`, `b74457e`)**<br>• IMX219 640×480 크롭 모드에서 ArUco까지의 3D 거리가 실제보다 작게 계산됨<br>• Wi-Fi 카메라 대역폭 병목<br>• 보정 안 된 `camera_info`에 취약 | • ArUco 마커 규격을 `10.0 cm` (`0.10 m`)로 시뮬·실차 통일<br>• `camera_ros`를 Full-FOV 2×2 비닝으로 전환(`sensor_mode:=1640:1232`, `640×480 @ 15 FPS`, `jpeg_quality:=70`, `camera_info_url -> imx219_640x480_fullfov.yaml`, `fx=530.0 px`)<br>• `aruco_docking.py`·`semantic_map_node.py`: 잘못된(초점거리 0 이하 또는 NaN·Inf) `camera_info` 무시, 해상도 비례 intrinsics 자동 스케일링<br>• ([`docs/TROUBLESHOOTING_REPORT.md`](docs/TROUBLESHOOTING_REPORT.md)) |
@@ -1742,7 +1742,7 @@ disaster_recovery_ws/
         ├── test_recovery_controller_api.py # recovery_controller 공개 이름 re-export 계약 테스트 (1/1 PASS)
         ├── test_recovery_math.py        # normalize_angles 원소별 비트 동일 테스트 (1/1 PASS)
         ├── test_replot_learning_curves.py # 학습 곡선 이력 재작도 SHA-256 일치 및 시드 불일치 검증 테스트 (3/3 PASS)
-        ├── test_review_fixes_63.py      # 외부 검토 수정(#63): _astar_pass_a 경계·scan_angles_finite_f32·0 간격 다광선 안전 정지 테스트 (29/29 PASS)
+        ├── test_review_fixes_63.py      # 외부 검토 수정(#63): _astar_pass_a 경계·scan_angles_finite_f32·0 간격 다광선 안전 정지 테스트 (35/35 PASS)
         ├── test_s2_api.py               # 수치 핫패스 3개 모듈 import·의존·시그니처 계약 테스트 (3/3 PASS)
         ├── test_s3_api.py               # 정책 추론 2개 모듈 import·의존·시그니처·state_dict·torch 없는 추론 계약 테스트 (8/8 PASS)
         ├── test_scan_range_validity.py  # LaserScan 유효 범위(REP 117): 제어기 범위 초과 → +inf · 연기 모델 불변 · 블랙박스 최솟값 테스트 (10/10 PASS)
