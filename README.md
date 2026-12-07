@@ -35,7 +35,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`90/100` (`90.0%`)** · 도착 `93/100` (`93.0%`) (최종 안정화; 초기 통합 `89/100` · 도착 `94/100`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`; 초기 `30/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 초기 `30/40` 대비 양측 Fisher `p = 3.93×10⁻⁷`, 최종 `31/40` 대비 `p = 1.11×10⁻⁷` [벽체 필터·HOLD 상한 변경 포함]) · Phase 3 Option 2 동적 2대 맵 Sim 단독 `4/20` (`20.0%`, 동일 Sim 트랙 비교 최종 `15/20` `p = 1.23×10⁻³` · 초기 `14/20` `p = 3.64×10⁻³`; Sim+Real-ONNX 탐색적 풀링 최종 `31/40` `p = 5.23×10⁻⁵` · 초기 `30/40` `p = 7.53×10⁻⁵`) · 강건성 3대 맵 Sim 단독 `22/30` (`73.3%`, 동일 Sim 트랙 `29/30` `p = 2.57×10⁻²`; Sim+Real-ONNX 풀링 `59/60` `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 측정 · RPi 4 미측정) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` |
-| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 31스위트 `515/518 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`] + 학습 곡선 재작도 `3/3` 포함 전체 `515/518`) |
+| **단위 테스트 (핵심 런타임·안전·회귀 19스위트)** | **`359/360 passed`**<br>(전체 32스위트 `518/521 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `359/360` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`] + 증빙 재작도 2스위트 `6/6` 포함 전체 `518/521`) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -433,10 +433,10 @@ $$
   - 이 진단이 [§2](#2-phase-4-핵심-알고리즘-5대-기술-축)-[§3](#3-phase-4-통합-실험-결과-및-3d-영상)의 Phase 4 2-Circle Soft CBF-QP + CV+Harmonic IMM + 시공간 스케줄러 설계로 직결되었다.
 
 
-**15종 재난 시나리오 2D 궤적 아틀라스 (실제 표시 궤적은 Baseline·Phase 2-B·Phase 3 3단계; 그림 제목은 5-Stage이나 15칸 모두 Phase 1·Phase 2-A 궤적이 없고 `P1:X | P2A:X`로 표기됨; Phase 4 궤적 미포함, Phase 4 대표 궤적은 §4.1 참조; 현행 생성 스크립트로는 이 그림이 재현되지 않음) 및 3D Gazebo 월드 (9개 고유 맵)**
+**15종 재난 시나리오 2D 궤적 아틀라스 (Baseline·Phase 2-B·Phase 3 클린 배치, 동일 시드 3단계 궤적; Phase 4 궤적 미포함, §4.1 참조) 및 3D Gazebo 월드 (9개 고유 맵)**
 
 <p align="center">
-  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (Baseline, Phase 2-B and Phase 3 routes shown)">
+  <img src="docs/images/scenario_routes_15_atlas.png" width="100%" alt="15 Disaster Scenarios 2D Routes Atlas (Baseline, Phase 2-B, Phase 3 clean 3-stage; Phase 4 excluded)">
 </p>
 
 <p align="center">
@@ -923,7 +923,7 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 31스위트 `515/518 passed`)
+### 5.3 단위 테스트 (핵심 19스위트 `359/360 passed` / 전체 32스위트 `518/521 passed`)
 
 ```bash
 source /opt/ros/humble/setup.bash && source install/setup.bash
@@ -949,7 +949,7 @@ python3 -m pytest -p no:anyio \
   src/disaster_recovery/test/test_semantic_controller.py \
   src/disaster_recovery/test/test_semantic_mapper.py -q
 
-# 전체 31개 스위트 (515/518 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 학습 곡선 재작도 3/3 포함)
+# 전체 32개 스위트 (518/521 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 증빙 재작도 2스위트 6/6 포함)
 python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 ```
 
@@ -984,6 +984,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_onboard_yolo_node.py` *(온보드 YOLO 3단계, rclpy)* | **`19/19 PASS`** | YAML=노드 기본값(`camera_roll_deg` 포함) · BLAS env 선설정 · 미보정·모델 없음·잘못된 회전 → `DISABLED` · 워커 스레드 추론 블로킹 중 heartbeat 복귀 · 복귀 창 발행 억제 · `IDLE` 구독 해제·허위 `stale_frame` 없음 · 10회 연속 예외 `DISABLED`(조기 드롭 미초기화) · `tf`/`decode`/빈 JPEG/`header.stamp` 드롭 · 열 감속 · Ch1/Ch2+`corr_se2` `SemanticObjectCache` 계약 · 비대칭 270° CCW 회전 및 발행 |
 | `test_onboard_yolo_fit.py` *(온보드 YOLO 3단계)* | **`8/8 PASS`** | 바닥 테이프로 높이·피치·요·롤 4-DOF 복원(수평 초기값 지평선 위 표시 포함) · 반 픽셀 잡음 · 왜곡+270° 회전 맞춤 · CSV 열 검사 · 3 cm 초과/근거리 표시 없음/3점 미만 실패(exit 1) · 원본 사진 표시 회전 |
 | `test_onboard_yolo_replay.py` *(온보드 YOLO 3단계)* | **`9/9 PASS`** | 처리 주기 선택 · 수집 세션 구조 및 `stamp_sec=0` 시 `recv_time` 폴백 · 3번째 프레임 발행 배선 · `odom_frame`·`camera_roll_deg` 반영 · 출력 4종 · 미보정 거부 · 비대칭 270° CCW 회전 및 발행 |
+| `test_plot_scenario_routes_atlas.py` *(증빙 재작도)* | **`3/3 PASS`** | 클린 3단계 아틀라스 로더의 저장소 `benchmark_results` 경로 고정·15시나리오 시드 일치 검증 및 시드·잔해 불일치 즉시 거부(`#60`) |
 | `test_replot_learning_curves.py` *(증빙 재작도)* | **`3/3 PASS`** | 저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3` · v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`) |
 | `test_semantic_rl_env.py` | `8/9 passed` | Phase 3 3-Ch 환경 (1건 실패: `test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad`, Phase 4 `train_phase2_v100.py` `load_warm_start` 키 변경 미동기화) |
 
@@ -1352,6 +1353,7 @@ disaster_recovery_ws/
         ├── test_onboard_yolo_tracker.py # 온보드 YOLO 추적·marker_id·발행 형식 테스트 (11/11 PASS)
         ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트 (17/17 PASS)
         ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트 (15/16 passed)
+        ├── test_plot_scenario_routes_atlas.py # 클린 3단계 시나리오 아틀라스 로더·시드·잔해 일치 검증 테스트 (3/3 PASS)
         ├── test_policy_inputs.py        # 정책 입력 특성화: 빈 구간 채우기·근접 래치·2·5채널 패치·TD3 무효 광선 테스트 (12/12 PASS)
         ├── test_real_field_fixes.py     # 열린 코너 A* 기아 · ROTATE_ALIGN 히스테리시스 · RL-A* 가드 · ArUco 취소/intrinsics 테스트 (9/9 PASS)
         ├── test_recovery_controller_api.py # recovery_controller 공개 이름 re-export 계약 테스트 (1/1 PASS)
