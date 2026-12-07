@@ -28,6 +28,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
 import numpy as np
 
+from disaster_recovery.recovery_math import scan_angles_finite_f32
+
 PATCH_SIZE = 12
 PATCH_SPAN_M = 1.8
 CH3_MAX_R_INFL = 0.28
@@ -1043,23 +1045,8 @@ class DynamicObstacleTracker:
     def _angles_finite_f32(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> bool:
-        """True iff angle_min + arange(n_rays, float32) * float32(inc) stays finite (#58)."""
-        a_min = float(angle_min)
-        if not math.isfinite(a_min):
-            return False
-        if angle_increment is None:
-            return n_rays > 0
-        inc = float(angle_increment)
-        if not math.isfinite(inc):
-            return False
-        if n_rays <= 0:
-            return True
-        with np.errstate(over="ignore", invalid="ignore"):
-            inc_f32 = np.float32(inc)
-            if not np.isfinite(inc_f32):
-                return False
-            last = a_min + np.float32(n_rays - 1) * inc_f32
-            return bool(np.isfinite(last))
+        """True iff angle_min + arange(n_rays, float32) * float32(inc) stays finite (#58, #63)."""
+        return scan_angles_finite_f32(n_rays, angle_min, angle_increment)
 
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]

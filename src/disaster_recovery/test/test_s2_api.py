@@ -73,7 +73,7 @@ def test_s2_modules_keep_their_import_contract() -> None:
 # rule: an import cycle back into the S2 modules would start there.
 ALLOWED_PACKAGE_IMPORTS: Dict[str, Set[str]] = {
     "cbf_safety_shield.py": set(),
-    "dynamic_tracker.py": set(),
+    "dynamic_tracker.py": {"disaster_recovery.recovery_math"},
     "local_grid_planner.py": {"disaster_recovery.dynamic_tracker", "disaster_recovery.recovery_math"},
     "recovery_math.py": set(),
 }

@@ -71,6 +71,7 @@ from disaster_recovery.recovery_math import (
     apply_motor_deadzone,
     compute_rl_blend_weight,
     quaternion_to_yaw,
+    scan_angles_finite_f32,
     scan_range_limits,
 )
 from disaster_recovery.asset_paths import resolve_config_asset, resolve_semantic_rl_asset
@@ -1197,7 +1198,10 @@ class RecoveryController(Node):
                 self.latest_scan_stamp_sec = None
         self.latest_scan_angle_min = float(getattr(msg, 'angle_min', 0.0))
         ang_inc = float(getattr(msg, 'angle_increment', 0.0))
-        self.latest_scan_angle_increment = ang_inc if ang_inc != 0.0 else None
+        if len(ranges) >= 2 and ang_inc == 0.0:
+            self.latest_scan_angle_increment = 0.0
+        else:
+            self.latest_scan_angle_increment = ang_inc if ang_inc != 0.0 else None
         if not self._scan_angles_finite():
             # Keep the unusable angle metadata: the CBF fails safe to (0, 0), and control_loop() stops every
             # backtracking path and skips the RL warm-up (_scan_angles_finite) until the next valid scan. The flags
@@ -1306,25 +1310,27 @@ class RecoveryController(Node):
         )
 
     def _scan_angles_finite(self) -> bool:
-        """False while the latest /scan has non-finite or overflowing angle metadata. cb_scan() keeps that metadata so
-        the CBF fails safe, but the scan's ranges then have no bearings, and nothing may place them until the next
-        valid scan (#50, #58)."""
+        """False while the latest /scan has non-finite, float32-overflowing, or zero-increment multi-ray angle
+        metadata. cb_scan() keeps that metadata so the CBF fails safe, but the scan's ranges then have no bearings,
+        and nothing may place them until the next valid scan (#50, #58, #63)."""
         a_min = float(self.latest_scan_angle_min)
         inc = self.latest_scan_angle_increment
         if not math.isfinite(a_min):
             return False
+        raw_ranges = getattr(self, "latest_raw_ranges", None)
+        n_rays = len(raw_ranges) if raw_ranges else 0
         if inc is None:
-            return True
+            return scan_angles_finite_f32(max(1, n_rays), a_min, None)
         inc_f = float(inc)
         if not math.isfinite(inc_f):
             return False
-        raw_ranges = getattr(self, "latest_raw_ranges", None)
-        n_rays = len(raw_ranges) if raw_ranges else 0
         if n_rays > 1:
+            if inc_f == 0.0:
+                return False
             span = float(n_rays - 1) * inc_f
             if not (math.isfinite(span) and math.isfinite(a_min + span)):
                 return False
-        return True
+        return scan_angles_finite_f32(n_rays, a_min, inc_f)
 
     def control_loop(self):
         """Timer callback. The sections run in this order within one tick, so a state that one section sets is
