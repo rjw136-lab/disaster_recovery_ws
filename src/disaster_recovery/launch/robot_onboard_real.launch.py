@@ -85,6 +85,15 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    stream_gate_node = Node(
+        package='disaster_recovery',
+        executable='stream_gate_node',
+        name='stream_gate_node',
+        output='screen',
+        parameters=[param_file],
+        emulate_tty=True,
+    )
+
     return LaunchDescription([
         param_file_arg,
         enable_phase4_arg,
@@ -93,4 +102,5 @@ def generate_launch_description():
         gas_sensor_node,
         blackbox_node,
         audio_node,
+        stream_gate_node,
     ])

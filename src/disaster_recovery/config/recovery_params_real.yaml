@@ -128,4 +128,19 @@ audio_capture_node:
     sample_rate: 48000
     channels: 1
     chunk_duration_sec: 0.5
-    audio_topic: "/audio/raw"
+    audio_topic: "/robot_local/audio/raw"
+
+stream_gate_node:
+  ros__parameters:
+    camera_in_topic: "/robot_local/camera/image_raw/compressed"
+    camera_out_topic: "/camera/image_raw/compressed"
+    audio_in_topic: "/robot_local/audio/raw"
+    audio_out_topic: "/audio/raw"
+    heartbeat_topic: "/heartbeat"
+    status_topic: "/stream_gate/status"
+    heartbeat_timeout_s: 3.0
+    failback_stable_s: 2.0
+    failback_max_gap_s: 0.5
+    require_first_heartbeat: true
+    force_active: false
+    status_rate_hz: 1.0

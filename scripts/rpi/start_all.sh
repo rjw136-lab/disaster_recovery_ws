@@ -13,7 +13,7 @@ if [ -f "$HOME/.bashrc" ]; then
 fi
 
 # 기존 프로세스 정리
-pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder' 2>/dev/null || true
+pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node' 2>/dev/null || true
 sleep 1
 
 echo "============================================================"
@@ -27,7 +27,7 @@ SCRIPT_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CAM_INFO_ARGS=()
 for cand in \
     "${SCRIPT_DIR}/imx219_640x480_fullfov.yaml" \
-    "/home/lab/imx219_640x480_fullfov.yaml" \
+    "$HOME/imx219_640x480_fullfov.yaml" \
     "${SCRIPT_WS}/src/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
     "${SCRIPT_WS}/install/disaster_recovery/share/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
     "$HOME/ws/disaster_recovery_ws/src/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
@@ -46,6 +46,7 @@ ros2 run camera_ros camera_node --ros-args \
     -p sensor_mode:=1640:1232 \
     -p FrameDurationLimits:="[66666, 66666]" \
     -p jpeg_quality:=70 \
+    -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \
     "${CAM_INFO_ARGS[@]}" > /tmp/camera_node.log 2>&1 &
 CAM_PID=$!
 sleep 2
@@ -72,7 +73,7 @@ echo "============================================================"
 cleanup() {
     echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
     kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
-    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder' 2>/dev/null || true
+    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node' 2>/dev/null || true
     echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
     exit 0
 }

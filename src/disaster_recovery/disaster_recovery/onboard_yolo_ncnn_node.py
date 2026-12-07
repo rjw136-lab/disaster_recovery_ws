@@ -72,7 +72,7 @@ LATENCY_EMA_ALPHA = 0.2
 # Every parameter and its default (design §6.10); config/onboard_yolo_params.yaml carries the same values.
 PARAM_DEFAULTS: Dict[str, Any] = {
     'model_dir': '',
-    'image_topic': '/camera/image_raw/compressed',
+    'image_topic': '/robot_local/camera/image_raw/compressed',
     'heartbeat_topic': '/heartbeat',
     'output_topic': '/semantic_map/cached_objects',
     'status_topic': '/onboard_yolo/status',

@@ -5,7 +5,7 @@ onboard_yolo_ncnn_node:
   ros__parameters:
     # Input and output
     model_dir: ""                                   # NCNN folder with export_manifest.json (required)
-    image_topic: /camera/image_raw/compressed
+    image_topic: /robot_local/camera/image_raw/compressed
     heartbeat_topic: /heartbeat
     output_topic: /semantic_map/cached_objects
     status_topic: /onboard_yolo/status

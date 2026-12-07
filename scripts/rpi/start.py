@@ -16,11 +16,11 @@ import sys
 import os
 import time
 import signal
-import socket
 import subprocess
 import argparse
 import re
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 # --- ANSI 컬러 코드 정의 ---
 COLOR_RESET = "\033[0m"
@@ -41,11 +41,11 @@ MANAGED_PROCESSES = []
 CLEANUP_CALLED = False
 
 
-def find_script(filename):
-    """스크립트 파일의 위치(동일 폴더 또는 /home/lab)를 자동으로 탐색합니다."""
+def find_script(filename: str) -> Optional[str]:
+    """스크립트 파일의 위치(동일 폴더 또는 홈 디렉터리)를 자동으로 탐색합니다."""
     candidates = [
         Path(__file__).resolve().parent / filename,
-        Path("/home/lab") / filename,
+        Path.home() / filename,
     ]
     for c in candidates:
         if c.exists():
@@ -53,12 +53,26 @@ def find_script(filename):
     return None
 
 
-def find_camera_info_file(filename="imx219_640x480_fullfov.yaml"):
+def find_workspace_root() -> Optional[Path]:
+    """빌드된 disaster_recovery_ws 워크스페이스 루트를 탐색합니다."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    candidates = [
+        repo_root,
+        Path.home() / "ws/disaster_recovery_ws",
+        Path.home() / "disaster_recovery_ws",
+    ]
+    for c in candidates:
+        if (c / "install/setup.bash").is_file():
+            return c.resolve()
+    return None
+
+
+def find_camera_info_file(filename: str = "imx219_640x480_fullfov.yaml") -> Optional[Path]:
     """Full-FOV IMX219 카메라 캘리브레이션 YAML 경로를 탐색합니다."""
     script_dir = Path(__file__).resolve().parent
     candidates = [
         script_dir / filename,
-        Path("/home/lab") / filename,
+        Path.home() / filename,
         script_dir.parent.parent / "src/disaster_recovery/config" / filename,
         script_dir.parent.parent / "install/disaster_recovery/share/disaster_recovery/config" / filename,
         Path.home() / "ws/disaster_recovery_ws/src/disaster_recovery/config" / filename,
@@ -87,10 +101,13 @@ def get_ros_env():
     # 기본 환경변수 복사
     env = os.environ.copy()
 
-    # bashrc 및 ros humble setup.bash 를 통하여 완전한 ROS 환경변수 맵 추출
+    # bashrc, ros humble setup.bash 및 워크스페이스 install/setup.bash 로드
+    ws_root = find_workspace_root()
+    ws_setup = f'source "{ws_root / "install/setup.bash"}" 2>/dev/null; ' if ws_root is not None else ''
     setup_cmd = (
         'source /opt/ros/humble/setup.bash 2>/dev/null; '
         '[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc" 2>/dev/null; '
+        f'{ws_setup}'
         'env'
     )
     try:
@@ -112,13 +129,19 @@ def get_ros_env():
     env["LDS_MODEL"] = env.get("LDS_MODEL", "LDS-01")
     env["ROS_DOMAIN_ID"] = env.get("ROS_DOMAIN_ID", "0")
     env["PYTHONUNBUFFERED"] = "1"
+    src_pkg = Path(__file__).resolve().parent.parent.parent / "src/disaster_recovery"
+    if src_pkg.is_dir():
+        prev_py = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_pkg}:{prev_py}" if prev_py else str(src_pkg)
 
     return env
 
 
-def get_network_ips():
+def get_network_ips() -> Dict[str, Any]:
     """WLAN 및 Tailscale IP 주소를 조회합니다."""
-    ips = {"wlan": None, "tailscale": None, "all": []}
+    wlan: Optional[str] = None
+    tailscale: Optional[str] = None
+    others: List[Tuple[str, str]] = []
     try:
         res = subprocess.run(['ip', '-4', 'addr', 'show'], capture_output=True, text=True, check=False)
         cur_iface = None
@@ -130,14 +153,14 @@ def get_network_ips():
             if m_ip and cur_iface:
                 ip_addr = m_ip.group(1)
                 if cur_iface.startswith("wlan") or cur_iface.startswith("wl"):
-                    ips["wlan"] = ip_addr
+                    wlan = ip_addr
                 elif "tailscale" in cur_iface:
-                    ips["tailscale"] = ip_addr
+                    tailscale = ip_addr
                 elif ip_addr != "127.0.0.1":
-                    ips["all"].append((cur_iface, ip_addr))
+                    others.append((cur_iface, ip_addr))
     except Exception:
         pass
-    return ips
+    return {"wlan": wlan, "tailscale": tailscale, "all": others}
 
 
 def check_hardware():
@@ -177,7 +200,10 @@ def check_hardware():
 def kill_existing_processes():
     """이전 실행으로 남아있는 잔여 프로세스들을 깨끗이 정리합니다."""
     print(f"{COLOR_BOLD}🧹 [2단계] 기존 잔여 프로세스 정리 중...{COLOR_RESET}")
-    pattern = 'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|hlds_laser|robot_state_publisher|audio_capture_node.py'
+    pattern = (
+        'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|'
+        'hlds_laser|robot_state_publisher|audio_capture_node|stream_gate_node'
+    )
     try:
         subprocess.run(['pkill', '-f', pattern], capture_output=True, check=False)
         time.sleep(1.0)
@@ -281,17 +307,23 @@ def show_status():
     """현재 실행 중인 로봇 시스템 프로세스 상태를 표시합니다."""
     print(f"\n{COLOR_BOLD}📊 재난구조로봇 현재 구동 상태 점검{COLOR_RESET}")
     print("=" * 70)
-    pattern = 'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|hlds_laser|robot_state_publisher|audio_capture_node.py'
+    pattern = (
+        'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|'
+        'hlds_laser|robot_state_publisher|audio_capture_node|stream_gate_node'
+    )
     res = subprocess.run(['pgrep', '-a', '-f', pattern], capture_output=True, text=True, check=False)
 
-    lines = [l for l in res.stdout.splitlines() if 'pgrep' not in l and 'start.py --status' not in l]
+    lines = [
+        line for line in res.stdout.splitlines()
+        if 'pgrep' not in line and 'start.py --status' not in line
+    ]
     if not lines:
         print(f"  {COLOR_YELLOW}현재 실행 중인 재난구조로봇 프로세스가 없습니다.{COLOR_RESET}")
         print(f"  👉 실행하려면 터미널에 {COLOR_GREEN}start.py{COLOR_RESET} 를 입력하세요.")
     else:
         print(f"  {COLOR_GREEN}실행 중인 프로세스 ({len(lines)}개):{COLOR_RESET}")
-        for l in lines:
-            print(f"    • {l}")
+        for line in lines:
+            print(f"    • {line}")
     print("=" * 70)
 
 
@@ -306,7 +338,10 @@ def main():
     parser.add_argument("--no-audio", action="store_true", help="오디오 마이크 수집 노드를 제외하고 구동합니다.")
     parser.add_argument("--no-camera", action="store_true", help="카메라 노드를 제외하고 구동합니다.")
     parser.add_argument("--no-aruco", action="store_true", help="ArUco 마커 감지 및 웹 스트리밍 노드를 제외합니다.")
-    parser.add_argument("--marker-size", type=float, default=0.10, help="ArUco 마커 실제 한 변 길이 (미터 단위, 기본값: 0.10 = 10.0cm)")
+    parser.add_argument(
+        "--marker-size", type=float, default=0.10,
+        help="ArUco 마커 실제 한 변 길이 (미터 단위, 기본값: 0.10 = 10.0cm)",
+    )
     parser.add_argument("--size-cm", type=float, default=None, help="ArUco 마커 실제 한 변 길이 (cm 단위, 예: 10.0)")
     args = parser.parse_args()
 
@@ -337,11 +372,11 @@ def main():
     # 4. 단계별 노드 실행
     print(f"{COLOR_BOLD}🚀 [3단계] 재난구조로봇 서브시스템 순차 기동 시작...{COLOR_RESET}\n")
 
-    # [1/4] TurtleBot3 Bringup
+    # [1/5] TurtleBot3 Bringup
     bringup_cmd = ['ros2', 'launch', 'turtlebot3_bringup', 'robot.launch.py']
-    launch_process("🐢 [1/4] TurtleBot3 Bringup (모터/라이다/센서/TF)", bringup_cmd, "bringup.log", env, wait_sec=3.5)
+    launch_process("🐢 [1/5] TurtleBot3 Bringup (모터/라이다/센서/TF)", bringup_cmd, "bringup.log", env, wait_sec=3.5)
 
-    # [2/4] Camera Node
+    # [2/5] Camera Node
     if not args.no_camera:
         cam_cmd = [
             'ros2', 'run', 'camera_ros', 'camera_node',
@@ -352,23 +387,52 @@ def main():
             '-p', 'sensor_mode:=1640:1232',
             '-p', 'FrameDurationLimits:=[66666, 66666]',
             '-p', 'jpeg_quality:=70',
+            '-r', '/camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed',
         ]
         cam_info_file = find_camera_info_file()
         if cam_info_file is not None:
             cam_cmd.extend(['-p', f'camera_info_url:={cam_info_file.as_uri()}'])
-        launch_process("📷 [2/4] 라즈베리파이 카메라 노드 (camera_ros)", cam_cmd, "camera.log", env, wait_sec=2.0)
+        launch_process("📷 [2/5] 라즈베리파이 카메라 노드 (camera_ros)", cam_cmd, "camera.log", env, wait_sec=2.0)
     else:
-        print(f"  {COLOR_YELLOW}⏩ [2/4] 카메라 노드 구동 건너뜀 (--no-camera){COLOR_RESET}\n")
+        print(f"  {COLOR_YELLOW}⏩ [2/5] 카메라 노드 구동 건너뜀 (--no-camera){COLOR_RESET}\n")
 
-    # [3/4] Audio Capture Node
+    # [3/5] Audio Capture Node
     audio_script = find_script("audio_capture_node.py")
     if not args.no_audio and audio_script:
         audio_cmd = ['python3', '-u', audio_script]
-        launch_process("🎙️ [3/4] 현장 오디오 수집 노드 (/audio/raw)", audio_cmd, "audio.log", env, wait_sec=1.5)
+        launch_process(
+            "🎙️ [3/5] 현장 오디오 수집 노드 (/robot_local/audio/raw)",
+            audio_cmd, "audio.log", env, wait_sec=1.5,
+        )
     else:
-        print(f"  {COLOR_YELLOW}⏩ [3/4] 오디오 수집 노드 건너뜀{COLOR_RESET}\n")
+        print(f"  {COLOR_YELLOW}⏩ [3/5] 오디오 수집 노드 건너뜀{COLOR_RESET}\n")
 
-    # [4/4] ArUco Detector & Web Streaming
+    # [4/5] Outbound Wi-Fi Stream Gate Node
+    if not args.no_camera or not args.no_audio:
+        ws_root = find_workspace_root()
+        repo_gate = Path(__file__).resolve().parent.parent.parent / (
+            "src/disaster_recovery/disaster_recovery/stream_gate_node.py"
+        )
+        gate_cmd: Optional[List[str]] = None
+        if ws_root is not None:
+            gate_cmd = ['ros2', 'run', 'disaster_recovery', 'stream_gate_node']
+        elif repo_gate.is_file():
+            gate_cmd = ['python3', '-u', str(repo_gate)]
+        else:
+            local_gate = find_script("stream_gate_node.py")
+            if local_gate:
+                gate_cmd = ['python3', '-u', local_gate]
+        if gate_cmd is not None:
+            launch_process(
+                "🚦 [4/5] Wi-Fi 송신 게이트 노드 (/robot_local/* -> /camera, /audio)",
+                gate_cmd, "stream_gate.log", env, wait_sec=1.5,
+            )
+        else:
+            print(f"  {COLOR_RED}✘ [4/5] stream_gate_node 미발견 — 관제 PC 송신이 차단됩니다.{COLOR_RESET}\n")
+    else:
+        print(f"  {COLOR_YELLOW}⏩ [4/5] Wi-Fi 송신 게이트 노드 건너뜀{COLOR_RESET}\n")
+
+    # [5/5] ArUco Detector & Web Streaming
     aruco_script = find_script("aruco_detector.py")
     if not args.no_aruco and aruco_script:
         marker_size = (args.size_cm / 100.0) if args.size_cm is not None else args.marker_size
@@ -377,10 +441,10 @@ def main():
             '--rotate', '270',
             '--marker-size', str(marker_size)
         ]
-        launch_process("🎯 [4/4] ArUco 마커 감지 & 3D 포즈 추정 웹 노드", aruco_cmd, "aruco.log", env, wait_sec=1.5)
+        launch_process("🎯 [5/5] ArUco 마커 감지 & 3D 포즈 추정 웹 노드", aruco_cmd, "aruco.log", env, wait_sec=1.5)
     else:
         marker_size = 0.10
-        print(f"  {COLOR_YELLOW}⏩ [4/4] ArUco 감지 노드 건너뜀{COLOR_RESET}\n")
+        print(f"  {COLOR_YELLOW}⏩ [5/5] ArUco 감지 노드 건너뜀{COLOR_RESET}\n")
 
     # 5. 네트워크 및 대시보드 출력
     ips = get_network_ips()
@@ -405,13 +469,15 @@ def main():
     • {COLOR_WHITE}/cmd_vel{COLOR_RESET}            : 로봇 모터 주행 제어 명령
     • {COLOR_WHITE}/scan{COLOR_RESET}               : 360도 LDS-01 라이다 거리 센서 데이터
     • {COLOR_WHITE}/camera/image_raw{COLOR_RESET}   : 480x640 실시간 카메라 영상
-    • {COLOR_WHITE}/audio/raw{COLOR_RESET}          : 재난 현장 USB 마이크 실시간 음성 스트림
+    • {COLOR_WHITE}/audio/raw{COLOR_RESET}          : 재난 현장 USB 마이크 실시간 음성 스트림 (stream_gate_node 중계)
+    • {COLOR_WHITE}/stream_gate/status{COLOR_RESET} : Wi-Fi 영상·음성 송신 게이트 상태 (1 Hz JSON)
     • {COLOR_WHITE}/odom, /tf{COLOR_RESET}          : 로봇 오도메트리 위치 및 좌표 변환
 
 {COLOR_BOLD}📝 통합 로그 저장 위치:{COLOR_RESET}
     • Bringup 로그 : {LOG_DIR}/bringup.log
     • 카메라 로그  : {LOG_DIR}/camera.log
     • 오디오 로그  : {LOG_DIR}/audio.log
+    • 게이트 로그  : {LOG_DIR}/stream_gate.log
     • ArUco 로그   : {LOG_DIR}/aruco.log
 
 {COLOR_MAGENTA}{COLOR_BOLD}💡 사용 팁:{COLOR_RESET}

@@ -11,7 +11,6 @@ Description:
 =================================================================================================
 """
 
-import sys
 import subprocess
 import time
 
@@ -21,10 +20,15 @@ COLOR_GREEN = "\033[32m"
 COLOR_YELLOW = "\033[33m"
 COLOR_RED = "\033[31m"
 
+
 def stop_all():
     print(f"{COLOR_YELLOW}{COLOR_BOLD}🛑 재난구조로봇 시스템의 모든 노드를 안전하게 종료합니다...{COLOR_RESET}")
-    pattern = 'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|audio_capture_node|recovery_controller|aruco_docking|gas_sensor_node|blackbox_recorder|start.py'
-    
+    pattern = (
+        'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|turtlebot3_ros|'
+        'hlds_laser|robot_state_publisher|audio_capture_node|recovery_controller|'
+        'aruco_docking|gas_sensor_node|blackbox_recorder|stream_gate_node|start.py'
+    )
+
     # 1. 1차 정중한 종료 (SIGTERM)
     subprocess.run(['pkill', '-15', '-f', pattern], capture_output=True, check=False)
     time.sleep(1.2)
@@ -34,6 +38,7 @@ def stop_all():
     time.sleep(0.5)
 
     print(f"{COLOR_GREEN}{COLOR_BOLD}✅ 모터, 라이다, 카메라, 마이크, 웹 스트리밍 프로세스가 모두 완전히 종료되었습니다.{COLOR_RESET}")
+
 
 if __name__ == '__main__':
     stop_all()

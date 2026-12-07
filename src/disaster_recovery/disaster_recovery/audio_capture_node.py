@@ -12,7 +12,8 @@ Description:
     - Format: S16_LE (Signed 16-bit PCM)
     - Channels: 1 (Mono)
     - Sample Rate: 48,000 Hz
-  Streams captured raw PCM byte packets to ROS 2 topic /audio/raw (std_msgs/UInt8MultiArray).
+  Streams captured raw PCM byte packets to the robot-local ROS 2 topic /robot_local/audio/raw
+  (std_msgs/UInt8MultiArray), which stream_gate_node relays to /audio/raw while connected.
 =================================================================================================
 """
 
@@ -39,7 +40,7 @@ class AudioCaptureNode(Node):
         self.declare_parameter('sample_rate', 48000)
         self.declare_parameter('channels', 1)
         self.declare_parameter('chunk_duration_sec', 0.5)
-        self.declare_parameter('audio_topic', '/audio/raw')
+        self.declare_parameter('audio_topic', '/robot_local/audio/raw')
 
         self.alsa_device = self.get_parameter('alsa_device').value
         self.sample_rate = self.get_parameter('sample_rate').value
@@ -59,7 +60,8 @@ class AudioCaptureNode(Node):
 
         self.get_logger().info(
             f"Starting Audio Capture: Device={self.alsa_device}, "
-            f"Rate={self.sample_rate}Hz, Channels={self.channels}, Chunk={self.chunk_duration}s ({self.chunk_bytes} bytes)"
+            f"Rate={self.sample_rate}Hz, Channels={self.channels}, "
+            f"Chunk={self.chunk_duration}s ({self.chunk_bytes} bytes)"
         )
 
         # Background capture thread
@@ -87,10 +89,15 @@ class AudioCaptureNode(Node):
                 )
 
                 while self.running and rclpy.ok():
+                    if self.process.stdout is None:
+                        break
                     raw_data = self.process.stdout.read(self.chunk_bytes)
                     if not raw_data or len(raw_data) < self.chunk_bytes:
                         if self.process.poll() is not None:
-                            err = self.process.stderr.read().decode(errors='ignore')
+                            err = (
+                                self.process.stderr.read().decode(errors='ignore')
+                                if self.process.stderr is not None else ''
+                            )
                             self.get_logger().warn(f"arecord process terminated. Error: {err}")
                             break
                         continue
@@ -106,7 +113,8 @@ class AudioCaptureNode(Node):
                         int16_arr = np.frombuffer(raw_data, dtype=np.int16)
                         rms = np.sqrt(np.mean(int16_arr.astype(np.float32) ** 2))
                         self.get_logger().info(
-                            f"[Mic Streaming] Transmitted {self.packet_count} chunks to {self.audio_topic} (RMS: {rms:.1f})"
+                            f"[Mic Streaming] Transmitted {self.packet_count} chunks "
+                            f"to {self.audio_topic} (RMS: {rms:.1f})"
                         )
 
             except Exception as e:

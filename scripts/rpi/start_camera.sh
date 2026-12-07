@@ -13,7 +13,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CAM_INFO_ARGS=()
 for cand in \
     "${SCRIPT_DIR}/imx219_640x480_fullfov.yaml" \
-    "/home/lab/imx219_640x480_fullfov.yaml" \
+    "$HOME/imx219_640x480_fullfov.yaml" \
     "${REPO_ROOT}/src/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
     "${REPO_ROOT}/install/disaster_recovery/share/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
     "$HOME/ws/disaster_recovery_ws/src/disaster_recovery/config/imx219_640x480_fullfov.yaml" \
@@ -24,7 +24,7 @@ for cand in \
     fi
 done
 
-echo "📷 카메라 노드 시작 (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70)..."
+echo "📷 카메라 노드 시작 (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local/camera/image_raw/compressed)..."
 nohup ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
@@ -32,8 +32,34 @@ nohup ros2 run camera_ros camera_node --ros-args \
     -p sensor_mode:=1640:1232 \
     -p FrameDurationLimits:="[66666, 66666]" \
     -p jpeg_quality:=70 \
+    -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \
     "${CAM_INFO_ARGS[@]}" \
     < /dev/null > /tmp/camera_node.log 2>&1 &
 sleep 2
-echo "✅ 카메라 프로세스 구동 확인:"
-ps aux | grep camera_node | grep -v grep
+
+if ! pgrep -f '[s]tream_gate_node' >/dev/null 2>&1; then
+    WS_DIR=""
+    for cand in "$REPO_ROOT" "$HOME/ws/disaster_recovery_ws" "$HOME/disaster_recovery_ws"; do
+        if [ -f "$cand/install/setup.bash" ]; then
+            WS_DIR="$cand"
+            break
+        fi
+    done
+    if [ -n "$WS_DIR" ]; then
+        source "$WS_DIR/install/setup.bash"
+        echo "🚦 stream_gate_node 시작 (/robot_local/* -> /camera/image_raw/compressed, /audio/raw)..."
+        nohup ros2 run disaster_recovery stream_gate_node \
+            < /dev/null > /tmp/stream_gate_node.log 2>&1 &
+    elif [ -f "${REPO_ROOT}/src/disaster_recovery/disaster_recovery/stream_gate_node.py" ]; then
+        echo "🚦 stream_gate_node 시작 (소스 직접 실행)..."
+        PYTHONPATH="${REPO_ROOT}/src/disaster_recovery${PYTHONPATH:+:${PYTHONPATH}}" \
+            nohup python3 -u "${REPO_ROOT}/src/disaster_recovery/disaster_recovery/stream_gate_node.py" \
+            < /dev/null > /tmp/stream_gate_node.log 2>&1 &
+    else
+        echo "⚠ stream_gate_node 미발견 — 관제 PC로 /camera/image_raw/compressed를 전달하려면 stream_gate_node를 별도 구동하세요."
+    fi
+    sleep 1
+fi
+
+echo "✅ 카메라 및 스트림 게이트 프로세스 구동 확인:"
+ps aux | grep -E 'camera_node|stream_gate_node' | grep -v grep

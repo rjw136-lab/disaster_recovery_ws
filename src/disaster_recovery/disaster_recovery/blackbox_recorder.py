@@ -8,8 +8,9 @@ Author: Kyungpook National University / Jong Woo Ro
 Description:
   Onboard Local Blackbox Recorder.
   Triggered immediately upon network loss or emergency fault (/blackbox/trigger).
-  Terminates unnecessary Wi-Fi outbound video streaming load and securely writes high-definition
-  camera frames and synchronized sensor telemetry (/odom, /gas/level, /scan) to the local MicroSD.
+  Records uncompressed local camera frames (/camera/image_raw) and synchronized sensor telemetry
+  (/odom, /gas/level, /scan) to the local MicroSD. Outbound Wi-Fi camera/audio stream gating
+  during link loss is handled separately by stream_gate_node.
 =================================================================================================
 """
 

@@ -13,6 +13,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg_dir = get_package_share_directory('disaster_recovery')
     param_file = os.path.join(pkg_dir, 'config', 'recovery_params.yaml')
+    default_blackbox_dir = os.path.join(os.path.expanduser('~'), 'blackbox_logs')
 
     recovery_controller_node = Node(
         package='disaster_recovery',
@@ -48,15 +49,24 @@ def generate_launch_description():
         executable='blackbox_recorder',
         name='blackbox_recorder',
         output='screen',
-        parameters=[{'log_base_dir': '/home/ubuntu/blackbox_logs'}],
+        parameters=[{'log_base_dir': default_blackbox_dir}],
         emulate_tty=True
     )
 
-    # Generic AB13X USB mic (plughw:1,0, 48 kHz S16_LE mono) -> /audio/raw (UInt8MultiArray)
+    # Generic AB13X USB mic (plughw:1,0, 48 kHz S16_LE mono) -> /robot_local/audio/raw (relayed by stream_gate_node)
     audio_node = Node(
         package='disaster_recovery',
         executable='audio_capture_node',
         name='audio_capture_node',
+        output='screen',
+        parameters=[param_file],
+        emulate_tty=True
+    )
+
+    stream_gate_node = Node(
+        package='disaster_recovery',
+        executable='stream_gate_node',
+        name='stream_gate_node',
         output='screen',
         parameters=[param_file],
         emulate_tty=True
@@ -67,5 +77,6 @@ def generate_launch_description():
         aruco_docking_node,
         gas_sensor_node,
         blackbox_node,
-        audio_node
+        audio_node,
+        stream_gate_node
     ])
