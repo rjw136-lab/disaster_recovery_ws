@@ -410,6 +410,45 @@ $$
   - **오염/저품질 스캔**: 보수적 가드(`max_p_jump = 0.12 m`, `drift_cap = 0.16 m`, `corr_y` 차단) 유지 → 연기 오염 스캔 차단(Step A-2 단위 테스트 `test_stepA2_*` 검증; Gazebo `smoke_lidar_corruption` Sim+Real-ONNX `20/20` 무충돌).
   - **정상 고품질 스캔(`inliers >= 25`)**: `0.38 m` coarse-to-fine ICP 및 완화 가드(`max_p_jump = 0.38 m`, `drift_cap = 0.42 m`, `corr_y` 허용) 적용 → 30 cm급 누적 드리프트 흡수(단위 테스트 `test_stepA2_*` 오탐 방지 검증) 양립.
 
+### 2.6 통신 단절 뒤 RPi 4 온보드 YOLO26n 저상 장애물·조난자 탐지 ([`onboard_yolo_ncnn_node.py`](src/disaster_recovery/disaster_recovery/onboard_yolo_ncnn_node.py))
+
+> 📄 **설계 · 검증 근거**: 설계 문서 [`docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md`](docs/2026-12-06_온보드_YOLO26n_3단계_노드_설계.md) · 트러블슈팅 `#55`(데이터·학습 도구)·`#56`(노드 설계·구현)·`#59`(`v3` 재학습·카메라 롤 4-DOF 보정·G4/G5 재생) · 참고 연구[^xue2024][^stopel2026][^abaza2026] · 학습 기록 [`results.csv`](benchmark_results/learning_curve_histories/onboard_yolo_v3/results.csv) · 그림 스크립트 [`render_onboard_yolo_figures.py`](scripts/yolo/render_onboard_yolo_figures.py)
+
+- **목적**: 통신 단절(`/heartbeat` `3.0 s` 초과) 시 Host YOLO26n·`semantic_map_node`가 멈추면 제어기는 단절 전 캐시만 쓰며, LiDAR 평면(`0.171 m`) 아래 저상 장애물(약 `0.095 m`)은 LiDAR로도 보이지 않는다. 이를 위해 YOLO26n을 `{0: low_obstacle, 1: person}` 2클래스로 재학습하고, 단절 중에만 RPi 4 CPU(NPU 없음)에서 NCNN FP32(`imgsz 416`)로 추론하는 비상 탐지 노드를 구현했다.
+- **상태 전환 (`FailoverSupervisor`)**: `IDLE`(이미지 미구독·추론 없음) → 첫 heartbeat 수신 뒤 `3.0 s` 무수신 시 `ACTIVE`(제어기 자율 복귀 기준과 동일) → 간격 `≤ 0.5 s`로 이어진 heartbeat가 `2.0 s` 이상일 때만 `IDLE` 복귀(링크 플래핑 중 탐지 유지). 모델·매니페스트·ncnn·카메라 보정(`camera_height_m > 0`) 중 하나라도 없으면 `DISABLED`(무발행). `/cmd_vel`·제어기 파라미터는 어떤 경우에도 건드리지 않는다.
+- **처리 한 주기 (`2.5 Hz`, SoC `76 °C` 이상 `1.5 Hz`, `70 °C` 이하 복귀)**: ① 최신 압축 이미지 1장(`BEST_EFFORT`, `KEEP_LAST 1`, `0.5 s` 초과 시 폐기) + 그 순간 TF2 `odom → base_footprint` 자세 고정(추론 약 0.3 s 동안의 이동 오차 방지) → ② 270° 회전(옆으로 단 카메라, `#18`)·레터박스 → NCNN FP32 추론(스레드 2, 혼합 INT8/FP16이 RPi 4에서 FP32보다 `1.5-2.2배` 느림[^stopel2026]) → `conf ≥ 0.30` 클래스별 NMS → ③ 상자 하단 중심 지면 역투영 `d = R_z(ψ)·R_y(θ)·R_x(φ)·d0`, `P = C + t·d`(2026-12-07 4-DOF 실측: `h 0.1109 m`, `pitch 5.753°`, `yaw -0.497°`, `roll -1.029°`, 오프셋 `(0.100, -0.0115) m`, 타일 교점 8개 RMS `1.88 cm`); 하강각 `< 1°`·`0.20-3.0 m` 밖 폐기(1픽셀 거리 변화 `d²/(h·fy)` = 이 카메라에서 1 m 약 1.7 cm, 3 m 약 15 cm) → ④ 클래스별 최근접 연결(게이트 저상 `0.5 m`·사람 `0.8 m`), 위치 중앙값 창 `W = 5` + EMA `α = 0.7`, **3회 탐지 후 발행**[^abaza2026], `5 s` 미관측 시 추적 삭제 → ⑤ Host와 같은 JSON으로 `/semantic_map/cached_objects` 발행(제어기 코드 무변경): `low_obstacle` → `Ch1`(`0.22 m`), `person` → `Ch2`(`0.55 m`)로 Phase 4 4-Ch 정책 입력·CBF(활성 시)·시맨틱 A\*(`enable_semantic_astar_cost` 활성 시)에 반영.
+- **RPi 4 예산**: 로봇 전체 스택 동시 실행 측정에서 추론+NMS 평균 `289.3 ms`(p95 `301.4 ms`) → 주기 `400 ms`(`2.5 Hz`).
+- **학습 (`v3`)**: COCO 사전학습 YOLO26n, `imgsz 416`, 100에폭, SGD `lr0 0.003` 코사인, 배치 32, `close_mosaic 15`, Tesla V100. 데이터 `build_v3_clean`(학습 `6,431` / 검증 `1,573` / 시험 `1,572`장, 장면 단위 분할): ORG 반사 바닥 장애물 마스크 → 상자[^xue2024], Roboflow `ODSR-IHS` 바닥 장애물 4종(신발·양말 제외), Roboflow 쓰러진 사람 2종 + `yolo26x` 사람 의사 라벨, TB3 빈 복도 91장 배경. 배포 모델은 검증 mAP50-95 최고점 `best.pt`(49에폭)가 실기 무늬 없는 상자 `0/9`·사람 거리 `-17.1%`였으므로 `last.pt`(100에폭)를 채택(시험 AP50 `0.801` vs `best` `0.794`).
+
+<p align="center">
+  <img src="docs/images/evidence_onboard_yolo/onboard_yolo_v3_learning_curves.png" alt="[PNG] Onboard YOLO26n v3 learning curves" width="100%">
+</p>
+
+> 학습 곡선: 손실(학습·검증) · 검증 mAP · 검증 정밀도·재현율. 회색 = 모자이크 해제 마지막 15에폭, 점선 = `best.pt`(49에폭), 쇄선 = 배포 `last.pt`(100에폭). 검증 손실은 초반 이후 거의 줄지 않고, 검증 mAP50-95는 49에폭 `0.492` → 100에폭 `0.463`으로 소폭 하락한다(배포 선택은 실기 사진 기준).
+
+<p align="center">
+  <img src="docs/images/evidence_onboard_yolo/onboard_yolo_v3_epoch_evolution.gif" alt="[GIF] Onboard YOLO26n v3 detections by epoch on TB3 frames" width="100%">
+</p>
+
+> 학습 진행에 따른 탐지 변화(1·21·41·61·81·100에폭, TB3 사진: 무늬 없는 상자 1.21 m · 멀티탭 1.21 m · 빈 복도): 1에폭 무탐지 → 21·41에폭 우산꽂이 사람 오탐 → 61에폭 상자 누락 → 81·100에폭 상자·멀티탭 탐지, 빈 복도 무탐지. **이 사진들은 학습에는 쓰지 않았으나 배포 모델·`conf 0.30` 선정에 쓴 튜닝 세트라 독립 검증이 아니다.** PyTorch 체크포인트의 Ultralytics 기본 추론이므로 RPi 노드(NCNN, 정사각 416)의 신뢰도와 조금 다르다.
+
+| 평가 | 결과 |
+| :--- | :--- |
+| 시험셋 `build_v3_clean test` (`1,572`장, 학습 미사용) | 전체 AP50 `0.801` (AP50-95 `0.533`) · 저상 장애물 `0.795` (`0.555`) · 사람 `0.807` (`0.511`) |
+| NCNN 변환 일치 (검증 20장) | 상자 최대 차이 `0.0057 px` · 신뢰도 최대 차이 `1.15e-5` · 상자 `34/34` 일치 |
+| TB3 실기 사진 재생 G4 (각 9프레임, 줄자 거리 대비) | 무늬 없는 상자 `1.214 m` `5/9`(`conf 0.332-0.440`, `-6.46%`) · 멀티탭 `1.214 m` `9/9`(`0.693-0.814`, `-4.47%`) · 사람 `1.214 m` `9/9`(`0.675-0.856`, `-8.06%`) · 사람 `1.821 m` `9/9`(`0.893-0.900`, `-0.73%`), 모두 물체 1개 발행 |
+| 빈 복도 재생 G5 (`83`프레임) | 원시 탐지 2건(`conf 0.381-0.459`), 3회 규칙으로 발행 `0`건 |
+
+> G4·G5는 배포 모델(`last.pt`)·`conf 0.30` 선정에 쓴 튜닝 세트다. 모델 선택에 쓰지 않은 독립 검증은 미실시 4단계 로봇 실주행이다.
+
+<p align="center">
+  <img src="docs/images/evidence_onboard_yolo/onboard_yolo_g4_replay.gif" alt="[GIF] Onboard pipeline replay on TB3 G4 frames" width="100%">
+</p>
+
+> 온보드 파이프라인 재생(G4 상자·멀티탭): 270° 회전 → NCNN FP32 → 지면 역투영 → 3회 추적 → 발행. 왼쪽 = 카메라 사진·상자·신뢰도·거리, 오른쪽 = `odom` 1 m 격자의 로봇(파란 삼각형)과 발행 물체(주황 원, 추적 번호·탐지 횟수 `h`). Host PC에서 RPi와 같은 NCNN 모델로 재생한 결과이며 RPi 실주행 영상이 아니다.
+
+- **잔여 과제** ([§7](#7-알려진-한계-및-해결-이슈)과 동일): 4단계 실차 주행 검증·로봇 launch 연결·RPi 모델 배치 미완(`model_dir: ""` → 비활성), 제어기 캐시의 온보드 탐지 만료 미구현(오탐이 시행 종료까지 잔존), 무늬 없는 상자 신뢰도 여유 작음(`0.332-0.440` vs `0.30`), 내부 파라미터 공칭값(`fx=fy=530`, 왜곡 0).
+
 ---
 
 ## 3. Phase 4 통합 실험 결과 및 3D 영상

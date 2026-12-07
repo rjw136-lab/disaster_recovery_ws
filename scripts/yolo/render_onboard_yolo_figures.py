@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""README figures for the onboard YOLO26n detector (#55, #56, #59): learning curves and an epoch-evolution GIF.
+
+curves     reads an Ultralytics results.csv (committed copy:
+           benchmark_results/learning_curve_histories/onboard_yolo_v3/results.csv) and draws loss, mAP and
+           precision/recall per epoch. It marks the close-mosaic window (the last --close-mosaic epochs), the epoch
+           with the highest validation mAP50-95 (what Ultralytics saves as best.pt) and the deployed last epoch.
+           Runs on the host (matplotlib only).
+evolution  runs the periodic checkpoints of one training run on the same TB3 frames and writes one GIF frame per
+           checkpoint, plus a PNG that stacks all of them. Ultralytics saves epoch{N}.pt after N+1 epochs (N counts
+           from 0), so epoch0.pt is the model after 1 epoch. Frames are turned upright the way the node does
+           (rotation 270, the camera is mounted sideways, #18). Needs ultralytics (the ROS container); the
+           checkpoints and frames stay outside the repository.
+
+  python3 scripts/yolo/render_onboard_yolo_figures.py curves \\
+      --csv benchmark_results/learning_curve_histories/onboard_yolo_v3/results.csv \\
+      --out docs/images/evidence_onboard_yolo/onboard_yolo_v3_learning_curves.png
+  python3 scripts/yolo/render_onboard_yolo_figures.py evolution --weights-dir <run>/weights \\
+      --frame <raw_tb3>/session_20261207_g4-obj-121cm/000004.jpg --label "box 1.21 m" ... \\
+      --out docs/images/evidence_onboard_yolo/onboard_yolo_v3_epoch_evolution.gif
+"""
+import argparse
+import csv
+import os
+import sys
+from typing import Dict, List, Sequence, Tuple
+
+import numpy as np
+
+_PKG = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "disaster_recovery"))
+try:
+    from disaster_recovery import onboard_yolo_geometry as geo
+except ImportError:
+    sys.path.insert(0, _PKG)
+    from disaster_recovery import onboard_yolo_geometry as geo
+
+# (checkpoint file, epochs trained) for save_period 20 over 100 epochs; last.pt is the final epoch.
+DEFAULT_CHECKPOINTS = ("epoch0.pt:1", "epoch20.pt:21", "epoch40.pt:41", "epoch60.pt:61", "epoch80.pt:81",
+                       "last.pt:100")
+CLASS_COLORS_BGR = {0: (0, 140, 255), 1: (80, 200, 60)}  # low_obstacle orange, person green
+MAP50_95 = "metrics/mAP50-95(B)"
+
+
+def load_results(path: str) -> Dict[str, List[float]]:
+    """Columns of an Ultralytics results.csv as float lists (header names stripped of padding)."""
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"{path}: no rows")
+    cols: Dict[str, List[float]] = {}
+    for key in rows[0]:
+        name = key.strip()
+        cols[name] = [float(r[key]) for r in rows]
+    return cols
+
+
+def best_epoch(cols: Dict[str, List[float]]) -> int:
+    """Epoch with the highest validation mAP50-95 (the first one on ties), as Ultralytics picks best.pt."""
+    values = cols[MAP50_95]
+    idx = max(range(len(values)), key=lambda i: (values[i], -i))
+    return int(cols["epoch"][idx])
+
+
+def plot_curves(cols: Dict[str, List[float]], out: str, close_mosaic: int, title: str) -> Tuple[int, int]:
+    """Write the 3-panel learning curve PNG and return (best epoch, last epoch)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ep = cols["epoch"]
+    last = int(ep[-1])
+    best = best_epoch(cols)
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+    panels = (
+        ("Loss (train / val)", (("train/box_loss", "train box", "C0", "-"), ("val/box_loss", "val box", "C0", "--"),
+                                ("train/cls_loss", "train cls", "C3", "-"), ("val/cls_loss", "val cls", "C3", "--"))),
+        ("Validation mAP", (("metrics/mAP50(B)", "mAP50", "C2", "-"), (MAP50_95, "mAP50-95", "C4", "-"))),
+        ("Validation precision / recall", (("metrics/precision(B)", "precision", "C1", "-"),
+                                           ("metrics/recall(B)", "recall", "C5", "-"))),
+    )
+    for ax, (name, series) in zip(axes, panels):
+        for key, label, color, style in series:
+            ax.plot(ep, cols[key], style, color=color, label=label, linewidth=1.6)
+        ax.axvspan(last - close_mosaic + 0.5, last + 0.5, color="0.85", zorder=0,
+                   label=f"close mosaic (last {close_mosaic} ep)")
+        ax.axvline(best, color="0.35", linestyle=":", linewidth=1.2, label=f"best.pt (ep {best})")
+        ax.axvline(last, color="k", linestyle="-.", linewidth=1.2, label=f"deployed last.pt (ep {last})")
+        ax.set_title(name)
+        ax.set_xlabel("epoch")
+        ax.set_xlim(0.5, last + 0.5)
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=8, loc="best")
+    fig.suptitle(title)
+    fig.tight_layout()
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    fig.savefig(out, dpi=110)
+    plt.close(fig)
+    return best, last
+
+
+def parse_checkpoints(specs: Sequence[str]) -> List[Tuple[str, int]]:
+    """'file.pt:epochs' pairs."""
+    out: List[Tuple[str, int]] = []
+    for spec in specs:
+        name, _, epochs = spec.rpartition(":")
+        if not name or not epochs.isdigit():
+            raise ValueError(f"checkpoint spec {spec!r} is not file.pt:epochs")
+        out.append((name, int(epochs)))
+    return out
+
+
+def draw_panel(img: np.ndarray, dets: Sequence[Tuple[float, float, float, float, float, int]],
+               names: Dict[int, str], label: str, height: int) -> np.ndarray:
+    """Boxes and a caption on a copy of img, scaled to the given height."""
+    import cv2
+
+    canvas = img.copy()
+    for x1, y1, x2, y2, conf, cls in dets:
+        color = CLASS_COLORS_BGR.get(cls, (255, 255, 255))
+        cv2.rectangle(canvas, (int(x1), int(y1)), (int(x2), int(y2)), color, 3)
+        text = f"{names.get(cls, str(cls))} {conf:.2f}"
+        cv2.putText(canvas, text, (int(x1), max(18, int(y1) - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2,
+                    cv2.LINE_AA)
+    scale = height / canvas.shape[0]
+    canvas = cv2.resize(canvas, (int(round(canvas.shape[1] * scale)), height), interpolation=cv2.INTER_AREA)
+    bar = np.full((34, canvas.shape[1], 3), 30, dtype=np.uint8)
+    cv2.putText(bar, label, (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (235, 235, 235), 1, cv2.LINE_AA)
+    return np.vstack([bar, canvas])
+
+
+def render_evolution(weights_dir: str, checkpoints: Sequence[Tuple[str, int]], frames: Sequence[str],
+                     labels: Sequence[str], out_gif: str, out_png: str, rotation: int, conf: float, imgsz: int,
+                     total_epochs: int, panel_height: int) -> List[List[int]]:
+    """Write the GIF and the stacked PNG; return detections per checkpoint per frame (counts)."""
+    import cv2
+    from PIL import Image
+    from ultralytics import YOLO
+
+    images = []
+    for path in frames:
+        bgr = cv2.imread(path)
+        if bgr is None:
+            raise FileNotFoundError(path)
+        images.append(geo.rotate_frame(bgr, rotation))
+    rows: List[np.ndarray] = []
+    counts: List[List[int]] = []
+    for ckpt, epochs in checkpoints:
+        model = YOLO(os.path.join(weights_dir, ckpt))
+        names = {int(k): str(v) for k, v in model.names.items()}
+        panels = []
+        row_counts = []
+        for img, label in zip(images, labels):
+            res = model.predict(img, imgsz=imgsz, conf=conf, device="cpu", verbose=False)[0]
+            dets = [(float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(c), int(k))
+                    for b, c, k in zip(res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist())]
+            row_counts.append(len(dets))
+            panels.append(draw_panel(img, dets, names, label, panel_height))
+        body = np.hstack(panels)
+        head = np.full((44, body.shape[1], 3), 15, dtype=np.uint8)
+        cv2.putText(head, f"after {epochs} / {total_epochs} epochs ({ckpt}), conf >= {conf:.2f}", (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+        rows.append(np.vstack([head, body]))
+        counts.append(row_counts)
+    os.makedirs(os.path.dirname(os.path.abspath(out_gif)), exist_ok=True)
+    pil = [Image.fromarray(cv2.cvtColor(r, cv2.COLOR_BGR2RGB)) for r in rows]
+    durations = [1000] * (len(pil) - 1) + [2500]
+    pil[0].save(out_gif, save_all=True, append_images=pil[1:], duration=durations, loop=0, optimize=True)
+    cv2.imwrite(out_png, np.vstack(rows))
+    return counts
+
+
+def main(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("curves")
+    c.add_argument("--csv", required=True)
+    c.add_argument("--out", required=True)
+    c.add_argument("--close-mosaic", type=int, default=15)
+    c.add_argument("--title", default="Onboard YOLO26n v3 (imgsz 416, 2 classes) - 100 epochs on V100")
+    e = sub.add_parser("evolution")
+    e.add_argument("--weights-dir", required=True)
+    e.add_argument("--checkpoint", action="append", default=None, help="file.pt:epochs (repeatable)")
+    e.add_argument("--frame", action="append", required=True)
+    e.add_argument("--label", action="append", required=True)
+    e.add_argument("--out", required=True, help="GIF path; a PNG with the same stem is written next to it")
+    e.add_argument("--rotation", type=int, default=270)
+    e.add_argument("--conf", type=float, default=0.30)
+    e.add_argument("--imgsz", type=int, default=416)
+    e.add_argument("--total-epochs", type=int, default=100)
+    e.add_argument("--panel-height", type=int, default=400)
+    args = ap.parse_args(argv)
+    if args.cmd == "curves":
+        best, last = plot_curves(load_results(args.csv), args.out, args.close_mosaic, args.title)
+        print(f"wrote {args.out} (best epoch {best}, last epoch {last})")
+        return 0
+    if len(args.frame) != len(args.label):
+        ap.error("give one --label per --frame")
+    checkpoints = parse_checkpoints(args.checkpoint or DEFAULT_CHECKPOINTS)
+    out_png = os.path.splitext(args.out)[0] + ".png"
+    counts = render_evolution(args.weights_dir, checkpoints, args.frame, args.label, args.out, out_png,
+                              args.rotation, args.conf, args.imgsz, args.total_epochs, args.panel_height)
+    for (ckpt, epochs), row in zip(checkpoints, counts):
+        print(f"{ckpt} ({epochs} ep): detections per frame {row}")
+    print(f"wrote {args.out} and {out_png}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
