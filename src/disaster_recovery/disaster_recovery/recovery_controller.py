@@ -87,6 +87,14 @@ __all__ = [
     "estimate_scan_velocity_icp", "main",
 ]
 
+# Spatio-temporal despike guards (2026-12-08 field incident): a persistent thin/soft obstacle (chair leg ~4 cm,
+# backpack) returns 1-2 rays that the spatial-only continuity filter classified as smoke. A previous-scan return
+# inside the same +/-3 deg window within DESPIKE_TEMPORAL_SUPPORT_TOL_M marks a persistent obstacle, protected
+# below DESPIKE_PROTECT_RANGE_M; transient backscatter keeps no support and is still despiked.
+DESPIKE_PROTECT_RANGE_M = 1.20
+DESPIKE_TEMPORAL_SUPPORT_TOL_M = 0.12
+DESPIKE_MAX_SCAN_DT_S = 0.5
+
 
 class RecoveryController(Node):
     def __init__(self):
@@ -245,6 +253,7 @@ class RecoveryController(Node):
         self.is_phase2b = (self.recovery_strategy == 'proposed_rl') and self.enable_phase2b_envelope
         self.semantic_cache = SemanticObjectCache()
         self._scan_tick_seq = 0
+        self._prev_despike_scan: Optional[Tuple[np.ndarray, Optional[float]]] = None
         self._prev_escape_count = 0
         self._rl_cooldown_until = 0.0
         self._rl_lockout_anchor = None
@@ -1108,12 +1117,22 @@ class RecoveryController(Node):
             )
 
     @staticmethod
-    def _despike_lidar_ranges(ranges: np.ndarray) -> np.ndarray:
+    def _despike_lidar_ranges(
+        ranges: np.ndarray,
+        prev_ranges: Optional[np.ndarray] = None,
+        dt_s: Optional[float] = None,
+    ) -> np.ndarray:
         """
         Phase 2-B Layer-0 Spatio-Temporal Angular-Cluster Continuity Filter:
         Removes isolated 1-2 ray airborne smoke/dust backscatter spikes (< 2.2m)
         that lack spatial support (< 3 agreeing rays within +/-3 deg window),
         while preserving solid obstacles and ultra-close positive returns (0 < r < 0.10 -> 0.12).
+
+        With a previous raw scan (prev_ranges) and a valid dt_s in (0, DESPIKE_MAX_SCAN_DT_S], a candidate spike
+        below DESPIKE_PROTECT_RANGE_M whose +/-3 deg window holds a previous-scan return within
+        DESPIKE_TEMPORAL_SUPPORT_TOL_M is preserved: a thin obstacle seen on consecutive scans (chair leg,
+        backpack) survives, while a single-frame spike without previous support is still replaced by the
+        background percentile. Without prev_ranges the output is bit-identical to the spatial-only filter.
         """
         n = len(ranges)
         if n < 7:
@@ -1131,12 +1150,41 @@ class RecoveryController(Node):
         neighbors = np.stack([padded[3 - shift:3 - shift + n] for shift in range(-3, 4)], axis=0)
         close_count = np.sum(np.abs(neighbors - clean[None, :]) < 0.24, axis=0)
         spike_mask = (clean < 2.20) & (close_count < 3) & (~pos_close) & np.isfinite(ranges) & (ranges > 0.0)
+        if (
+            prev_ranges is not None
+            and len(prev_ranges) == n
+            and dt_s is not None
+            and 0.0 < dt_s <= DESPIKE_MAX_SCAN_DT_S
+        ):
+            # Temporal support: the same ray's previous-scan return inside the wrapped +/-3 ray window.
+            prev_pos = np.isfinite(prev_ranges) & (prev_ranges > 0.0)
+            prev_filled = np.where(prev_pos, prev_ranges, np.inf).astype(np.float32)
+            ppadded = np.concatenate((prev_filled[-3:], prev_filled, prev_filled[:3]))
+            prev_win = np.stack([ppadded[3 - shift:3 - shift + n] for shift in range(-3, 4)], axis=0)
+            temporal_support = np.min(np.abs(prev_win - ranges[None, :]), axis=0) <= DESPIKE_TEMPORAL_SUPPORT_TOL_M
+            temporal_keep = (
+                temporal_support
+                & (ranges < DESPIKE_PROTECT_RANGE_M)
+                & np.isfinite(ranges)
+                & (ranges > 0.0)
+            )
+            spike_mask &= ~temporal_keep
         if np.any(spike_mask):
             bg_val = np.percentile(neighbors, 75, axis=0).astype(np.float32)
             out = ranges.copy()
             out[spike_mask] = bg_val[spike_mask]
             return out
         return ranges
+
+    def _scan_stamp_seconds(self, msg: LaserScan) -> Optional[float]:
+        """Scan stamp in seconds: header stamp first, wall clock fallback, None when neither is available."""
+        stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
+        if stamp is not None and (int(getattr(stamp, 'sec', 0)) != 0 or int(getattr(stamp, 'nanosec', 0)) != 0):
+            return float(stamp.sec) + float(stamp.nanosec) * 1e-9
+        try:
+            return self.get_clock().now().nanoseconds * 1e-9
+        except Exception:
+            return None
 
     def cb_scan(self, msg: LaserScan):
         """
@@ -1155,6 +1203,15 @@ class RecoveryController(Node):
         if limits is not None:
             ranges[ranges > np.float32(limits[1])] = np.inf
         self._scan_tick_seq += 1
+
+        # Spatio-temporal despike support: snapshot the pre-smoke raw scan plus the stamp for the next cb_scan.
+        # The smoke simulation below fabricates transient single-tick spikes; a pre-smoke snapshot leaves them
+        # temporally unsupported, so they are still despiked exactly as before this filter gained temporal support.
+        stamp_s = self._scan_stamp_seconds(msg)
+        prev_despike_scan = None
+        if self.enable_lidar_despike:
+            prev_despike_scan = self._prev_despike_scan
+            self._prev_despike_scan = (ranges.copy(), stamp_s)
 
         # Simulate fire-smoke / airborne dust LiDAR backscatter & dropout during emergency return
         if (
@@ -1177,7 +1234,13 @@ class RecoveryController(Node):
 
         if self.enable_lidar_despike:
             raw_pre_despike = ranges
-            ranges = self._despike_lidar_ranges(ranges)
+            prev_ranges = None
+            dt_s = None
+            if prev_despike_scan is not None and stamp_s is not None:
+                prev_ranges, prev_stamp_s = prev_despike_scan
+                if prev_stamp_s is not None:
+                    dt_s = stamp_s - prev_stamp_s
+            ranges = self._despike_lidar_ranges(ranges, prev_ranges=prev_ranges, dt_s=dt_s)
             diff_mask = np.isfinite(raw_pre_despike) & (raw_pre_despike > 0.0) & (
                 (~np.isfinite(ranges)) | (np.abs(ranges - raw_pre_despike) > 1e-3)
             )
@@ -1188,14 +1251,7 @@ class RecoveryController(Node):
         self.latest_raw_ranges = list(ranges)
         if self.odom_initialized:
             self.latest_scan_pose = (self.current_x, self.current_y, self.current_theta)
-        stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
-        if stamp is not None and (int(getattr(stamp, 'sec', 0)) != 0 or int(getattr(stamp, 'nanosec', 0)) != 0):
-            self.latest_scan_stamp_sec = float(stamp.sec) + float(stamp.nanosec) * 1e-9
-        else:
-            try:
-                self.latest_scan_stamp_sec = self.get_clock().now().nanoseconds * 1e-9
-            except Exception:
-                self.latest_scan_stamp_sec = None
+        self.latest_scan_stamp_sec = stamp_s
         self.latest_scan_angle_min = float(getattr(msg, 'angle_min', 0.0))
         ang_inc = float(getattr(msg, 'angle_increment', 0.0))
         if len(ranges) >= 2 and ang_inc == 0.0:
