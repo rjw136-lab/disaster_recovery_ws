@@ -51,13 +51,27 @@ def parse_keep_classes(spec: str) -> Set[int]:
 
 
 def filter_remap_label_lines(label_path: str, keep_classes: Set[int], low_class_id: int = 0) -> List[str]:
-    """Keep boxes whose source class is in keep_classes and remap their class ID to low_class_id."""
+    """Keep boxes/polygons whose source class is in keep_classes and remap their class ID to low_class_id."""
     kept: List[str] = []
     with open(label_path, encoding='utf-8') as fh:
         for ln in fh:
             parts = ln.split()
-            if len(parts) >= 5 and int(parts[0]) in keep_classes:
+            if len(parts) < 5 or int(float(parts[0])) not in keep_classes:
+                continue
+            if len(parts) == 5:
                 kept.append(f'{low_class_id} ' + ' '.join(parts[1:5]) + '\n')
+            else:
+                vals = [float(v) for v in parts[1:]]
+                if len(vals) % 2:
+                    vals = vals[:-1]
+                xs, ys = vals[0::2], vals[1::2]
+                x0, y0 = max(0.0, min(xs)), max(0.0, min(ys))
+                x1, y1 = min(1.0, max(xs)), min(1.0, max(ys))
+                if x1 > x0 and y1 > y0:
+                    kept.append(
+                        f'{low_class_id} {(x0 + x1) / 2.0:.6f} {(y0 + y1) / 2.0:.6f} '
+                        f'{x1 - x0:.6f} {y1 - y0:.6f}\n'
+                    )
     return kept
 
 

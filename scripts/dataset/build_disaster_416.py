@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import random
@@ -62,8 +63,10 @@ SPLITS = ('train', 'val', 'test')
 IMG_EXTS = ('.jpg', '.jpeg', '.png', '.bmp')
 RF_SUFFIX_RE = re.compile(r'\.rf\.[0-9a-f]+\.\w+$', re.IGNORECASE)
 RF_STEM_EXT_RE = re.compile(r'_(jpg|jpeg|png|bmp)$', re.IGNORECASE)
+DEFAULT_LOW_NAMES = 'low_obstacle'
 DEFAULT_PERSON_NAMES = 'fallen,lying,sitting,standing,fall,stand,0,1,person'
 DEFAULT_DROP_NAMES = 'object'
+_CV2_ROTATE = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
 Box = Tuple[int, float, float, float, float]  # class, cx, cy, w, h (normalised)
 SplitReport = Dict[str, Dict[str, Dict[str, float]]]
@@ -77,6 +80,32 @@ class Frame:
     out_stem: str
     boxes: List[Box] = field(default_factory=list)
     split: str = ''
+    rotate_deg: int = 0
+
+
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def rotate_yolo_box(box: Box, rotation_deg: int) -> Box:
+    """Transform a normalized YOLO box (cls, cx, cy, w, h) to match rotate_frame(img, rotation_deg)."""
+    cls, cx, cy, w, h = box
+    if rotation_deg == 0:
+        return box
+    if rotation_deg == 90:
+        return cls, 1.0 - cy, cx, h, w
+    if rotation_deg == 180:
+        return cls, 1.0 - cx, 1.0 - cy, w, h
+    if rotation_deg == 270:
+        return cls, cy, 1.0 - cx, h, w
+    raise ValueError(f'unsupported rotation_deg: {rotation_deg}')
 
 
 # ---------------------------------------------------------------------------
@@ -262,27 +291,37 @@ class _RfImage:
 
 def load_roboflow(rf_dir: str, person_names: Set[str], drop_names: Set[str], dedup_iou: float, frame_gap: int,
                   index_map: Optional[Dict[int, int]] = None,
-                  drop_empty: bool = True) -> Tuple[List[Frame], Dict[str, int], str]:
+                  drop_empty: bool = True,
+                  low_names: Optional[Set[str]] = None) -> Tuple[List[Frame], Dict[str, int], str]:
     with open(os.path.join(rf_dir, 'data.yaml')) as fh:
         meta = yaml.safe_load(fh)
     names = meta['names']
     names = [names[k] for k in sorted(names)] if isinstance(names, dict) else list(names)
+    low_set = (
+        {s.strip().lower() for s in DEFAULT_LOW_NAMES.split(',') if s.strip()}
+        if low_names is None else low_names
+    )
     cls_map: Dict[int, Optional[int]] = {}
     for i, n in enumerate(names):
         key = str(n).strip().lower()
         if index_map is not None:
             cls_map[i] = index_map.get(i)
+        elif key in low_set:
+            cls_map[i] = 0
         elif key in person_names:
             cls_map[i] = 1
         elif key in drop_names:
             cls_map[i] = None
         else:
-            raise SystemExit(f'{rf_dir}: class {n!r} is neither in --rf-person-names nor --rf-drop-names')
+            raise SystemExit(
+                f'{rf_dir}: class {n!r} is not in --rf-low-names, --rf-person-names or --rf-drop-names'
+            )
     rf = meta.get('roboflow') or {}
     tag = re.sub(r'[^A-Za-z0-9]+', '-', str(rf.get('project') or os.path.basename(rf_dir.rstrip('/')))).strip('-')
 
     stats: Counter = Counter()
-    by_base: Dict[str, _RfImage] = {}
+    by_key: Dict[Tuple[str, str], _RfImage] = {}
+    seen_bases: Set[str] = set()
     for sp in ('train', 'valid', 'test'):
         img_dir = os.path.join(rf_dir, sp, 'images')
         if not os.path.isdir(img_dir):
@@ -292,6 +331,8 @@ def load_roboflow(rf_dir: str, person_names: Set[str], drop_names: Set[str], ded
                 continue
             stats['images_in_export'] += 1
             base = rf_base_name(f)
+            img_path = os.path.join(img_dir, f)
+            digest = _file_sha256(img_path)
             lbl = os.path.join(rf_dir, sp, 'labels', os.path.splitext(f)[0] + '.txt')
             boxes: List[Box] = []
             raw_boxes = read_label_file(lbl)
@@ -301,38 +342,46 @@ def load_roboflow(rf_dir: str, person_names: Set[str], drop_names: Set[str], ded
                     stats['boxes_dropped_class'] += 1
                     continue
                 boxes.append((m, cx, cy, w, h))
-            if base in by_base:
+            key_pair = (base, digest)
+            if key_pair in by_key:
                 stats['duplicate_uploads_merged'] += 1
             else:
-                by_base[base] = _RfImage(os.path.join(img_dir, f))
-            by_base[base].boxes.extend(boxes)
-            by_base[base].labelled = by_base[base].labelled or bool(raw_boxes)
-    for base in sorted(by_base):
-        d = by_base[base]
+                if base in seen_bases:
+                    stats['same_basename_distinct_images'] += 1
+                seen_bases.add(base)
+                by_key[key_pair] = _RfImage(img_path)
+            by_key[key_pair].boxes.extend(boxes)
+            by_key[key_pair].labelled = by_key[key_pair].labelled or bool(raw_boxes)
+    for key_pair in sorted(by_key):
+        d = by_key[key_pair]
         if not d.labelled:
             stats['frames_unlabelled_dropped'] += 1
-            del by_base[base]
+            del by_key[key_pair]
         elif not d.boxes and drop_empty:
             stats['frames_emptied_by_map_dropped'] += 1
-            del by_base[base]
-    groups = frame_run_groups(sorted(by_base), frame_gap)
+            del by_key[key_pair]
+    groups = frame_run_groups(sorted({base for base, _ in by_key}), frame_gap)
+    base_counts = Counter(base for base, _ in by_key)
     frames: List[Frame] = []
-    for base, d in sorted(by_base.items()):
+    for (base, digest), d in sorted(by_key.items()):
         kept = dedup_boxes(d.boxes, dedup_iou)
         stats['boxes_dedup_removed'] += len(d.boxes) - len(kept)
-        frames.append(Frame(f'rf:{tag}', f'rf:{tag}:{groups[base]}', d.image, f'rf_{tag}_{base}', kept))
+        stem = f'rf_{tag}_{base}' if base_counts[base] == 1 else f'rf_{tag}_{base}_{digest[:8]}'
+        frames.append(Frame(f'rf:{tag}', f'rf:{tag}:{groups[base]}', d.image, stem, kept))
     stats['frames'] = len(frames)
     stats['groups'] = len(set(groups.values()))
     return frames, dict(stats), tag
 
 
-def load_tb3(tb3_root: str) -> Tuple[List[Frame], Dict[str, int]]:
+def load_tb3(tb3_root: str, rotate_deg: int = 0, allow_unrotated: bool = False) -> Tuple[List[Frame], Dict[str, int]]:
     stats: Counter = Counter()
     frames: List[Frame] = []
     for sess in sorted(os.listdir(tb3_root)):
         sdir = os.path.join(tb3_root, sess)
         if not (sess.startswith('session_') and os.path.isdir(sdir)):
             continue
+        has_raw_meta = os.path.isfile(os.path.join(sdir, 'session.json'))
+        checked_orient = False
         place = sess.split('_', 2)[2] if sess.count('_') >= 2 else sess
         place = re.sub(r'_\d+$', '', place)  # session_<date>_<place>_2 is the same place
         for f in sorted(os.listdir(sdir)):
@@ -343,9 +392,22 @@ def load_tb3(tb3_root: str) -> Tuple[List[Frame], Dict[str, int]]:
             if not os.path.isfile(lbl):
                 stats['frames_unlabeled_skipped'] += 1
                 continue
+            img_path = os.path.join(sdir, f)
+            if has_raw_meta and rotate_deg == 0 and not allow_unrotated and not checked_orient:
+                checked_orient = True
+                sample = cv2.imread(img_path, cv2.IMREAD_UNCHANGED)
+                if sample is not None and sample.shape[1] > sample.shape[0]:
+                    raise SystemExit(
+                        f'{sdir}: raw landscape TB3 frame {f} ({sample.shape[1]}x{sample.shape[0]}) '
+                        'requires --tb3-rotate-deg 270 (or --allow-unrotated-tb3)'
+                    )
             boxes = [b for b in read_label_file(lbl) if b[0] in CLASS_NAMES]
-            frames.append(Frame('tb3', f'tb3:{place}', os.path.join(sdir, f), f'tb3_{sess}_{stem}', boxes))
+            if rotate_deg:
+                boxes = [rotate_yolo_box(b, rotate_deg) for b in boxes]
+            frames.append(Frame('tb3', f'tb3:{place}', img_path, f'tb3_{sess}_{stem}', boxes, rotate_deg=rotate_deg))
     stats['frames'] = len(frames)
+    if rotate_deg:
+        stats['rotate_deg'] = rotate_deg
     return frames, dict(stats)
 
 
@@ -399,10 +461,25 @@ def place_file(src: str, dst: str, mode: str) -> None:
     shutil.copy2(src, dst)
 
 
+def place_frame_image(frame: Frame, dst: str, mode: str) -> None:
+    if not frame.rotate_deg:
+        place_file(frame.image, dst, mode)
+        return
+    img = cv2.imread(frame.image, cv2.IMREAD_COLOR)
+    if img is None:
+        raise SystemExit(f'failed to read image for rotation: {frame.image}')
+    rot = cv2.rotate(img, _CV2_ROTATE[frame.rotate_deg])
+    params = [cv2.IMWRITE_JPEG_QUALITY, 90] if dst.lower().endswith(('.jpg', '.jpeg')) else []
+    if not cv2.imwrite(dst, rot, params):
+        raise SystemExit(f'failed to write rotated image: {dst}')
+
+
 def write_viz(frame: Frame, out_dir: str) -> None:
     img = cv2.imread(frame.image, cv2.IMREAD_COLOR)
     if img is None:
         return
+    if frame.rotate_deg:
+        img = cv2.rotate(img, _CV2_ROTATE[frame.rotate_deg])
     h, w = img.shape[:2]
     colors = {0: (0, 220, 255), 1: (255, 80, 255)}
     for c, cx, cy, bw, bh in frame.boxes:
@@ -422,6 +499,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help='how to treat unlabelled bystanders in ORG frames (required with --org)')
     p.add_argument('--org-person-labels', default='', help='pseudo_label_persons.py output folder')
     p.add_argument('--roboflow', action='append', default=[], help='Roboflow yolov8 export folder (repeatable)')
+    p.add_argument('--rf-low-names', default=DEFAULT_LOW_NAMES)
     p.add_argument('--rf-person-names', default=DEFAULT_PERSON_NAMES)
     p.add_argument('--rf-drop-names', default=DEFAULT_DROP_NAMES)
     p.add_argument('--rf-class-map', action='append', default=[],
@@ -438,6 +516,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument('--rf-frame-gap', type=int, default=5,
                    help='frame numbers at most this far apart belong to the same video group')
     p.add_argument('--tb3', default='', help='folder holding labelled session_* folders')
+    p.add_argument('--tb3-rotate-deg', type=int, choices=(0, 90, 180, 270), default=0,
+                   help='rotate TB3 images and YOLO boxes to match onboard inference (270 = 90 deg CCW)')
+    p.add_argument('--allow-unrotated-tb3', action='store_true',
+                   help='allow raw landscape TB3 sessions with --tb3-rotate-deg 0')
     p.add_argument('--dedup-iou', type=float, default=0.4,
                    help='Roboflow only: merge same-class boxes overlapping by at least this IoU. 0.4 because the '
                         'kalcetines export double-labels people (\'0\'/\'Fall\', \'1\'/\'Stand\') with boxes that '
@@ -482,6 +564,7 @@ def main(argv=None) -> int:
     unknown = set(index_maps) - {os.path.basename(d.rstrip('/')) for d in args.roboflow}
     if unknown:
         raise SystemExit(f'--rf-class-map names exports that are not given with --roboflow: {sorted(unknown)}')
+    low_names = {s.strip().lower() for s in args.rf_low_names.split(',') if s.strip()}
     person_names = {s.strip().lower() for s in args.rf_person_names.split(',') if s.strip()}
     drop_names = {s.strip().lower() for s in args.rf_drop_names.split(',') if s.strip()}
     frames: List[Frame] = []
@@ -492,11 +575,12 @@ def main(argv=None) -> int:
         source_stats['org'] = s
     for rf_dir in args.roboflow:
         f, s, tag = load_roboflow(rf_dir, person_names, drop_names, args.dedup_iou, args.rf_frame_gap,
-                                  index_maps.get(os.path.basename(rf_dir.rstrip('/'))), args.drop_empty_after_remap)
+                                  index_maps.get(os.path.basename(rf_dir.rstrip('/'))), args.drop_empty_after_remap,
+                                  low_names=low_names)
         frames += f
         source_stats[f'rf:{tag}'] = s
     if args.tb3:
-        f, s = load_tb3(args.tb3)
+        f, s = load_tb3(args.tb3, rotate_deg=args.tb3_rotate_deg, allow_unrotated=args.allow_unrotated_tb3)
         frames += f
         source_stats['tb3'] = s
     if not frames:
@@ -537,7 +621,7 @@ def main(argv=None) -> int:
     rows: List[Dict[str, Any]] = []
     for fr in frames:
         ext = os.path.splitext(fr.image)[1].lower()
-        place_file(fr.image, os.path.join(args.out, 'images', fr.split, fr.out_stem + ext), args.files)
+        place_frame_image(fr, os.path.join(args.out, 'images', fr.split, fr.out_stem + ext), args.files)
         with open(os.path.join(args.out, 'labels', fr.split, fr.out_stem + '.txt'), 'w') as fh:
             fh.write(format_boxes(fr.boxes))
         rows.append({'file': f'images/{fr.split}/{fr.out_stem}{ext}', 'source': fr.source, 'group': fr.group,
