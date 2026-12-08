@@ -433,7 +433,7 @@ class WebTelemetryNode(Node):
 
         self.bind_host = str(self.get_parameter('host').value)
         self.bind_port = int(self.get_parameter('port').value)
-        self.auth_token = str(self.get_parameter('auth_token').value)
+        self.auth_token = str(self.get_parameter('auth_token').value).strip()
         if self.bind_host not in _LOOPBACK_HOSTS and not self.auth_token:
             self.get_logger().warning(
                 f'Binding to non-loopback {self.bind_host} with empty auth_token: any client that can reach '
@@ -1039,6 +1039,23 @@ class WebTelemetryNode(Node):
                         self.wfile.write(body)
                     except OSError as err:
                         self.send_error(500, f'HUD HTML not found: {err}')
+                    return
+
+                if self.path == '/hud.css':
+                    css_path = os.path.join(os.path.dirname(node.html_path), 'hud.css')
+                    try:
+                        with open(css_path, 'rb') as f:
+                            body = f.read()
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/css; charset=utf-8')
+                        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except FileNotFoundError:
+                        self.send_error(404, 'HUD CSS not found')
+                    except OSError as err:
+                        self.send_error(500, f'HUD CSS read failed: {err}')
                     return
 
                 if self.path == '/api/events':

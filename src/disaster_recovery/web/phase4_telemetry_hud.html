@@ -4,9 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TB3 재난 구조 관제 · Phase 4</title>
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="hud.css" />
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&display=swap');
     :root {
       --bg: #09090b;
       --surface: #111114;
@@ -19,11 +18,11 @@
       margin: 0;
       background: var(--bg);
       color: #f4f4f5;
-      font-family: 'Noto Sans KR', 'Inter', -apple-system, sans-serif;
+      font-family: system-ui, sans-serif;
       min-height: 100vh;
     }
     .mono {
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-family: ui-monospace, "JetBrains Mono", monospace;
       font-variant-numeric: tabular-nums;
     }
     .card {
@@ -655,6 +654,12 @@
         } catch (_) {}
         if (urlToken) {
           try { sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, urlToken); } catch (_) {}
+          try {
+            const params = new URLSearchParams(window.location.search);
+            params.delete('token');
+            const qs = params.toString();
+            window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+          } catch (_) {}
           return urlToken;
         }
         try {
@@ -1426,6 +1431,15 @@
             try {
               const d = JSON.parse(ev.data);
               liveData = d;
+              // 백엔드 재시작으로 seq가 1부터 다시 시작되면 궤적 초기화 임계값이 신규 포인트를 영구 차단한다.
+              if (Array.isArray(d.trail) && d.trail.length > 0) {
+                let maxSeq = 0;
+                for (const pt of d.trail) {
+                  const s = Number(pt && pt.seq) || 0;
+                  if (s > maxSeq) maxSeq = s;
+                }
+                if (maxSeq < trailClearAfterSeq) trailClearAfterSeq = 0;
+              }
               if (typeof d.heartbeat_seq === 'number' && d.heartbeat_seq !== clientHbSeq && performance.now() > heartbeatLockUntil) {
                 clientHbSeq = d.heartbeat_seq;
                 if (typeof d.heartbeat_enabled === 'boolean' && d.heartbeat_enabled !== heartbeatEnabled) {

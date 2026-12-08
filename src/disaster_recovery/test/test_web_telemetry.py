@@ -878,3 +878,144 @@ def test_html_path_resolution_share_and_source_fallback(monkeypatch, tmp_path):
 
     monkeypatch.setattr(wtn, 'get_package_share_directory', _ament_unavailable)
     assert wtn.resolve_html_path() == source_candidate
+
+
+def test_hud_html_has_no_external_http_resources():
+    html = _read_hud_html()
+    ext = re.findall(
+        r'<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["\']https?://[^"\']+',
+        html,
+        flags=re.IGNORECASE,
+    )
+    assert ext == []
+    for banned in ('tailwindcss', 'fonts.googleapis', 'fonts.gstatic'):
+        assert banned not in html
+    assert 'href="hud.css"' in html
+
+
+def test_hud_css_served_as_text_css():
+    import rclpy
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    conn = None
+    try:
+        node = _make_node_with_http(port)
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        conn.request('GET', '/hud.css')
+        resp = conn.getresponse()
+        body = resp.read()
+        assert resp.status == 200
+        assert resp.getheader('Content-Type', '').startswith('text/css')
+        assert len(body) > 0
+    finally:
+        if conn is not None:
+            conn.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_hud_css_hidden_declaration_after_display_utilities():
+    css_path = os.path.join(os.path.dirname(wtn.resolve_html_path()), 'hud.css')
+    with open(css_path, 'r', encoding='utf-8') as f:
+        css = f.read()
+    idx_hidden = css.index('.hidden {')
+    for utility in ('.block {', '.flex {', '.grid {'):
+        assert css.index(utility) < idx_hidden, f'{utility} must be declared before .hidden'
+    assert idx_hidden < css.index('@media')
+
+
+def test_trail_seq_regression_guard_releases_threshold():
+    def guard(trail, threshold):
+        # Mirrors the JS es.onmessage guard: only runs on a non-empty trail.
+        if not trail:
+            return threshold
+        max_seq = 0
+        for pt in trail:
+            s = int(pt.get('seq') or 0)
+            if s > max_seq:
+                max_seq = s
+        return 0 if max_seq < threshold else threshold
+
+    # Cleared at seq 350 and the node keeps appending: threshold must survive.
+    assert guard([{'seq': 349}, {'seq': 351}], 350) == 350
+    # Backend restart resets seq to 1..N: threshold must release so points render.
+    assert guard([{'seq': 1}, {'seq': 2}], 350) == 0
+    # Empty trail leaves the threshold untouched.
+    assert guard([], 350) == 350
+
+    html = _read_hud_html()
+    script = html.split('<script>', 1)[1]
+    assert 'Array.isArray(d.trail)' in script
+    assert 'if (maxSeq < trailClearAfterSeq) trailClearAfterSeq = 0;' in script
+
+
+def test_hud_token_query_removed_from_url():
+    html = _read_hud_html()
+    script = html.split('<script>', 1)[1]
+    start = script.index('function readAuthToken()')
+    block = script[start:start + 1200]
+    assert 'sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, urlToken)' in block
+    assert "params.delete('token')" in block
+    assert 'window.history.replaceState(null,' in block
+    assert 'window.location.hash' in block
+
+
+def test_whitespace_auth_token_treated_as_unset():
+    import rclpy
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    conn = None
+    try:
+        node = _make_node_with_http(port, auth_token='   ')
+        assert node.auth_token == ''
+        # Whitespace-only token must not enable header auth: unauthenticated POST succeeds.
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.1, 'w': 0.0}),
+                     headers={'Content-Type': 'application/json'})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 204
+    finally:
+        if conn is not None:
+            conn.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_hud_css_missing_returns_404(tmp_path):
+    import rclpy
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    conn = None
+    try:
+        node = _make_node_with_http(port)
+        # Point html_path at a directory that has no sibling hud.css.
+        node.html_path = str(tmp_path / 'no_web' / wtn.HUD_HTML_FILENAME)
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        conn.request('GET', '/hud.css')
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 404
+    finally:
+        if conn is not None:
+            conn.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()

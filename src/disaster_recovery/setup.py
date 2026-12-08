@@ -19,7 +19,7 @@ setup(
             + glob('config/*.onnx') + glob('config/*.pth'),
         ),
         (os.path.join('share', package_name, 'models', 'turtlebot3_burger'), glob('models/turtlebot3_burger/*')),
-        (os.path.join('share', package_name, 'web'), glob('web/*.html')),
+        (os.path.join('share', package_name, 'web'), glob('web/*.html') + glob('web/*.css')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
