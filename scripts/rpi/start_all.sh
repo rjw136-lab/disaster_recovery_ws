@@ -22,7 +22,14 @@ ros2 launch turtlebot3_bringup robot.launch.py > /tmp/bringup.log 2>&1 &
 BRINGUP_PID=$!
 sleep 4
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 심링크로 호출돼도 SCRIPT_DIR/SCRIPT_WS가 저장소 실제 위치를 가리키도록 해석
+_src="${BASH_SOURCE[0]}"
+while [ -h "$_src" ]; do
+    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+    _src="$(readlink "$_src")"
+    [[ "$_src" != /* ]] && _src="$_dir/$_src"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 SCRIPT_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CAM_INFO_ARGS=()
 for cand in \

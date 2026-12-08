@@ -8,7 +8,14 @@ fi
 pkill -x camera_node 2>/dev/null || true
 sleep 1
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 심링크로 호출돼도 SCRIPT_DIR/REPO_ROOT가 저장소 실제 위치를 가리키도록 해석
+_src="${BASH_SOURCE[0]}"
+while [ -h "$_src" ]; do
+    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+    _src="$(readlink "$_src")"
+    [[ "$_src" != /* ]] && _src="$_dir/$_src"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CAM_INFO_ARGS=()
 for cand in \
