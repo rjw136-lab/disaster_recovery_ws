@@ -6,8 +6,8 @@ A track's position is the EMA (alpha 0.7) of the median of its last 5 positions;
 3 hits and is dropped 5 s after its last sighting. A box cut off by the frame's bottom still counts as a sighting
 but does not move the track, and marks it low-confidence until the next whole box.
 
-marker_id = 90000 + run_index * 10000 + seq % 10000, with run_index = int(start time) % 100000 and seq from 1, so
-the ids of one run never repeat (reset() keeps seq) and differ from the Host's ids.
+marker_id = 90000 + run_index * 10000 + seq, with run_index = int(start time) % 100000 and monotonic seq from 1, so
+the ids of one run never repeat even past 10,000 tracks (reset() keeps seq) and differ from the Host's ids (#64).
 """
 import json
 from collections import deque
@@ -84,7 +84,7 @@ class OnboardTracker:
 
     def _new_id(self) -> int:
         self._seq += 1
-        return self.cfg.marker_id_offset + self.cfg.run_index * 10000 + self._seq % 10000
+        return self.cfg.marker_id_offset + self.cfg.run_index * 10000 + self._seq
 
     def _start(self, d: Detection, now_s: float) -> None:
         n = self.cfg.median_window

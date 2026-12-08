@@ -1924,17 +1924,24 @@ class DynamicObstacleTracker:
         allow_confirm = not is_corrupt
 
         # A non-finite scan timestamp cannot advance dt or anchor _last_scan_stamp (storing NaN/inf would
-        # corrupt subsequent dt or trigger a spurious backward-clock wipe on the next finite scan). Coast as a
-        # missed scan without mutating _last_scan_stamp (#58).
+        # corrupt subsequent dt or trigger a spurious backward-clock wipe on the next finite scan). Account for
+        # the missed scan (age / missed_ticks / eviction) without advancing kinematic state so the next finite
+        # scan predicts once over (next_stamp - _last_scan_stamp) without double prediction (#58, #64).
         if not math.isfinite(stamp_f):
             self._extrap_cache_stamp = None
             self._extrap_cache_states.clear()
             self.last_did_update = True
             self.scan_update_count += 1
-            stamp_use = self._last_scan_stamp if self._last_scan_stamp is not None else 0.0
-            self._kf_step_and_associate(
-                [], 0.20, stamp_use, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
-            )
+            to_remove: List[int] = []
+            for tid, trk in self.tracks.items():
+                trk.age += 1
+                trk.missed_ticks += 1
+                trk.consecutive_hits = 0
+                limit = self.max_coast_ticks if trk.is_confirmed else 1
+                if trk.missed_ticks > limit:
+                    to_remove.append(tid)
+            for tid in to_remove:
+                del self.tracks[tid]
             return list(self.tracks.values())
 
         # Mid-tick 5 Hz gating check

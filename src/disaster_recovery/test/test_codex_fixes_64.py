@@ -184,3 +184,87 @@ def test_codex_6_pseudo_label_output_consumed_by_builder_default_options(tmp_pat
         rows = list(csv.DictReader(fh))
     assert len(rows) == 1
     assert rows[0]['n_low_obstacle'] == '1' and rows[0]['n_person'] == '1'
+
+
+# ---------------------------------------------------------------------------
+# Item 4: dynamic_tracker non-finite stamp must not double-predict state
+# ---------------------------------------------------------------------------
+
+
+def test_codex_4_dynamic_tracker_nonfinite_stamp_freezes_state_no_double_predict() -> None:
+    """Non-finite scan_stamp_sec must increment missed_ticks and drop stale tracks without advancing
+    (x, y, vx, vy), so the next finite scan predicts once over (next_stamp - _last_scan_stamp)."""
+    import math
+    from disaster_recovery.dynamic_tracker import DynamicObstacleTracker, TrackedObstacle
+
+    tracker = DynamicObstacleTracker()
+    tracker._last_scan_stamp = 2.0
+    tracker.tracks[1] = TrackedObstacle(
+        track_id=1,
+        x=1.5,
+        y=0.0,
+        vx=0.5,
+        vy=0.0,
+        radius=0.18,
+        P_4x4=np.diag([0.002, 0.002, 0.02, 0.02]),
+        last_update_stamp=2.0,
+        age=6,
+        hits=6,
+        is_confirmed=True,
+    )
+
+    # First NaN scan: missed_ticks 0 -> 1, physical state stays anchored at t=2.0 (x=1.5, vx=0.5)
+    tracks = tracker.update(0.0, 0.0, 0.0, [3.0] * 360, scan_stamp_sec=math.nan)
+    assert len(tracks) == 1
+    assert tracker._last_scan_stamp == pytest.approx(2.0)
+    assert tracks[0].missed_ticks == 1
+    assert tracks[0].x == pytest.approx(1.5, abs=1e-12)
+    assert tracks[0].vx == pytest.approx(0.5, abs=1e-12)
+    assert tracks[0].last_update_stamp == pytest.approx(2.0, abs=1e-12)
+
+    # Next finite scan at t=2.4 (empty detections -> pure coast over dt=0.4s): matches single 0.4s predict
+    ref = DynamicObstacleTracker()
+    ref._last_scan_stamp = 2.0
+    ref.tracks[1] = TrackedObstacle(
+        track_id=1,
+        x=1.5,
+        y=0.0,
+        vx=0.5,
+        vy=0.0,
+        radius=0.18,
+        P_4x4=np.diag([0.002, 0.002, 0.02, 0.02]),
+        last_update_stamp=2.0,
+        age=6,
+        hits=6,
+        is_confirmed=True,
+    )
+    t_after = tracker.update(0.0, 0.0, 0.0, [3.0] * 360, scan_stamp_sec=2.4)
+    r_after = ref.update(0.0, 0.0, 0.0, [3.0] * 360, scan_stamp_sec=2.4)
+    assert len(t_after) == 1 and len(r_after) == 1
+    assert t_after[0].x == pytest.approx(r_after[0].x, abs=1e-9)
+    assert t_after[0].vx == pytest.approx(r_after[0].vx, abs=1e-9)
+
+    # Repeated NaN scans still expire track past max_coast_ticks (2)
+    tracker.update(0.0, 0.0, 0.0, [3.0] * 360, scan_stamp_sec=math.nan)
+    assert len(tracker.tracks) == 0
+
+
+# ---------------------------------------------------------------------------
+# Item 7: onboard_yolo_tracker must not recycle marker IDs past 10,000 tracks
+# ---------------------------------------------------------------------------
+
+
+def test_codex_7_onboard_tracker_marker_ids_never_recycle_past_10000() -> None:
+    """Tracks past seq=10,000 must stay monotonic and never reuse earlier marker_ids."""
+    from disaster_recovery.onboard_yolo_tracker import OnboardTracker, TrackerConfig
+
+    tr = OnboardTracker(TrackerConfig(run_index=12345))
+    first_id = tr._new_id()
+    assert first_id == 90000 + 12345 * 10000 + 1
+
+    tr._seq = 9999
+    id_10000 = tr._new_id()
+    id_10001 = tr._new_id()
+    assert id_10000 == 90000 + 12345 * 10000 + 10000
+    assert id_10001 == 90000 + 12345 * 10000 + 10001
+    assert len({first_id, id_10000, id_10001}) == 3
