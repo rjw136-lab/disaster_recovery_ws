@@ -1,0 +1,109 @@
+{
+  "timestamp_utc": "2026-12-08T02:11:21Z",
+  "hardware_model": "Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz",
+  "arch": "x86_64",
+  "python_version": "3.10.12",
+  "numpy_version": "1.26.4",
+  "cpu_affinity": [
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "thread_env": {
+    "OMP_NUM_THREADS": null,
+    "OPENBLAS_NUM_THREADS": null,
+    "MKL_NUM_THREADS": null
+  },
+  "code_commit": "e396edd",
+  "shield_file_sha256": "76797edf4527ce7228f5445d5c7046156cd8d6e100b078bf8dfcf25db3b980db",
+  "measured_quantity": "CBFResult.solve_time_ms (same span as the controller cbf_mean/cbf_max)",
+  "percentile_method": "linear",
+  "control_period_ms": 100.0,
+  "machine_state_before": {
+    "loadavg_1_5_15": [
+      1.41748046875,
+      0.873046875,
+      0.73828125
+    ],
+    "cpu0_governor": "powersave",
+    "cpu0_cur_freq_khz": "4300126",
+    "cpu0_max_freq_khz": "4500000",
+    "vcgencmd_measure_temp": null,
+    "vcgencmd_get_throttled": null
+  },
+  "machine_state_after": {
+    "loadavg_1_5_15": [
+      1.41748046875,
+      0.873046875,
+      0.73828125
+    ],
+    "cpu0_governor": "powersave",
+    "cpu0_cur_freq_khz": "1350999",
+    "cpu0_max_freq_khz": "4500000",
+    "vcgencmd_measure_temp": null,
+    "vcgencmd_get_throttled": null
+  },
+  "results": {
+    "stress_corridor": {
+      "iterations": 1000,
+      "warmup": 50,
+      "solve_time_ms": {
+        "mean_ms": 0.2575,
+        "p50_ms": 0.2572,
+        "p95_ms": 0.2805,
+        "p99_ms": 0.2919,
+        "max_ms": 0.3248,
+        "min_ms": 0.2388,
+        "budget_10hz_pct_mean": 0.2575
+      },
+      "wall_call_ms": {
+        "mean_ms": 0.2646,
+        "p50_ms": 0.2645,
+        "p95_ms": 0.2878,
+        "p99_ms": 0.2993,
+        "max_ms": 0.3325,
+        "min_ms": 0.2457,
+        "budget_10hz_pct_mean": 0.2646
+      },
+      "output_v_w_last": [
+        -0.07647158847970903,
+        0.07496106368485689
+      ],
+      "distinct_outputs": 1,
+      "intervened_last": true,
+      "max_slack_last": 2.6082225328252773e-05
+    },
+    "open_field": {
+      "iterations": 1000,
+      "warmup": 50,
+      "solve_time_ms": {
+        "mean_ms": 0.0256,
+        "p50_ms": 0.0257,
+        "p95_ms": 0.0262,
+        "p99_ms": 0.0324,
+        "max_ms": 0.0439,
+        "min_ms": 0.0241,
+        "budget_10hz_pct_mean": 0.0256
+      },
+      "wall_call_ms": {
+        "mean_ms": 0.0297,
+        "p50_ms": 0.0299,
+        "p95_ms": 0.0304,
+        "p99_ms": 0.0398,
+        "max_ms": 0.0482,
+        "min_ms": 0.0281,
+        "budget_10hz_pct_mean": 0.0297
+      },
+      "output_v_w_last": [
+        0.2,
+        0.1
+      ],
+      "distinct_outputs": 1,
+      "intervened_last": false,
+      "max_slack_last": 0.0
+    }
+  }
+}

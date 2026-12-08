@@ -1,0 +1,107 @@
+{
+  "timestamp_utc": "2026-12-08T02:11:28Z",
+  "hardware_model": "Raspberry Pi 4 Model B Rev 1.4",
+  "arch": "aarch64",
+  "python_version": "3.10.12",
+  "numpy_version": "1.26.4",
+  "cpu_affinity": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "thread_env": {
+    "OMP_NUM_THREADS": null,
+    "OPENBLAS_NUM_THREADS": null,
+    "MKL_NUM_THREADS": null
+  },
+  "code_commit": "e396edd",
+  "shield_file_sha256": "76797edf4527ce7228f5445d5c7046156cd8d6e100b078bf8dfcf25db3b980db",
+  "measured_quantity": "CBFResult.solve_time_ms (same span as the controller cbf_mean/cbf_max)",
+  "percentile_method": "linear",
+  "control_period_ms": 100.0,
+  "machine_state_before": {
+    "loadavg_1_5_15": [
+      0.197265625,
+      0.046875,
+      0.01416015625
+    ],
+    "cpu0_governor": "ondemand",
+    "cpu0_cur_freq_khz": "1800000",
+    "cpu0_max_freq_khz": "1800000",
+    "vcgencmd_measure_temp": "temp=57.9'C",
+    "vcgencmd_get_throttled": "throttled=0x50000"
+  },
+  "machine_state_after": {
+    "loadavg_1_5_15": [
+      0.197265625,
+      0.046875,
+      0.01416015625
+    ],
+    "cpu0_governor": "ondemand",
+    "cpu0_cur_freq_khz": "1800000",
+    "cpu0_max_freq_khz": "1800000",
+    "vcgencmd_measure_temp": "temp=56.4'C",
+    "vcgencmd_get_throttled": "throttled=0x50000"
+  },
+  "results": {
+    "stress_corridor": {
+      "iterations": 1000,
+      "warmup": 50,
+      "solve_time_ms": {
+        "mean_ms": 1.0535,
+        "p50_ms": 1.0442,
+        "p95_ms": 1.1168,
+        "p99_ms": 1.1599,
+        "max_ms": 1.3827,
+        "min_ms": 1.0002,
+        "budget_10hz_pct_mean": 1.0535
+      },
+      "wall_call_ms": {
+        "mean_ms": 1.0785,
+        "p50_ms": 1.069,
+        "p95_ms": 1.1433,
+        "p99_ms": 1.1881,
+        "max_ms": 1.4216,
+        "min_ms": 1.0233,
+        "budget_10hz_pct_mean": 1.0785
+      },
+      "output_v_w_last": [
+        -0.07647158847970903,
+        0.07496106368485689
+      ],
+      "distinct_outputs": 1,
+      "intervened_last": true,
+      "max_slack_last": 2.6082225328252773e-05
+    },
+    "open_field": {
+      "iterations": 1000,
+      "warmup": 50,
+      "solve_time_ms": {
+        "mean_ms": 0.1187,
+        "p50_ms": 0.1158,
+        "p95_ms": 0.1395,
+        "p99_ms": 0.1574,
+        "max_ms": 0.2255,
+        "min_ms": 0.1141,
+        "budget_10hz_pct_mean": 0.1187
+      },
+      "wall_call_ms": {
+        "mean_ms": 0.1357,
+        "p50_ms": 0.1325,
+        "p95_ms": 0.1595,
+        "p99_ms": 0.1768,
+        "max_ms": 0.2476,
+        "min_ms": 0.1306,
+        "budget_10hz_pct_mean": 0.1357
+      },
+      "output_v_w_last": [
+        0.2,
+        0.1
+      ],
+      "distinct_outputs": 1,
+      "intervened_last": false,
+      "max_slack_last": 0.0
+    }
+  }
+}
