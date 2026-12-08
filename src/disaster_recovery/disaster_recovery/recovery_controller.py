@@ -95,6 +95,14 @@ DESPIKE_PROTECT_RANGE_M = 1.20
 DESPIKE_TEMPORAL_SUPPORT_TOL_M = 0.12
 DESPIKE_MAX_SCAN_DT_S = 0.5
 
+# H-1: /scan freshness watchdog. A frozen /scan (driver hang, DDS starvation) must not keep a backtracking pass
+# driving on stale ranges. 0.5 s matches DESPIKE_MAX_SCAN_DT_S and spans several LDS-01 scan periods (5-10 Hz).
+SCAN_STALE_TIMEOUT_S = 0.5
+# H-2: teleop dead-man. wasd_teleop publishes Twist only on key events (scripts/host/wasd_teleop.py publish_cmd),
+# so its only fixed publish-related window is AUTO_STOP_TIMEOUT = 0.50 s (key release -> zero publish). 1.0 s sits
+# strictly above that, so a non-cruise key release disarms the dead-man before it can fire.
+TELEOP_DEADMAN_TIMEOUT_S = 1.0
+
 
 class RecoveryController(Node):
     def __init__(self):
@@ -514,6 +522,10 @@ class RecoveryController(Node):
         self.td3_obstacle_detected = False
         self.active_target_wp = None
         self.aruco_docking_complete = False
+
+        # Teleop dead-man tracking (H-2): last finite /cmd_vel_remote reception and whether it was non-zero
+        self._last_teleop_rx_sec: Optional[float] = None
+        self._last_teleop_nonzero: bool = False
 
     def _create_ros_interfaces(self):
         sensor_qos = QoSProfile(
@@ -990,6 +1002,9 @@ class RecoveryController(Node):
         self._dynamic_hold_cooldown_until = 0.0
         self._prev_slip_scan_pts = None
         self._prev_slip_scan_stamp = None
+        self._prev_despike_scan = None
+        self._last_teleop_rx_sec = None
+        self._last_teleop_nonzero = False
         self._icp_done_scan_stamp = None
         self._icp_section_ms_total = 0.0
         self._icp_section_ms_max = 0.0
@@ -1338,6 +1353,13 @@ class RecoveryController(Node):
                 return
             self.last_cmd_v = v
             self.last_cmd_w = w
+            try:
+                rx_sec = self.get_clock().now().nanoseconds * 1e-9
+            except Exception:
+                rx_sec = None
+            if rx_sec is not None:
+                self._last_teleop_rx_sec = rx_sec
+                self._last_teleop_nonzero = (abs(v) > 1e-4 or abs(w) > 1e-4)
             self.pub_cmd_vel.publish(msg)
 
     def cb_dock_complete(self, msg: Bool):
@@ -1520,6 +1542,21 @@ class RecoveryController(Node):
 
     def _tick_teleop_watchdog(self, now: Any, dt_heartbeat: float) -> bool:
         if self.state == SystemState.NORMAL_TELEOP:
+            # H-2 dead-man: a non-zero teleop that stopped arriving (teleop process died or froze while driving)
+            # must halt the robot; the base holds the last cmd_vel until a new one arrives.
+            now_sec = now.nanoseconds / 1e9
+            last_rx = getattr(self, "_last_teleop_rx_sec", None)
+            if getattr(self, "_last_teleop_nonzero", False) and last_rx is not None:
+                dead_dt = now_sec - last_rx
+                if dead_dt > TELEOP_DEADMAN_TIMEOUT_S:
+                    self.get_logger().warn(
+                        f"TELEOP_DEADMAN: no /cmd_vel_remote for {dead_dt:.2f}s "
+                        f"(> {TELEOP_DEADMAN_TIMEOUT_S}s) after a non-zero command; halting.",
+                        throttle_duration_sec=1.0,
+                    )
+                    self.stop_robot()
+                    self._last_teleop_nonzero = False
+                    return True
             pose_usable = self._pose_usable()
             if pose_usable and self.dynamic_tracker is not None and self.odom_initialized and self.latest_raw_ranges:
                 self._update_dynamic_tracker(now.nanoseconds / 1e9)
@@ -1642,6 +1679,19 @@ class RecoveryController(Node):
                     self._apply_cbf_safety_shield(0.0, 0.0, now_sec)
                 self.stop_robot()
                 return True
+            # H-1: a frozen /scan must not keep backtracking on stale ranges (the planner would carve them into
+            # the rolling grid and drive on them). Stop instead; the throttle keeps the warning bounded.
+            scan_stamp = getattr(self, "latest_scan_stamp_sec", None)
+            if scan_stamp is not None and math.isfinite(scan_stamp):
+                scan_age = now_sec - scan_stamp
+                if scan_age > SCAN_STALE_TIMEOUT_S:
+                    self.get_logger().warn(
+                        f"SCAN_STALE: /scan is {scan_age:.2f}s old (> {SCAN_STALE_TIMEOUT_S}s); "
+                        "halting backtracking on frozen ranges.",
+                        throttle_duration_sec=1.0,
+                    )
+                    self.stop_robot()
+                    return True
             if self.active_target_wp is None:
                 self.active_target_wp = (
                     self.waypoint_stack[-1] if len(self.waypoint_stack) > 0 else self.start_pose
@@ -2146,9 +2196,23 @@ class RecoveryController(Node):
             SystemState.BACKTRACKING_HYBRID,
             SystemState.LOCAL_TD3_AVOIDANCE,
             SystemState.OBSTACLE_HOLD,
-        ) and not (self._pose_usable() and self._scan_angles_finite()):
-            self.stop_robot()
-            return True
+        ):
+            if not (self._pose_usable() and self._scan_angles_finite()):
+                self.stop_robot()
+                return True
+            # H-1: the same frozen-/scan halt as _tick_proposed_recovery, for the baseline-strategy path.
+            scan_stamp = getattr(self, "latest_scan_stamp_sec", None)
+            if scan_stamp is not None and math.isfinite(scan_stamp):
+                now_sec = self.get_clock().now().nanoseconds * 1e-9
+                scan_age = now_sec - scan_stamp
+                if scan_age > SCAN_STALE_TIMEOUT_S:
+                    self.get_logger().warn(
+                        f"SCAN_STALE: /scan is {scan_age:.2f}s old (> {SCAN_STALE_TIMEOUT_S}s); "
+                        "halting backtracking on frozen ranges.",
+                        throttle_duration_sec=1.0,
+                    )
+                    self.stop_robot()
+                    return True
         return False
 
     def _tick_obstacle_check(self) -> bool:
