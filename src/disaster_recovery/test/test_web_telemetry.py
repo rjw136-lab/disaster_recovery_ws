@@ -1,8 +1,12 @@
 """Unit tests for #66 Web Telemetry HUD backend, safety guards, HTML bindings, and RPi onboard YOLO launch."""
+import http.client
 import json
 import os
 import re
+import socket
+import time
 from types import SimpleNamespace
+from typing import Any, Deque, Dict, Iterator, List, Optional
 
 import pytest
 
@@ -343,7 +347,7 @@ def test_web_telemetry_node_callbacks_strict_json(monkeypatch):
 
 def test_hud_html_bindings_and_portability():
     pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(wtn.__file__)))
-    html_path = os.path.join(pkg_root, 'web', 'phase4_telemetry_hud.html')
+    html_path = wtn.resolve_html_path()
     with open(html_path, 'r', encoding='utf-8') as f:
         html = f.read()
 
@@ -392,3 +396,485 @@ def test_robot_onboard_real_launch_onboard_yolo_args():
     with open(setup_path, 'r', encoding='utf-8') as f:
         setup_src = f.read()
     assert 'onboard_yolo_ncnn_node = disaster_recovery.onboard_yolo_ncnn_node:main' in setup_src
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def _make_node_with_http(port: int, auth_token: str = ''):
+    import rclpy
+    return wtn.WebTelemetryNode(
+        parameter_overrides=[
+            rclpy.parameter.Parameter('auto_launch_stack', value=False),
+            rclpy.parameter.Parameter('auto_launch_cartographer', value=False),
+            rclpy.parameter.Parameter('port', value=port),
+            rclpy.parameter.Parameter('auth_token', value=auth_token),
+            # Keep the dead-man watchdog from firing mid-assert; timing is not under test here.
+            rclpy.parameter.Parameter('teleop_timeout_sec', value=5.0),
+        ]
+    )
+
+
+def _sse_connect(port: int) -> socket.socket:
+    sock = socket.create_connection(('127.0.0.1', port), timeout=5)
+    sock.sendall(
+        b'GET /api/events HTTP/1.1\r\n'
+        b'Host: 127.0.0.1\r\n'
+        b'Accept: text/event-stream\r\n'
+        b'\r\n'
+    )
+    sock.settimeout(5)
+    return sock
+
+
+class _SSEClient:
+    """Per-socket SSE reader: HTTP headers are consumed once; later reads resume mid-stream."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._buf = b''
+        self._headers_done = False
+
+    def read_messages(self, timeout_s: float) -> Iterator[bytes]:
+        self._sock.settimeout(timeout_s)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if not self._headers_done:
+                idx = self._buf.find(b'\r\n\r\n')
+                if idx < 0:
+                    try:
+                        chunk = self._sock.recv(65536)
+                    except socket.timeout:
+                        return
+                    if not chunk:
+                        return
+                    self._buf += chunk
+                    continue
+                self._buf = self._buf[idx + 4:]
+                self._headers_done = True
+            while b'\n\n' in self._buf:
+                message, _, self._buf = self._buf.partition(b'\n\n')
+                yield message
+                if time.monotonic() >= deadline:
+                    return
+            try:
+                chunk = self._sock.recv(65536)
+            except socket.timeout:
+                return
+            if not chunk:
+                return
+            self._buf += chunk
+
+
+def _sse_read_events(client: _SSEClient, timeout_s: float = 4.0, want: int = 2) -> List[str]:
+    events: List[str] = []
+    for message in client.read_messages(timeout_s):
+        for line in message.split(b'\n'):
+            if not line.startswith(b'data: '):
+                continue
+            try:
+                payload = json.loads(line[len(b'data: '):].decode('utf-8'))
+            except ValueError:
+                continue
+            if isinstance(payload, dict) and 'new_event' in payload:
+                events.append(str(payload['new_event'].get('msg', '')))
+        if len(events) >= want:
+            break
+    return events
+
+
+def _sse_find_snapshot(client: _SSEClient, needle: str, timeout_s: float = 3.0) -> bool:
+    needle_bytes = needle.encode('utf-8')
+    for message in client.read_messages(timeout_s):
+        if needle_bytes in message:
+            return True
+    return False
+
+
+class _LockProbe:
+    """Stands in for threading.Lock and records whether snapshot code holds it."""
+
+    def __init__(self) -> None:
+        self.inside = False
+
+    def __enter__(self) -> '_LockProbe':
+        self.inside = True
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.inside = False
+
+
+def test_http_bind_default_loopback_and_token_auth():
+    import rclpy
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    conn = None
+    try:
+        node = _make_node_with_http(port, auth_token='s3cr3t')
+        assert node.get_parameter('host').value == '127.0.0.1'
+        assert node.bind_host == '127.0.0.1'
+
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+
+        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.16, 'w': 0.0}),
+                     headers={'Content-Type': 'application/json'})
+        resp = conn.getresponse()
+        body = resp.read()
+        assert resp.status == 401
+        assert json.loads(body)['error'] == 'unauthorized'
+        assert node._teleop_active is False
+
+        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.16, 'w': 0.0}),
+                     headers={'Content-Type': 'application/json', 'X-Auth-Token': 'wrong'})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 401
+        assert node._teleop_active is False
+
+        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.16, 'w': 0.0}),
+                     headers={'Content-Type': 'application/json', 'X-Auth-Token': 's3cr3t'})
+        resp = conn.getresponse()
+        resp.read()
+        # Existing success contract is 204 No Content; the command must take effect.
+        assert resp.status == 204
+        assert node._teleop_active is True
+
+        conn.request('POST', '/api/heartbeat', body=json.dumps({'enable': False}),
+                     headers={'Content-Type': 'application/json'})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 401
+        assert node._heartbeat_enabled is True
+
+        conn.request('POST', '/api/heartbeat', body=json.dumps({'enable': False}),
+                     headers={'Content-Type': 'application/json', 'X-Auth-Token': 's3cr3t'})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 204
+        assert node._heartbeat_enabled is False
+    finally:
+        if conn is not None:
+            conn.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_snapshot_json_count_publishers_outside_lock(monkeypatch):
+    import rclpy
+
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    try:
+        monkeypatch.setattr(wtn.WebTelemetryNode, '_start_http_server', lambda self: None)
+        node = wtn.WebTelemetryNode(
+            parameter_overrides=[
+                rclpy.parameter.Parameter('auto_launch_stack', value=False),
+                rclpy.parameter.Parameter('auto_launch_cartographer', value=False),
+            ]
+        )
+        probe = _LockProbe()
+        monkeypatch.setattr(node, '_lock', probe)
+        seen: List[bool] = []
+        real_count = node.count_publishers
+
+        def spy(topic: str) -> int:
+            seen.append(probe.inside)
+            return real_count(topic)
+
+        monkeypatch.setattr(node, 'count_publishers', spy)
+        snap = json.loads(node.snapshot_json())
+        assert isinstance(snap, dict)
+        assert seen, 'count_publishers was never called'
+        assert not any(seen), 'count_publishers ran while self._lock was held'
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_sse_event_queue_two_clients_and_tick_burst():
+    import rclpy
+    from std_msgs.msg import String
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    sock_a: Optional[socket.socket] = None
+    sock_b: Optional[socket.socket] = None
+    try:
+        node = _make_node_with_http(port)
+        sock_a = _sse_connect(port)
+        sock_b = _sse_connect(port)
+        client_a = _SSEClient(sock_a)
+        client_b = _SSEClient(sock_b)
+        # Let both SSE handlers latch their cursors before events are queued.
+        time.sleep(0.15)
+        msg_one = String()
+        msg_one.data = 'event-one'
+        node._cb_victim_alert(msg_one)
+        msg_two = String()
+        msg_two.data = 'event-two'
+        node._cb_audio_alert(msg_two)
+
+        events_a = _sse_read_events(client_a, timeout_s=4.0, want=2)
+        events_b = _sse_read_events(client_b, timeout_s=4.0, want=2)
+        assert events_a == ['event-one', 'event-two']
+        assert events_b == ['event-one', 'event-two']
+    finally:
+        for sock in (sock_a, sock_b):
+            if sock is not None:
+                sock.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_parse_urdf_dimensions_rejects_nonfinite():
+    bad_xml = (
+        '<robot name="bad">'
+        '<joint name="scan_joint"><origin xyz="nan 0 0"/></joint>'
+        '<joint name="wheel_left_joint"><origin xyz="1.0 -inf 0"/></joint>'
+        '<link name="base_link"><collision><geometry><box size="inf -inf 0.1"/></geometry></collision></link>'
+        '</robot>'
+    )
+    info = wtn.parse_urdf_dimensions(bad_xml)
+    assert info['scan_x'] == -0.032
+    assert info['wheel_sep'] == 0.160
+    assert info['length'] == 0.138
+    assert info['width'] == 0.178
+
+    neg_xml = (
+        '<robot name="neg">'
+        '<joint name="scan_joint"><origin xyz="-inf 0 0"/></joint>'
+        '<link name="base_link"><collision><geometry><box size="-inf -inf 0.1"/></geometry></collision></link>'
+        '</robot>'
+    )
+    info_neg = wtn.parse_urdf_dimensions(neg_xml)
+    assert info_neg['scan_x'] == -0.032
+    assert info_neg['length'] == 0.138
+    assert info_neg['width'] == 0.178
+
+    good_xml = (
+        '<robot name="good">'
+        '<joint name="scan_joint"><origin xyz="0.05 0 0"/></joint>'
+        '<joint name="wheel_left_joint"><origin xyz="0 0.08 0"/></joint>'
+        '<link name="base_link"><collision><geometry><box size="0.2 0.15 0.09"/></geometry></collision></link>'
+        '</robot>'
+    )
+    info_good = wtn.parse_urdf_dimensions(good_xml)
+    assert info_good['scan_x'] == 0.05
+    assert info_good['wheel_sep'] == 0.16
+    assert info_good['length'] == 0.2
+    assert info_good['width'] == 0.15
+
+
+def test_sse_survives_nonfinite_snapshot_injection():
+    import rclpy
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    sock: Optional[socket.socket] = None
+    try:
+        node = _make_node_with_http(port)
+        sock = _sse_connect(port)
+        client = _SSEClient(sock)
+        assert _sse_find_snapshot(client, '"min_lidar":3.5', timeout_s=3.0)
+
+        with node._lock:
+            node._state['min_lidar'] = float('nan')
+        # Several ticks must fail serialization without killing the SSE thread.
+        time.sleep(0.35)
+        with node._lock:
+            node._state['min_lidar'] = 1.25
+
+        # Same socket, same client: headers already consumed, stream resumes mid-flight.
+        assert _sse_find_snapshot(client, '"min_lidar":1.25', timeout_s=3.0)
+    finally:
+        if sock is not None:
+            sock.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_map_png_missing_returns_204_empty_body():
+    import rclpy
+
+    port = _free_port()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    conn = None
+    try:
+        node = _make_node_with_http(port)
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        conn.request('GET', '/api/map.png')
+        resp = conn.getresponse()
+        body = resp.read()
+        assert resp.status == 204
+        assert body == b''
+    finally:
+        if conn is not None:
+            conn.close()
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_trail_seq_monotonic_after_cap_shift(monkeypatch):
+    import rclpy
+    from nav_msgs.msg import Odometry
+
+    monkeypatch.setattr(wtn.WebTelemetryNode, '_start_http_server', lambda self: None)
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    try:
+        node = wtn.WebTelemetryNode(
+            parameter_overrides=[
+                rclpy.parameter.Parameter('auto_launch_stack', value=False),
+                rclpy.parameter.Parameter('auto_launch_cartographer', value=False),
+            ]
+        )
+        for i in range(350):
+            odom = Odometry()
+            odom.pose.pose.position.x = i * 0.1
+            odom.pose.pose.position.y = 0.0
+            odom.pose.pose.orientation.w = 1.0
+            node._cb_odom(odom)
+
+        with node._lock:
+            trail = list(node._state['trail'])
+        assert len(trail) == 300
+        seqs = [int(point['seq']) for point in trail]
+        assert seqs == sorted(seqs)
+        assert len(set(seqs)) == 300
+        assert seqs[0] == 51
+        assert seqs[-1] == 350
+
+        snap = json.loads(node.snapshot_json())
+        assert int(snap['trail'][-1]['seq']) == 350
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def _read_hud_html() -> str:
+    with open(wtn.resolve_html_path(), 'r', encoding='utf-8') as f:
+        return f.read()
+
+
+def test_hud_sse_offline_blocks_frozen_yolo_frame():
+    html = _read_hud_html()
+    script = html.split('<script>', 1)[1]
+    assert 'id="yolo-offline-overlay"' in html
+    assert 'SIGNAL LOST' in html
+
+    onopen_start = script.index('es.onopen = () => {')
+    onopen_block = script[onopen_start:onopen_start + 900]
+    assert "dom.yoloImg.src = '/video/yolo'" in onopen_block
+    assert "dom.yoloOfflineOverlay.classList.add('hidden')" in onopen_block
+
+    onerror_start = script.index('es.onerror = () => {')
+    onerror_block = script[onerror_start:onerror_start + 900]
+    assert 'liveMode = false' in onerror_block
+    assert "dom.yoloImg.classList.add('hidden')" in onerror_block
+    assert "dom.yoloImg.removeAttribute('src')" in onerror_block
+    assert "dom.yoloOfflineOverlay.classList.remove('hidden')" in onerror_block
+
+
+def test_hud_optional_token_header_and_401_badge():
+    html = _read_hud_html()
+    script = html.split('<script>', 1)[1]
+    assert 'id="auth-token-input"' in html
+    assert 'id="auth-status-badge"' in html
+    assert 'AUTH_TOKEN_STORAGE_KEY' in script
+    assert 'sessionStorage' in script
+    assert 'X-Auth-Token' in script
+    assert script.count('headers: authHeaders()') == 2
+    assert 'res.status === 401' in script
+
+    hu_start = script.index('function handleUnauthorized()')
+    hu_block = script[hu_start:hu_start + 400]
+    assert 'pushLog(' in hu_block
+    assert 'innerHTML' not in hu_block
+
+
+def test_trail_clear_seq_filter_after_cap_shift():
+    from collections import deque
+
+    trail_seq = 0
+    trail: Deque[Dict[str, Any]] = deque(maxlen=300)
+    for i in range(350):
+        trail_seq += 1
+        trail.append({'x': round(i * 0.1, 3), 'y': 0.0, 'seq': trail_seq})
+
+    points = list(trail)
+    assert len(points) == 300
+    assert [p['seq'] for p in points] == list(range(51, 351))
+
+    trail_clear_after_seq = max(int(p['seq']) for p in points)
+    assert trail_clear_after_seq == 350
+    assert [p for p in points if int(p['seq']) > trail_clear_after_seq] == []
+
+    trail_seq += 1
+    points.append({'x': 99.9, 'y': 0.0, 'seq': trail_seq})
+    visible = [p for p in points if int(p['seq']) > trail_clear_after_seq]
+    assert [p['seq'] for p in visible] == [351]
+
+    html = _read_hud_html()
+    assert 'trailSkipLen' not in html
+    script = html.split('<script>', 1)[1]
+    assert 'trailClearAfterSeq' in script
+    assert '.filter((pt) =>' in script
+    assert '> trailClearAfterSeq' in script
+
+
+def test_html_path_resolution_share_and_source_fallback(monkeypatch, tmp_path):
+    share_root = tmp_path / 'share'
+    web_dir = share_root / 'web'
+    web_dir.mkdir(parents=True)
+    hud_path = web_dir / wtn.HUD_HTML_FILENAME
+    hud_path.write_text('<html></html>', encoding='utf-8')
+
+    monkeypatch.setattr(wtn, 'get_package_share_directory', lambda pkg: str(share_root))
+    assert wtn.resolve_html_path() == str(hud_path)
+
+    empty_share = tmp_path / 'empty_share'
+    empty_share.mkdir()
+    monkeypatch.setattr(wtn, 'get_package_share_directory', lambda pkg: str(empty_share))
+    source_candidate = wtn.resolve_html_path()
+    source_root = os.path.dirname(os.path.dirname(os.path.realpath(wtn.__file__)))
+    assert source_candidate == os.path.join(source_root, 'web', wtn.HUD_HTML_FILENAME)
+    assert os.path.isfile(source_candidate)
+
+    def _ament_unavailable(pkg):
+        raise RuntimeError('ament index unavailable')
+
+    monkeypatch.setattr(wtn, 'get_package_share_directory', _ament_unavailable)
+    assert wtn.resolve_html_path() == source_candidate

@@ -231,6 +231,11 @@
             <div class="flex items-center gap-2">
               <span class="text-xs font-bold text-zinc-100">수동 조종 콘솔</span>
               <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
+              <label class="flex items-center gap-1.5 text-zinc-400 whitespace-nowrap">
+                토큰
+                <input id="auth-token-input" type="password" autocomplete="off" placeholder="X-Auth-Token" class="mono w-24 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10.5px] text-zinc-200 focus:outline-none focus:border-blue-500" />
+              </label>
+              <span id="auth-status-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hidden">인증 필요</span>
             </div>
             <p class="text-[11px] text-zinc-400 leading-relaxed">
               방향키 / <span class="mono text-zinc-200">WASD</span>를 <strong class="text-zinc-200">꾹 누르는 동안만</strong> 이동하며, 떼면 즉시 정지합니다.
@@ -312,6 +317,11 @@
               <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300">STREAM GATE BLOCKED</span>
               <div class="text-xs font-semibold text-zinc-100">Wi-Fi 영상·음성 송신 차단 중</div>
               <div id="gate-overlay-detail" class="mono text-[10.5px] text-zinc-300">온보드 YOLO26n 페일오버 전환 · 절감 0 KB</div>
+            </div>
+            <div id="yolo-offline-overlay" class="hidden absolute inset-0 z-30 bg-zinc-950/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
+              <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300">SIGNAL LOST · OFFLINE</span>
+              <div class="text-xs font-semibold text-zinc-100">SSE 연결 단절 — 정지 프레임 차단</div>
+              <div class="mono text-[10.5px] text-zinc-400">재연결 시 실시간 스트림으로 복구</div>
             </div>
             <div id="alert-banner" class="hidden absolute top-2.5 left-2.5 right-2.5 z-20 text-xs font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white flex items-center justify-between shadow-lg">
               <span id="alert-banner-text">생존자 감지됨</span>
@@ -443,13 +453,14 @@
       let liveMode = false;
       let liveData = null;
       let followRobot = true;
-      let trailSkipLen = 0;
+      let trailClearAfterSeq = 0;
       const layers = { lidar: true, semantic: true, cbf: true, imm: true, lane: true };
 
       const dom = {
         canvas: document.getElementById('tactical-canvas'),
         yoloCanvas: document.getElementById('yolo-sim-canvas'),
         yoloImg: document.getElementById('yolo-mjpeg'),
+        yoloOfflineOverlay: document.getElementById('yolo-offline-overlay'),
         spark: document.getElementById('sparkline-canvas'),
         connDot: document.getElementById('conn-dot'),
         sourceBadge: document.getElementById('source-badge'),
@@ -507,6 +518,8 @@
         btnGas: document.getElementById('btn-gas'),
         btnSurvivor: document.getElementById('btn-survivor'),
         teleopBadge: document.getElementById('teleop-badge'),
+        authTokenInput: document.getElementById('auth-token-input'),
+        authStatusBadge: document.getElementById('auth-status-badge'),
         speedV: document.getElementById('speed-v'),
         speedW: document.getElementById('speed-w'),
         speedVLbl: document.getElementById('speed-v-lbl'),
@@ -609,9 +622,9 @@
         if (isHttpServed) {
           fetch('/api/heartbeat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders(),
             body: JSON.stringify({ enable: heartbeatEnabled })
-          }).catch(() => {});
+          }).then((res) => { if (res && res.status === 401) handleUnauthorized(); }).catch(() => {});
         }
         if (!liveMode) {
           sim.state = heartbeatEnabled ? 'TELEOP' : 'BACKTRACKING_HYBRID';
@@ -633,13 +646,43 @@
         return { v, w };
       }
 
+      // 선택적 X-Auth-Token: ?token= 쿼리가 우선이며, HUD 입력값은 sessionStorage에 저장한다.
+      const AUTH_TOKEN_STORAGE_KEY = 'phase4HudAuthToken';
+      function readAuthToken() {
+        let urlToken = '';
+        try {
+          urlToken = new URLSearchParams(window.location.search).get('token') || '';
+        } catch (_) {}
+        if (urlToken) {
+          try { sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, urlToken); } catch (_) {}
+          return urlToken;
+        }
+        try {
+          return sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || '';
+        } catch (_) {
+          return '';
+        }
+      }
+
+      function authHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        const token = readAuthToken();
+        if (token) headers['X-Auth-Token'] = token;
+        return headers;
+      }
+
+      function handleUnauthorized() {
+        dom.authStatusBadge.classList.remove('hidden');
+        pushLog('401 Unauthorized: X-Auth-Token이 필요합니다. 토큰 입력 또는 ?token= 쿼리를 확인하세요.', 'rose');
+      }
+
       function sendTeleop(v, w) {
         if (!isHttpServed) return;
         fetch('/api/teleop', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders(),
           body: JSON.stringify({ v, w })
-        }).catch(() => {});
+        }).then((res) => { if (res && res.status === 401) handleUnauthorized(); }).catch(() => {});
       }
 
       function syncTeleopUI() {
@@ -1376,6 +1419,7 @@
             dom.yoloCanvas.classList.add('hidden');
             dom.yoloImg.classList.remove('hidden');
             dom.yoloImg.src = '/video/yolo';
+            dom.yoloOfflineOverlay.classList.add('hidden');
             pushLog('ROS 2 web_telemetry_node 연결 완료', 'emerald');
           };
           es.onmessage = (ev) => {
@@ -1402,6 +1446,10 @@
               liveMode = false;
               dom.sourceBadge.textContent = '재연결 중';
               dom.sourceBadge.className = 'mono text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-400 font-medium';
+              // 정지 프레임이 실시간처럼 보이지 않게 스트림을 숨기고 src를 비운다.
+              dom.yoloImg.classList.add('hidden');
+              dom.yoloImg.removeAttribute('src');
+              dom.yoloOfflineOverlay.classList.remove('hidden');
             }
           };
         } catch (_) {}
@@ -1411,7 +1459,22 @@
       dom.btnPlay.addEventListener('click', () => { sim.running = !sim.running; dom.btnPlay.textContent = sim.running ? '일시정지' : '재생'; });
       dom.btnReset.addEventListener('click', resetSim);
       dom.btnFollow.addEventListener('click', () => { followRobot = !followRobot; dom.btnFollow.classList.toggle('active', followRobot); });
-      dom.btnClearTrail.addEventListener('click', () => { trailSkipLen = (liveData && liveData.trail) ? liveData.trail.length : 0; pushLog('궤적을 초기화했습니다.', 'zinc'); });
+      dom.btnClearTrail.addEventListener('click', () => {
+        const liveTrail = (liveData && Array.isArray(liveData.trail)) ? liveData.trail : [];
+        trailClearAfterSeq = liveTrail.reduce((maxSeq, pt) => Math.max(maxSeq, Number(pt && pt.seq) || 0), 0);
+        pushLog('궤적을 초기화했습니다.', 'zinc');
+      });
+      dom.authTokenInput.addEventListener('change', () => {
+        const token = dom.authTokenInput.value.trim();
+        try {
+          if (token) sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+          else sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+        } catch (_) {}
+        dom.authStatusBadge.classList.add('hidden');
+        pushLog(token ? '인증 토큰을 저장했습니다.' : '인증 토큰을 비웠습니다.', 'zinc');
+      });
+      const initialAuthToken = readAuthToken();
+      if (initialAuthToken) dom.authTokenInput.value = initialAuthToken;
       dom.btnGas.addEventListener('click', () => { sim.gasSpikeTimer = 5.0; pushLog('수동 가스 테스트 주입', 'rose'); });
       dom.btnSurvivor.addEventListener('click', () => { sim.survivorTimer = 5.0; pushLog('생존자 + 음성 경보 테스트', 'rose'); });
       document.querySelectorAll('[data-layer]').forEach(btn => {
@@ -1428,7 +1491,7 @@
         lastTs = ts;
         if (liveMode && liveData) {
           const liveSem = Array.isArray(liveData.semantic_objects) ? liveData.semantic_objects : [];
-          drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).slice(trailSkipLen), [], true, liveData.map_meta, liveData.robot_model, liveSem);
+          drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).filter((pt) => (Number(pt && pt.seq) || 0) > trailClearAfterSeq), [], true, liveData.map_meta, liveData.robot_model, liveSem);
           dom.mapBadge.textContent = (liveData.map_meta && liveData.map_meta.rev > 0) ? '/map SLAM' : '/scan 폴백';
           dom.urdfBadge.textContent = (liveData.robot_model && liveData.robot_model.loaded) ? `URDF: ${liveData.robot_model.name}` : 'TB3 기본모델';
           const everSeen = Boolean(liveData.robot_ever_seen);

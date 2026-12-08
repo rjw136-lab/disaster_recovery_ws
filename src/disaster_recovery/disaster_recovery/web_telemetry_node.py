@@ -26,6 +26,7 @@ Serves on http://0.0.0.0:<port> (Windows Chrome via http://localhost:8080 under 
   - POST /api/teleop  -> {"v": float, "w": float} clamped to TB3 Burger safe limits
 """
 
+import hmac
 import json
 import math
 import os
@@ -34,8 +35,9 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -55,6 +57,31 @@ from disaster_recovery.recovery_math import (
 )
 
 ONBOARD_MARKER_ID_MIN = 90000
+_LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '::1')
+HUD_HTML_FILENAME = 'phase4_telemetry_hud.html'
+
+
+def resolve_html_path() -> str:
+    """Install-share web/ first (pure install layout), source-tree web/ as fallback."""
+    try:
+        share_candidate = os.path.join(
+            get_package_share_directory('disaster_recovery'), 'web', HUD_HTML_FILENAME)
+        if os.path.isfile(share_candidate):
+            return share_candidate
+    except Exception:
+        pass
+    pkg_src_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    return os.path.join(pkg_src_root, 'web', HUD_HTML_FILENAME)
+
+
+def _parse_positive_finite(raw: str) -> Optional[float]:
+    try:
+        num = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num <= 0.0:
+        return None
+    return num
 
 
 def _finite_float(val: Any) -> Optional[float]:
@@ -357,21 +384,29 @@ def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
             origin = joint.find('origin')
             if origin is None or 'xyz' not in origin.attrib:
                 continue
-            xyz = [float(v) for v in origin.attrib['xyz'].split()[:3]]
-            if 'scan' in jname and len(xyz) >= 1:
-                info['scan_x'] = xyz[0]
-            elif 'wheel_left' in jname and len(xyz) >= 2:
-                info['wheel_sep'] = round(abs(xyz[1]) * 2.0, 4)
+            xyz_raw = origin.attrib['xyz'].split()[:3]
+            if 'scan' in jname and xyz_raw:
+                scan_x = _parse_positive_finite(xyz_raw[0])
+                if scan_x is not None:
+                    info['scan_x'] = scan_x
+            elif 'wheel_left' in jname and len(xyz_raw) >= 2:
+                wheel_y = _parse_positive_finite(xyz_raw[1])
+                if wheel_y is not None:
+                    info['wheel_sep'] = round(wheel_y * 2.0, 4)
         for link in root.findall('link'):
             if 'base_link' in link.attrib.get('name', '').lower():
                 box = link.find('.//collision/geometry/box')
                 if box is None:
                     box = link.find('.//visual/geometry/box')
                 if box is not None and 'size' in box.attrib:
-                    sz = [float(v) for v in box.attrib['size'].split()[:3]]
-                    if len(sz) >= 2:
-                        info['length'] = sz[0]
-                        info['width'] = sz[1]
+                    sz_raw = box.attrib['size'].split()[:3]
+                    if len(sz_raw) >= 2:
+                        length = _parse_positive_finite(sz_raw[0])
+                        width = _parse_positive_finite(sz_raw[1])
+                        if length is not None:
+                            info['length'] = length
+                        if width is not None:
+                            info['width'] = width
     except Exception:
         pass
     return info
@@ -383,8 +418,9 @@ class WebTelemetryNode(Node):
     def __init__(self, **node_kwargs: Any):
         super().__init__('web_telemetry_node', **node_kwargs)
 
-        self.declare_parameter('host', '0.0.0.0')
+        self.declare_parameter('host', '127.0.0.1')
         self.declare_parameter('port', 8080)
+        self.declare_parameter('auth_token', '')
         self.declare_parameter('publish_hz', 10.0)
         self.declare_parameter('jpeg_quality', 75)
         self.declare_parameter('scan_downsample', 3)
@@ -397,6 +433,13 @@ class WebTelemetryNode(Node):
 
         self.bind_host = str(self.get_parameter('host').value)
         self.bind_port = int(self.get_parameter('port').value)
+        self.auth_token = str(self.get_parameter('auth_token').value)
+        if self.bind_host not in _LOOPBACK_HOSTS and not self.auth_token:
+            self.get_logger().warning(
+                f'Binding to non-loopback {self.bind_host} with empty auth_token: any client that can reach '
+                'this host may POST /api/teleop and /api/heartbeat. Set the auth_token parameter to require '
+                'the X-Auth-Token header.'
+            )
         self.publish_hz = max(1.0, float(self.get_parameter('publish_hz').value))
         self.jpeg_quality = max(30, min(95, int(self.get_parameter('jpeg_quality').value)))
         self.scan_downsample = max(1, int(self.get_parameter('scan_downsample').value))
@@ -407,12 +450,7 @@ class WebTelemetryNode(Node):
         if html_override and os.path.isfile(html_override):
             self.html_path = html_override
         else:
-            try:
-                pkg_share = get_package_share_directory('disaster_recovery')
-                self.html_path = os.path.join(pkg_share, 'web', 'phase4_telemetry_hud.html')
-            except Exception:
-                pkg_src_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                self.html_path = os.path.join(pkg_src_root, 'web', 'phase4_telemetry_hud.html')
+            self.html_path = resolve_html_path()
 
         self._lock = threading.Lock()
         self._start_time = time.monotonic()
@@ -473,7 +511,9 @@ class WebTelemetryNode(Node):
         self._semantic_buf = SemanticTelemetryBuffer(onboard_ttl_s=6.5, max_objects=64)
         self._victim_alert_until = 0.0
         self._audio_alert_until = 0.0
-        self._pending_event: Optional[Dict[str, str]] = None
+        self._event_queue: Deque[Tuple[int, Dict[str, str]]] = deque(maxlen=64)
+        self._event_seq: int = 0
+        self._trail_seq: int = 0
         self._latest_jpeg: Optional[bytes] = self._make_placeholder_jpeg()
         self._latest_map_png: Optional[bytes] = None
         self._map_rev: int = 0
@@ -604,6 +644,20 @@ class WebTelemetryNode(Node):
             except Exception as exc:
                 self.get_logger().debug(f'Cartographer auto-launch skipped: {exc}')
 
+    def _append_event_locked(self, payload: Dict[str, str]) -> None:
+        """Queue one SSE event. Caller must hold self._lock (threading.Lock is not reentrant)."""
+        self._event_seq += 1
+        self._event_queue.append((self._event_seq, payload))
+
+    def current_event_seq(self) -> int:
+        with self._lock:
+            return self._event_seq
+
+    def pending_events_after(self, last_sent_seq: int) -> List[Tuple[int, Dict[str, str]]]:
+        """Copy (not consume) queued events newer than last_sent_seq, in order."""
+        with self._lock:
+            return [(seq, ev) for seq, ev in self._event_queue if seq > last_sent_seq]
+
     def set_heartbeat_enabled(self, enable: bool):
         """Toggle /host/enable_heartbeat (False triggers COMM_LOST blackout on robot)."""
         flag = bool(enable)
@@ -615,10 +669,10 @@ class WebTelemetryNode(Node):
             self._heartbeat_seq += 1
             event_msg = ('통신 단절 발동 (/host/enable_heartbeat=False)' if not flag
                          else '하트비트 복구 (/host/enable_heartbeat=True)')
-            self._pending_event = {
+            self._append_event_locked({
                 'msg': event_msg,
                 'tone': 'rose' if not flag else 'emerald',
-            }
+            })
 
     def publish_teleop(self, v: float, w: float):
         """Clamp and publish web D-Pad command to /cmd_vel_remote."""
@@ -657,9 +711,10 @@ class WebTelemetryNode(Node):
             robot['x'] = px
             robot['y'] = py
             robot['yaw'] = yaw
-            trail: List[Dict[str, float]] = self._state['trail']
+            trail: List[Dict[str, Any]] = self._state['trail']
             if not trail or math.hypot(px - trail[-1]['x'], py - trail[-1]['y']) > 0.06:
-                trail.append({'x': round(px, 3), 'y': round(py, 3)})
+                self._trail_seq += 1
+                trail.append({'x': round(px, 3), 'y': round(py, 3), 'seq': self._trail_seq})
                 if len(trail) > 300:
                     del trail[0]
 
@@ -713,10 +768,10 @@ class WebTelemetryNode(Node):
                 self._state['robot']['y'] = py
                 self._state['robot']['yaw'] = pth
             if 'state' in parsed and parsed['state'] != prev_state:
-                self._pending_event = {
+                self._append_event_locked({
                     'msg': f"상태 전환 → {parsed['state']} ({self._state.get('fault', 'NONE')})",
                     'tone': 'amber' if 'GAS' in str(parsed['state']) else 'sky',
-                }
+                })
 
     def _cb_detection_objects(self, msg: String):
         try:
@@ -732,14 +787,14 @@ class WebTelemetryNode(Node):
         with self._lock:
             self._state['victim_alert'] = msg.data
             self._victim_alert_until = now + self.alert_hold_sec
-            self._pending_event = {'msg': msg.data, 'tone': 'rose'}
+            self._append_event_locked({'msg': msg.data, 'tone': 'rose'})
 
     def _cb_audio_alert(self, msg: String):
         now = time.monotonic()
         with self._lock:
             self._state['audio_alert'] = msg.data
             self._audio_alert_until = now + self.alert_hold_sec
-            self._pending_event = {'msg': msg.data, 'tone': 'rose'}
+            self._append_event_locked({'msg': msg.data, 'tone': 'rose'})
 
     def _cb_stream_gate_status(self, msg: String):
         parsed = parse_stream_gate_status(msg.data)
@@ -753,14 +808,14 @@ class WebTelemetryNode(Node):
             self._last_stream_gate_rx = now
             new_state = parsed['state']
             if prev_state in ('OPEN', 'BLOCKED') and new_state != prev_state:
-                self._pending_event = {
+                self._append_event_locked({
                     'msg': (
                         'Wi-Fi 게이트 차단 (BLOCKED · 영상/음성 송신 중단)'
                         if new_state == 'BLOCKED'
                         else 'Wi-Fi 게이트 개방 (OPEN · 영상/음성 송신 재개)'
                     ),
                     'tone': 'amber' if new_state == 'BLOCKED' else 'emerald',
-                }
+                })
 
     def _cb_onboard_yolo_status(self, msg: String):
         parsed = parse_onboard_yolo_status(msg.data)
@@ -777,17 +832,17 @@ class WebTelemetryNode(Node):
             if prev_state in ('DISABLED', 'IDLE', 'ACTIVE') and new_state != prev_state:
                 tone = 'amber' if new_state == 'ACTIVE' else ('rose' if new_state == 'DISABLED' else 'sky')
                 detail = f" ({parsed['reason']})" if new_state == 'DISABLED' and parsed['reason'] else ''
-                self._pending_event = {
+                self._append_event_locked({
                     'msg': f'온보드 YOLO 상태 전환 → {new_state}{detail}',
                     'tone': tone,
-                }
+                })
             elif not prev_throt and parsed['throttled']:
                 temp = parsed['temp_c']
                 t_str = f'{temp:.1f}°C' if temp is not None else '고온'
-                self._pending_event = {
+                self._append_event_locked({
                     'msg': f'온보드 YOLO 열 스로틀 발동 ({t_str} → {parsed["rate_hz"]:.1f} Hz)',
                     'tone': 'amber',
-                }
+                })
 
     def _cb_semantic_objects(self, msg: String):
         now = time.monotonic()
@@ -825,6 +880,9 @@ class WebTelemetryNode(Node):
 
     def snapshot_json(self) -> str:
         now = time.monotonic()
+        # Graph queries run before lock acquisition so discovery storms cannot block ROS callbacks.
+        whisper_online = self.count_publishers('/disaster/audio_alert') > 0
+        yolo_pub_online = self.count_publishers('/detection/image') > 0
         with self._lock:
             if now > self._victim_alert_until:
                 self._state['victim_alert'] = ''
@@ -833,8 +891,7 @@ class WebTelemetryNode(Node):
             robot_ever_seen = self._last_robot_rx > 0.0
             rx_age = round(now - self._last_robot_rx, 1) if robot_ever_seen else -1.0
             robot_online = robot_ever_seen and (rx_age < 3.0)
-            whisper_online = self.count_publishers('/disaster/audio_alert') > 0
-            yolo_online = (self.count_publishers('/detection/image') > 0) or (
+            yolo_online = yolo_pub_online or (
                 self._last_yolo_rx > 0.0 and (now - self._last_yolo_rx) < 3.0
             )
             stream_gate_online = (
@@ -855,9 +912,6 @@ class WebTelemetryNode(Node):
             payload['onboard_yolo_online'] = onboard_yolo_online
             payload['heartbeat_enabled'] = self._heartbeat_enabled
             payload['heartbeat_seq'] = self._heartbeat_seq
-            if self._pending_event is not None:
-                payload['new_event'] = self._pending_event
-                self._pending_event = None
             return json.dumps(payload, separators=(',', ':'), allow_nan=False)
 
     def _cb_map(self, msg: OccupancyGrid):
@@ -907,10 +961,10 @@ class WebTelemetryNode(Node):
         width_mm = width_raw * 1000 if isinstance(width_raw, (int, float)) else 0.0
         with self._lock:
             self._state['robot_model'] = parsed
-            self._pending_event = {
+            self._append_event_locked({
                 'msg': f"URDF 로드 완료: {parsed.get('name')} ({length_mm:.0f}×{width_mm:.0f} mm)",
                 'tone': 'emerald',
-            }
+            })
 
     def get_latest_map_png(self) -> bytes:
         with self._lock:
@@ -927,8 +981,25 @@ class WebTelemetryNode(Node):
             def log_message(self, format, *args):
                 return
 
+            def _request_authorized(self) -> bool:
+                if not node.auth_token:
+                    return True
+                provided = self.headers.get('X-Auth-Token', '')
+                return hmac.compare_digest(node.auth_token.encode('utf-8'), provided.encode('utf-8'))
+
+            def _send_json_error(self, status: int, message: str) -> None:
+                body = json.dumps({'error': message}).encode('utf-8')
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_POST(self):
                 if self.path == '/api/teleop':
+                    if not self._request_authorized():
+                        self._send_json_error(401, 'unauthorized')
+                        return
                     try:
                         length = int(self.headers.get('Content-Length', '0'))
                         raw = self.rfile.read(min(length, 1024))
@@ -940,6 +1011,9 @@ class WebTelemetryNode(Node):
                         self.send_error(400, 'Invalid teleop payload')
                     return
                 if self.path == '/api/heartbeat':
+                    if not self._request_authorized():
+                        self._send_json_error(401, 'unauthorized')
+                        return
                     try:
                         length = int(self.headers.get('Content-Length', '0'))
                         raw = self.rfile.read(min(length, 1024))
@@ -974,10 +1048,21 @@ class WebTelemetryNode(Node):
                     self.send_header('Connection', 'keep-alive')
                     self.end_headers()
                     period = 1.0 / node.publish_hz
+                    # Cursor starts at the queue head so reconnects do not replay stale events.
+                    last_event_seq = node.current_event_seq()
                     try:
                         while rclpy.ok():
-                            data = node.snapshot_json()
+                            try:
+                                data = node.snapshot_json()
+                            except (ValueError, TypeError) as exc:
+                                node.get_logger().warning(f'SSE snapshot serialization skipped: {exc}')
+                                time.sleep(period)
+                                continue
                             self.wfile.write(f'data: {data}\n\n'.encode('utf-8'))
+                            for seq, ev in node.pending_events_after(last_event_seq):
+                                ev_line = json.dumps({'new_event': ev}, separators=(',', ':'))
+                                self.wfile.write(f'data: {ev_line}\n\n'.encode('utf-8'))
+                                last_event_seq = seq
                             self.wfile.flush()
                             time.sleep(period)
                     except (BrokenPipeError, ConnectionResetError, OSError):
@@ -987,7 +1072,9 @@ class WebTelemetryNode(Node):
                 if self.path.startswith('/api/map.png'):
                     png = node.get_latest_map_png()
                     if not png:
-                        self.send_error(204, 'No map yet')
+                        self.send_response(204)
+                        self.send_header('Content-Length', '0')
+                        self.end_headers()
                         return
                     self.send_response(200)
                     self.send_header('Content-Type', 'image/png')
