@@ -393,14 +393,24 @@ def load_tb3(tb3_root: str, rotate_deg: int = 0, allow_unrotated: bool = False) 
                 stats['frames_unlabeled_skipped'] += 1
                 continue
             img_path = os.path.join(sdir, f)
-            if has_raw_meta and rotate_deg == 0 and not allow_unrotated and not checked_orient:
-                checked_orient = True
-                sample = cv2.imread(img_path, cv2.IMREAD_UNCHANGED)
-                if sample is not None and sample.shape[1] > sample.shape[0]:
-                    raise SystemExit(
-                        f'{sdir}: raw landscape TB3 frame {f} ({sample.shape[1]}x{sample.shape[0]}) '
-                        'requires --tb3-rotate-deg 270 (or --allow-unrotated-tb3)'
-                    )
+            if not allow_unrotated and not checked_orient:
+                need_raw_check = has_raw_meta and rotate_deg == 0
+                need_portrait_check = rotate_deg in (90, 270)
+                if need_raw_check or need_portrait_check:
+                    checked_orient = True
+                    sample = cv2.imread(img_path, cv2.IMREAD_UNCHANGED)
+                    if sample is not None:
+                        h_px, w_px = sample.shape[:2]
+                        if need_raw_check and w_px > h_px:
+                            raise SystemExit(
+                                f'{sdir}: raw landscape TB3 frame {f} ({w_px}x{h_px}) '
+                                'requires --tb3-rotate-deg 270 (or --allow-unrotated-tb3)'
+                            )
+                        if need_portrait_check and h_px > w_px:
+                            raise SystemExit(
+                                f'{sdir}: already-portrait TB3 frame {f} ({w_px}x{h_px}) would be '
+                                f'double-rotated by --tb3-rotate-deg {rotate_deg} (use --allow-unrotated-tb3)'
+                            )
             boxes = [b for b in read_label_file(lbl) if b[0] in CLASS_NAMES]
             if rotate_deg:
                 boxes = [rotate_yolo_box(b, rotate_deg) for b in boxes]
@@ -519,7 +529,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument('--tb3-rotate-deg', type=int, choices=(0, 90, 180, 270), default=0,
                    help='rotate TB3 images and YOLO boxes to match onboard inference (270 = 90 deg CCW)')
     p.add_argument('--allow-unrotated-tb3', action='store_true',
-                   help='allow raw landscape TB3 sessions with --tb3-rotate-deg 0')
+                   help='bypass TB3 orientation guard (raw landscape at 0 deg or portrait at 90/270 deg)')
     p.add_argument('--dedup-iou', type=float, default=0.4,
                    help='Roboflow only: merge same-class boxes overlapping by at least this IoU. 0.4 because the '
                         'kalcetines export double-labels people (\'0\'/\'Fall\', \'1\'/\'Stand\') with boxes that '

@@ -127,6 +127,27 @@ def test_codex_2_tb3_rotate_270_rotates_image_and_boxes_and_guards_raw_session(t
     assert int(rot_img[px_y, px_x, 1]) > 200
 
 
+def test_codex_2_tb3_rotate_90_270_guards_already_portrait_session(tmp_path: Path) -> None:
+    """Already upright portrait TB3 sessions (H > W) must fail loudly under --tb3-rotate-deg 90/270
+    to prevent silent double-rotation, unless --allow-unrotated-tb3 overrides."""
+    tb3 = tmp_path / 'staged_tb3'
+    sess = tb3 / 'session_20261208_upright'
+    (sess / 'labels').mkdir(parents=True)
+    _write_solid_img(sess / '000000.jpg', val=120, h=640, w=480)
+    (sess / 'labels' / '000000.txt').write_text('', encoding='utf-8')
+
+    with pytest.raises(SystemExit):
+        bd.main([
+            '--out', str(tmp_path / 'ds_double'), '--tb3', str(tb3),
+            '--tb3-rotate-deg', '270', '--ratios', '1,0,0', '--viz', '0',
+        ])
+
+    assert bd.main([
+        '--out', str(tmp_path / 'ds_override'), '--tb3', str(tb3),
+        '--tb3-rotate-deg', '270', '--allow-unrotated-tb3', '--ratios', '1,0,0', '--viz', '0',
+    ]) == 0
+
+
 # ---------------------------------------------------------------------------
 # Item 3: Convert Roboflow segmentation polygons to enclosing YOLO boxes in pseudo_label_persons
 # ---------------------------------------------------------------------------
