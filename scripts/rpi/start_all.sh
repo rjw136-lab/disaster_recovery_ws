@@ -92,6 +92,7 @@ while [ $# -gt 0 ]; do
 done
 
 # 온보드 YOLO 우선순위: 1) --no-onboard-yolo 2) --onboard-yolo [DIR] 3) $ONBOARD_YOLO_MODEL_DIR 4) $HOME/models/v3_last_ncnn_model 자동
+# --baseline 프로필(robot_onboard.launch.py)은 온보드 YOLO 인자를 선언하지 않으므로 선택 결과와 무관하게 인자를 전달하지 않는다
 ONBOARD_YOLO_SRC="none"
 if [ "${ONBOARD_YOLO_NO_FLAG}" = true ]; then
     ONBOARD_YOLO_FLAG=false
@@ -111,7 +112,15 @@ elif [ -d "$HOME/models/v3_last_ncnn_model" ]; then
     ONBOARD_MODEL_DIR="$HOME/models/v3_last_ncnn_model"
 fi
 
+# --baseline에서는 YOLO 인자를 전달하지 않으므로 off-flag 외 모든 선택을 미적용으로 표시
+if [ "${LAUNCH_FILE}" != "robot_onboard_real.launch.py" ] && [ "${ONBOARD_YOLO_SRC}" != "off-flag" ]; then
+    ONBOARD_YOLO_SRC="baseline-skip"
+fi
+
 case "${ONBOARD_YOLO_SRC}" in
+    baseline-skip)
+        echo "  🤖 온보드 YOLO: 비활성화 (--baseline 프로필: 온보드 YOLO 미적용)"
+        ;;
     auto)
         echo "  🤖 온보드 YOLO: 자동 활성화 (모델 디렉터리: ${ONBOARD_MODEL_DIR})"
         ;;
