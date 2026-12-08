@@ -9,15 +9,36 @@ fall back to the conservative Phase 2-B 1-Ch Track B profile.
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
+def _build_onboard_yolo_node(context, *_args, **_kwargs):
+    params_file = LaunchConfiguration('onboard_yolo_params_file').perform(context)
+    model_dir = LaunchConfiguration('onboard_yolo_model_dir').perform(context).strip()
+    node_params = [params_file]
+    if model_dir:
+        node_params.append({'model_dir': model_dir})
+    return [
+        Node(
+            package='disaster_recovery',
+            executable='onboard_yolo_ncnn_node',
+            name='onboard_yolo_ncnn_node',
+            output='screen',
+            parameters=node_params,
+            emulate_tty=True,
+            condition=IfCondition(LaunchConfiguration('enable_onboard_yolo')),
+        )
+    ]
+
+
 def generate_launch_description():
     pkg_dir = get_package_share_directory('disaster_recovery')
     default_param_file = os.path.join(pkg_dir, 'config', 'recovery_params_real.yaml')
+    default_onboard_yolo_param_file = os.path.join(pkg_dir, 'config', 'onboard_yolo_params.yaml')
     default_blackbox_dir = os.path.join(os.path.expanduser('~'), 'blackbox_logs')
 
     param_file_arg = DeclareLaunchArgument(
@@ -29,6 +50,21 @@ def generate_launch_description():
         'enable_phase4',
         default_value='true',
         description='Enable Phase 4 Track B (4-Ch ONNX + CBF-QP + CV+Harmonic IMM).',
+    )
+    enable_onboard_yolo_arg = DeclareLaunchArgument(
+        'enable_onboard_yolo',
+        default_value='false',
+        description='Enable RPi 4 onboard YOLO26n NCNN failover detector (#56/#59).',
+    )
+    onboard_yolo_params_arg = DeclareLaunchArgument(
+        'onboard_yolo_params_file',
+        default_value=default_onboard_yolo_param_file,
+        description='Full path to onboard_yolo_ncnn_node ROS2 parameters YAML file.',
+    )
+    onboard_yolo_model_dir_arg = DeclareLaunchArgument(
+        'onboard_yolo_model_dir',
+        default_value='',
+        description='Optional NCNN model directory (with export_manifest.json) overriding YAML model_dir.',
     )
     param_file = LaunchConfiguration('params_file')
     enable_phase4 = ParameterValue(LaunchConfiguration('enable_phase4'), value_type=bool)
@@ -97,10 +133,14 @@ def generate_launch_description():
     return LaunchDescription([
         param_file_arg,
         enable_phase4_arg,
+        enable_onboard_yolo_arg,
+        onboard_yolo_params_arg,
+        onboard_yolo_model_dir_arg,
         recovery_controller_node,
         aruco_docking_node,
         gas_sensor_node,
         blackbox_node,
         audio_node,
         stream_gate_node,
+        OpaqueFunction(function=_build_onboard_yolo_node),
     ])

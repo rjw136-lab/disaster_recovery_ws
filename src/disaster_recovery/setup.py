@@ -38,6 +38,7 @@ setup(
             'audio_capture_node = disaster_recovery.audio_capture_node:main',
             'blackbox_recorder = disaster_recovery.blackbox_recorder:main',
             'stream_gate_node = disaster_recovery.stream_gate_node:main',
+            'onboard_yolo_ncnn_node = disaster_recovery.onboard_yolo_ncnn_node:main',
             'web_telemetry_node = disaster_recovery.web_telemetry_node:main',
         ],
     },

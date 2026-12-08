@@ -13,7 +13,7 @@ if [ -f "$HOME/.bashrc" ]; then
 fi
 
 # 기존 프로세스 정리
-pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node' 2>/dev/null || true
+pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
 sleep 1
 
 echo "============================================================"
@@ -51,14 +51,42 @@ ros2 run camera_ros camera_node --ros-args \
 CAM_PID=$!
 sleep 2
 
-# 프로필 선택 (기본값: 실물 Phase 4 Track B / --phase2b: Phase 2-B 1-Ch / --baseline: 기본 프로필)
+# 프로필 선택 (기본값: 실물 Phase 4 Track B / --phase2b: Phase 2-B 1-Ch / --baseline: 기본 프로필 / --onboard-yolo [DIR])
 LAUNCH_FILE="robot_onboard_real.launch.py"
-LAUNCH_ARGS="enable_phase4:=true"
-if [ "${1:-}" = "--phase2b" ]; then
-    LAUNCH_ARGS="enable_phase4:=false"
-elif [ "${1:-}" = "--baseline" ]; then
-    LAUNCH_FILE="robot_onboard.launch.py"
-    LAUNCH_ARGS=""
+LAUNCH_ARGS=("enable_phase4:=true")
+ONBOARD_YOLO_FLAG=false
+ONBOARD_MODEL_DIR="${ONBOARD_YOLO_MODEL_DIR:-}"
+if [ -n "${ONBOARD_MODEL_DIR}" ]; then
+    ONBOARD_YOLO_FLAG=true
+fi
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --phase2b)
+            LAUNCH_ARGS=("enable_phase4:=false")
+            ;;
+        --baseline)
+            LAUNCH_FILE="robot_onboard.launch.py"
+            LAUNCH_ARGS=()
+            ;;
+        --onboard-yolo)
+            ONBOARD_YOLO_FLAG=true
+            if [ -n "${2:-}" ] && [[ "${2}" != --* ]]; then
+                ONBOARD_MODEL_DIR="$2"
+                shift
+            fi
+            ;;
+    esac
+    shift
+done
+
+if [ "${ONBOARD_YOLO_FLAG}" = true ] && [ "${LAUNCH_FILE}" = "robot_onboard_real.launch.py" ]; then
+    if [ -z "${ONBOARD_MODEL_DIR}" ] && [ -d "$HOME/models/v3_last_ncnn_model" ]; then
+        ONBOARD_MODEL_DIR="$HOME/models/v3_last_ncnn_model"
+    fi
+    LAUNCH_ARGS+=("enable_onboard_yolo:=true")
+    if [ -n "${ONBOARD_MODEL_DIR}" ]; then
+        LAUNCH_ARGS+=("onboard_yolo_model_dir:=${ONBOARD_MODEL_DIR}")
+    fi
 fi
 
 echo "  🚨 [3/3] 온보드 재난 복귀 패키지 구동 (${LAUNCH_FILE})..."
@@ -73,7 +101,7 @@ echo "============================================================"
 cleanup() {
     echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
     kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
-    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node' 2>/dev/null || true
+    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
     echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
     exit 0
 }
@@ -89,7 +117,7 @@ done
 
 if [ -n "$WS_DIR" ]; then
     source "$WS_DIR/install/setup.bash"
-    ros2 launch disaster_recovery "${LAUNCH_FILE}" ${LAUNCH_ARGS}
+    ros2 launch disaster_recovery "${LAUNCH_FILE}" "${LAUNCH_ARGS[@]}"
 else
     echo "⚠ disaster_recovery_ws 빌드 후 실행하세요."
 fi

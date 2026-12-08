@@ -139,7 +139,7 @@
         <div class="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" id="conn-dot"></div>
         <div class="flex items-baseline gap-2.5">
           <h1 class="text-sm font-bold tracking-tight text-zinc-100">TB3 재난 구조 관제</h1>
-          <span class="mono text-[11px] text-zinc-500">Phase 4 · CPPO + 2-Circle CBF + YOLO26n</span>
+          <span class="mono text-[11px] text-zinc-500">Phase 4 · CPPO + 2-Circle CBF + StreamGate + Onboard NCNN</span>
         </div>
         <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">
           데모 모드
@@ -150,6 +150,12 @@
         <span id="state-pill" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100 font-semibold flex items-center gap-1.5">
           <span id="state-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
           <span id="state-text">하이브리드 복귀</span>
+        </span>
+        <span id="gate-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+          게이트 대기
+        </span>
+        <span id="onboard-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+          온보드 대기
         </span>
         <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
           루프 <strong id="hz-val" class="text-zinc-200">10.0</strong> Hz
@@ -193,6 +199,7 @@
           <!-- 우상단 레이어 토글 -->
           <div class="absolute top-3 right-3 flex items-center gap-1 text-[10.5px]">
             <button type="button" data-layer="lidar" class="glass chip active px-2 py-1 rounded-md">라이다</button>
+            <button type="button" data-layer="semantic" class="glass chip active px-2 py-1 rounded-md">시맨틱</button>
             <button type="button" data-layer="cbf" class="glass chip active px-2 py-1 rounded-md">CBF</button>
             <button type="button" data-layer="imm" class="glass chip active px-2 py-1 rounded-md">IMM</button>
             <button type="button" data-layer="lane" class="glass chip active px-2 py-1 rounded-md">경로</button>
@@ -210,6 +217,7 @@
           <div class="absolute bottom-3 right-3 glass mono text-[10.5px] px-2.5 py-1 rounded-md text-zinc-400">
             <span id="map-badge" class="text-zinc-300">SLAM</span> ·
             <span id="urdf-badge" class="text-emerald-400">TB3 URDF</span> ·
+            시맨틱 <span id="sem-cnt" class="text-cyan-400 font-semibold">0</span> ·
             스택 <span id="stack-cnt" class="text-zinc-200 font-semibold">0</span> ·
             CBF <span id="cbf-intv" class="text-zinc-200 font-semibold">0</span> ·
             교차 <span id="lane-badge" class="text-blue-400 font-semibold">대기</span>
@@ -300,7 +308,12 @@
           <div class="relative rounded-lg overflow-hidden bg-black border border-zinc-800 h-[250px] sm:h-[268px]">
             <img id="yolo-mjpeg" alt="YOLO26n 스트림" class="hidden w-full h-full object-contain bg-black" />
             <canvas id="yolo-sim-canvas" class="w-full h-full block"></canvas>
-            <div id="alert-banner" class="hidden absolute top-2.5 left-2.5 right-2.5 text-xs font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white flex items-center justify-between shadow-lg">
+            <div id="gate-blocked-overlay" class="hidden absolute inset-0 z-10 bg-zinc-950/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
+              <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300">STREAM GATE BLOCKED</span>
+              <div class="text-xs font-semibold text-zinc-100">Wi-Fi 영상·음성 송신 차단 중</div>
+              <div id="gate-overlay-detail" class="mono text-[10.5px] text-zinc-300">온보드 YOLO26n 페일오버 전환 · 절감 0 KB</div>
+            </div>
+            <div id="alert-banner" class="hidden absolute top-2.5 left-2.5 right-2.5 z-20 text-xs font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white flex items-center justify-between shadow-lg">
               <span id="alert-banner-text">생존자 감지됨</span>
               <span class="mono text-[10px] bg-black/30 px-1.5 py-0.5 rounded">긴급 경보</span>
             </div>
@@ -363,6 +376,30 @@
             </div>
           </div>
 
+          <!-- Wi-Fi 스트림 게이트 (#62) + 온보드 YOLO26n (#56) 상태 패널 -->
+          <div class="grid grid-cols-2 gap-2">
+            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+              <div class="flex items-center justify-between text-[10.5px] text-zinc-400 gap-1">
+                <span>Wi-Fi 게이트</span>
+                <div class="flex items-center gap-1">
+                  <span id="gate-sup-badge" class="mono text-[9.5px] text-zinc-500">SUP -</span>
+                  <span id="gate-state-badge" class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">미수신</span>
+                </div>
+              </div>
+              <div id="gate-bytes-val" class="mono text-xs font-bold text-zinc-200 mt-1 truncate">송신 0 B · 폐기 0 B</div>
+              <div id="gate-counts-sub" class="mono text-[9.5px] text-zinc-500 mt-0.5 truncate">CAM 0/0 · AUD 0/0</div>
+            </div>
+
+            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+              <div class="flex items-center justify-between text-[10.5px] text-zinc-400 gap-1">
+                <span>온보드 YOLO</span>
+                <span id="onboard-state-badge" class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">미수신</span>
+              </div>
+              <div id="onboard-rate-temp" class="mono text-xs font-bold text-zinc-200 mt-1 truncate">0.0 Hz · --.-°C</div>
+              <div id="onboard-counts-sub" class="mono text-[9.5px] text-zinc-500 mt-0.5 truncate">프레임 0 · 발행 0 · 트랙 0</div>
+            </div>
+          </div>
+
           <!-- CBF-QP 스파크라인 -->
           <div>
             <div class="flex items-center justify-between text-[10.5px] text-zinc-400 mb-1">
@@ -377,7 +414,7 @@
         <div class="card p-3 flex flex-col gap-1.5 flex-1">
           <div class="flex items-center justify-between text-[11px]">
             <span class="font-bold text-zinc-200">시스템 로그</span>
-            <span class="mono text-[10px] text-zinc-500">/recovery/status · /disaster/*</span>
+            <span class="mono text-[10px] text-zinc-500">/recovery · /stream_gate · /onboard_yolo</span>
           </div>
           <div id="event-log" class="dark-scroll mono text-[10.5px] leading-relaxed space-y-0.5 max-h-[76px] overflow-y-auto"></div>
         </div>
@@ -407,7 +444,7 @@
       let liveData = null;
       let followRobot = true;
       let trailSkipLen = 0;
-      const layers = { lidar: true, cbf: true, imm: true, lane: true };
+      const layers = { lidar: true, semantic: true, cbf: true, imm: true, lane: true };
 
       const dom = {
         canvas: document.getElementById('tactical-canvas'),
@@ -418,6 +455,8 @@
         sourceBadge: document.getElementById('source-badge'),
         stateText: document.getElementById('state-text'),
         stateDot: document.getElementById('state-dot'),
+        gatePill: document.getElementById('gate-pill'),
+        onboardPill: document.getElementById('onboard-pill'),
         hzVal: document.getElementById('hz-val'),
         cbfMsTop: document.getElementById('cbf-ms-top'),
         cbfMsVal: document.getElementById('cbf-ms-val'),
@@ -440,11 +479,21 @@
         faultVal: document.getElementById('fault-val'),
         mapBadge: document.getElementById('map-badge'),
         urdfBadge: document.getElementById('urdf-badge'),
+        semCnt: document.getElementById('sem-cnt'),
         laneBadge: document.getElementById('lane-badge'),
         eventLog: document.getElementById('event-log'),
         yoloFps: document.getElementById('yolo-fps-badge'),
         yoloObjCount: document.getElementById('yolo-obj-count'),
         whisperStatus: document.getElementById('whisper-status'),
+        gateBlockedOverlay: document.getElementById('gate-blocked-overlay'),
+        gateOverlayDetail: document.getElementById('gate-overlay-detail'),
+        gateStateBadge: document.getElementById('gate-state-badge'),
+        gateSupBadge: document.getElementById('gate-sup-badge'),
+        gateBytesVal: document.getElementById('gate-bytes-val'),
+        gateCountsSub: document.getElementById('gate-counts-sub'),
+        onboardStateBadge: document.getElementById('onboard-state-badge'),
+        onboardRateTemp: document.getElementById('onboard-rate-temp'),
+        onboardCountsSub: document.getElementById('onboard-counts-sub'),
         alertBanner: document.getElementById('alert-banner'),
         alertBannerText: document.getElementById('alert-banner-text'),
         visionCard: document.getElementById('vision-card'),
@@ -499,6 +548,22 @@
         if (s.includes('GAS')) return '가스 누출';
         if (s.includes('COMM') || s.includes('HEARTBEAT')) return '통신 두절';
         return raw;
+      }
+
+      function formatBytes(n) {
+        const b = Math.max(0, Number(n) || 0);
+        if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+        if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+        return `${Math.round(b)} B`;
+      }
+
+      function translateSemanticLabel(clsName) {
+        const s = String(clsName || '').toLowerCase();
+        if (s === 'person') return '생존자';
+        if (s === 'gas_hazard') return '가스';
+        if (s === 'audio_distress') return '구조음';
+        if (s === 'low_obstacle') return '저상장애물';
+        return String(clsName || '객체');
       }
 
       function pushLog(msg, tone = 'zinc') {
@@ -658,6 +723,12 @@
         gasSpikeTimer: 0, survivorTimer: 0, gasLevel: 0.02, cbfIntv: 0,
         state: 'BACKTRACKING_HYBRID', fault: 'COMM_LOST', crossMode: 'DASH',
         obstacles: [],
+        semanticObjects: [],
+        gateCamFwd: 0,
+        gateCamDrop: 0,
+        gateCamFwdMsgs: 0,
+        gateCamDropMsgs: 0,
+        onboardFrames: 0,
         walls: [
           { x1: -0.6, y1: -1.75, x2: 9.2, y2: -1.75 }, { x1: -0.6, y1: 1.75, x2: 9.2, y2: 1.75 },
           { x1: -0.6, y1: -1.75, x2: -0.6, y2: 1.75 }, { x1: 9.2, y1: -1.75, x2: 9.2, y2: 1.75 },
@@ -689,6 +760,15 @@
           pushLog('ArUco 마커 0 정밀 도킹 모드', 'emerald');
         }
         sim.trail = [{ x: sim.robot.x, y: sim.robot.y }];
+        sim.gateCamFwd = 240000;
+        sim.gateCamDrop = 0;
+        sim.gateCamFwdMsgs = 12;
+        sim.gateCamDropMsgs = 0;
+        sim.onboardFrames = 0;
+        sim.semanticObjects = [
+          { marker_id: 1, class_name: 'low_obstacle', x: 6.4, y: 0.72, radius: 0.24, channel: 1, conf: 0.86, low_confidence: false, source: 'host' },
+          { marker_id: 90001, class_name: 'person', x: 3.8, y: -0.95, radius: 0.50, channel: 2, conf: 0.91, low_confidence: false, source: 'onboard' }
+        ];
       }
 
       function raySegDist(ox, oy, dx, dy, w) {
@@ -780,6 +860,14 @@
         }
         sim.cbfHistory.push(0.37 + 0.06 * Math.sin(sim.t * 3.1) + (sim.crossMode === 'YIELD' ? 0.22 : 0.0));
         if (sim.cbfHistory.length > 60) sim.cbfHistory.shift();
+        if (heartbeatEnabled) {
+          sim.gateCamFwd += Math.round(dt * 300000);
+          sim.gateCamFwdMsgs += dt * 15;
+        } else {
+          sim.gateCamDrop += Math.round(dt * 300000);
+          sim.gateCamDropMsgs += dt * 15;
+          sim.onboardFrames += dt * 2.5;
+        }
       }
 
       // =========================================================================
@@ -892,7 +980,7 @@
         ctx.restore();
       }
 
-      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive, mapMeta, robotModel) {
+      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive, mapMeta, robotModel, semanticObjs) {
         const { w, h } = fitCanvas(dom.canvas);
         ctx.fillStyle = '#0b0b0e'; // Unexplored dark space
         ctx.fillRect(0, 0, w, h);
@@ -1004,6 +1092,51 @@
           ctx.strokeStyle = '#fef3c7';
           ctx.lineWidth = 1.2;
           ctx.beginPath(); ctx.arc(ox, oy, Math.max(7, (o.r || 0.22) * scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+
+        if (layers.semantic && Array.isArray(semanticObjs) && semanticObjs.length) {
+          for (const obj of semanticObjs) {
+            if (!Number.isFinite(obj.x) || !Number.isFinite(obj.y)) continue;
+            const sx = toX(obj.x), sy = toY(obj.y);
+            const isCh2 = Number(obj.channel) === 2;
+            const isOnboard = obj.source === 'onboard';
+            const radPx = Math.max(8, (Number(obj.radius) || (isCh2 ? 0.55 : 0.22)) * scale);
+            const alpha = obj.low_confidence ? 0.55 : 0.92;
+
+            ctx.save();
+            if (obj.low_confidence) ctx.setLineDash([3, 3]);
+            ctx.fillStyle = isCh2
+              ? `rgba(239, 68, 68, ${obj.low_confidence ? 0.12 : 0.20})`
+              : `rgba(34, 211, 238, ${obj.low_confidence ? 0.12 : 0.20})`;
+            ctx.strokeStyle = isCh2 ? `rgba(248, 113, 113, ${alpha})` : `rgba(34, 211, 238, ${alpha})`;
+            ctx.lineWidth = isOnboard ? 2.0 : 1.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, radPx, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            if (isCh2) {
+              ctx.fillStyle = isOnboard ? '#fbbf24' : '#ef4444';
+              ctx.beginPath();
+              ctx.moveTo(sx, sy - 5.5);
+              ctx.lineTo(sx + 5.5, sy);
+              ctx.lineTo(sx, sy + 5.5);
+              ctx.lineTo(sx - 5.5, sy);
+              ctx.closePath();
+              ctx.fill();
+            } else {
+              ctx.fillStyle = isOnboard ? '#fbbf24' : '#22d3ee';
+              ctx.fillRect(sx - 4, sy - 4, 8, 8);
+            }
+
+            const tag = `${translateSemanticLabel(obj.class_name)}${isOnboard ? ' [OB]' : ''}`;
+            ctx.font = '600 9.5px "JetBrains Mono", "Noto Sans KR", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = isCh2 ? '#fecaca' : '#cffafe';
+            ctx.fillText(tag, sx, sy - Math.min(26, radPx) - 5);
+            ctx.restore();
+          }
         }
 
         const rx = toX(robot.x), ry = toY(robot.y);
@@ -1134,6 +1267,79 @@
 
         dom.yoloObjCount.textContent = `${p.yolo_count}개`;
         dom.yoloFps.textContent = `${(p.yolo_fps || 0).toFixed(1)} FPS`;
+        dom.semCnt.textContent = Array.isArray(p.semantic_objects) ? p.semantic_objects.length : 0;
+
+        // Stream Gate (#62) telemetry & camera blocked overlay
+        const sgOnline = Boolean(p.stream_gate_online);
+        const sg = p.stream_gate || {};
+        const sgState = sgOnline ? (sg.state || 'UNKNOWN') : 'OFFLINE';
+        const sgSup = sgOnline ? (sg.supervisor_state || '-') : '-';
+        const fwdBytes = (sg.cam_fwd_bytes || 0) + (sg.audio_fwd_bytes || 0);
+        const dropBytes = (sg.cam_drop_bytes || 0) + (sg.audio_drop_bytes || 0);
+        if (sgState === 'BLOCKED') {
+          dom.gatePill.textContent = `게이트 BLOCKED (${formatBytes(dropBytes)})`;
+          dom.gatePill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/45 text-amber-300 font-semibold';
+          dom.gateStateBadge.textContent = 'BLOCKED';
+          dom.gateStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold';
+        } else if (sgState === 'OPEN') {
+          dom.gatePill.textContent = '게이트 OPEN';
+          dom.gatePill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold';
+          dom.gateStateBadge.textContent = 'OPEN';
+          dom.gateStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold';
+        } else {
+          dom.gatePill.textContent = '게이트 미수신';
+          dom.gatePill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-500';
+          dom.gateStateBadge.textContent = '미수신';
+          dom.gateStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold';
+        }
+        dom.gateSupBadge.textContent = `SUP ${sgSup}`;
+        dom.gateBytesVal.textContent = `송신 ${formatBytes(fwdBytes)} · 폐기 ${formatBytes(dropBytes)}`;
+        dom.gateCountsSub.textContent = `CAM ${sg.cam_fwd_msgs || 0}/${sg.cam_drop_msgs || 0} · AUD ${sg.audio_fwd_msgs || 0}/${sg.audio_drop_msgs || 0}`;
+
+        if (sgState === 'BLOCKED') {
+          dom.gateBlockedOverlay.classList.remove('hidden');
+          dom.gateOverlayDetail.textContent = `절감 ${formatBytes(dropBytes)} (CAM ${sg.cam_drop_msgs || 0} · AUD ${sg.audio_drop_msgs || 0})`;
+        } else {
+          dom.gateBlockedOverlay.classList.add('hidden');
+        }
+
+        // Onboard YOLO26n NCNN (#56) telemetry
+        const obOnline = Boolean(p.onboard_yolo_online);
+        const ob = p.onboard_yolo || {};
+        const obState = obOnline ? (ob.state || 'UNKNOWN') : 'OFFLINE';
+        const obTemp = (typeof ob.temp_c === 'number' && Number.isFinite(ob.temp_c)) ? ob.temp_c : null;
+        const tempStr = obTemp !== null ? `${obTemp.toFixed(1)}°C` : '--.-°C';
+        const rateStr = `${(Number(ob.rate_hz) || 0).toFixed(1)} Hz`;
+        if (obState === 'ACTIVE') {
+          dom.onboardPill.textContent = `온보드 ACTIVE · ${tempStr}`;
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/45 text-amber-300 font-semibold';
+          dom.onboardStateBadge.textContent = ob.throttled ? 'ACTIVE·열제한' : 'ACTIVE';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold';
+        } else if (obState === 'IDLE') {
+          dom.onboardPill.textContent = `온보드 IDLE · ${tempStr}`;
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300 font-semibold';
+          dom.onboardStateBadge.textContent = 'IDLE';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-semibold';
+        } else if (obState === 'DISABLED') {
+          dom.onboardPill.textContent = '온보드 DISABLED';
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-300 font-semibold';
+          dom.onboardStateBadge.textContent = 'DISABLED';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-semibold';
+        } else {
+          dom.onboardPill.textContent = '온보드 미수신';
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-500';
+          dom.onboardStateBadge.textContent = '미수신';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold';
+        }
+        const tempColor = obTemp === null ? 'text-zinc-200' : (obTemp >= 76 ? 'text-red-400' : obTemp >= 70 ? 'text-amber-300' : 'text-emerald-300');
+        dom.onboardRateTemp.className = `mono text-xs font-bold mt-1 truncate ${tempColor}`;
+        const msStr = (typeof ob.total_ms_avg === 'number' && Number.isFinite(ob.total_ms_avg)) ? ` · ${ob.total_ms_avg.toFixed(0)}ms` : '';
+        dom.onboardRateTemp.textContent = `${rateStr} · ${tempStr}${msStr}`;
+        if (obState === 'DISABLED' && ob.reason) {
+          dom.onboardCountsSub.textContent = `비활성: ${ob.reason}`;
+        } else {
+          dom.onboardCountsSub.textContent = `프레임 ${ob.frames || 0} · 발행 ${ob.published || 0} · 트랙 ${ob.tracks || 0}`;
+        }
 
         const wOnline = p.whisper_online !== false;
         if (p.victim_alert || p.audio_alert) {
@@ -1221,7 +1427,8 @@
         const dt = Math.min(0.05, (ts - lastTs) / 1000);
         lastTs = ts;
         if (liveMode && liveData) {
-          drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).slice(trailSkipLen), [], true, liveData.map_meta, liveData.robot_model);
+          const liveSem = Array.isArray(liveData.semantic_objects) ? liveData.semantic_objects : [];
+          drawTacticalMap(liveData.scan_pts || [], liveData.robot, (liveData.trail || []).slice(trailSkipLen), [], true, liveData.map_meta, liveData.robot_model, liveSem);
           dom.mapBadge.textContent = (liveData.map_meta && liveData.map_meta.rev > 0) ? '/map SLAM' : '/scan 폴백';
           dom.urdfBadge.textContent = (liveData.robot_model && liveData.robot_model.loaded) ? `URDF: ${liveData.robot_model.name}` : 'TB3 기본모델';
           const everSeen = Boolean(liveData.robot_ever_seen);
@@ -1244,12 +1451,17 @@
             whisper_online: Boolean(liveData.whisper_online),
             victim_alert: liveData.victim_alert || '',
             audio_alert: liveData.audio_alert || '',
-            cbf_history: liveCbfHistory
+            cbf_history: liveCbfHistory,
+            stream_gate_online: Boolean(liveData.stream_gate_online),
+            stream_gate: liveData.stream_gate || {},
+            onboard_yolo_online: Boolean(liveData.onboard_yolo_online),
+            onboard_yolo: liveData.onboard_yolo || {},
+            semantic_objects: liveSem
           });
         } else {
           stepSim(dt);
           const scan = computeDemoScan();
-          drawTacticalMap(scan.pts, sim.robot, sim.trail, sim.obstacles, false, null, null);
+          drawTacticalMap(scan.pts, sim.robot, sim.trail, sim.obstacles, false, null, null, sim.semanticObjects);
           drawDemoYoloFeed();
           updateUI({
             state: sim.state, fault: sim.fault,
@@ -1257,11 +1469,36 @@
             cbf_intv: sim.cbfIntv, cbf_ms: sim.cbfHistory[sim.cbfHistory.length - 1],
             loop_hz: 10.0, clock: sim.t, robot: sim.robot, min_lidar: scan.minD,
             gas: sim.gasLevel, dyn_tracks: sim.obstacles.length, cross_mode: sim.crossMode,
-            yolo_count: sim.survivorTimer > 0 ? 2 : 1, yolo_fps: 15.0,
+            yolo_count: sim.survivorTimer > 0 ? 2 : 1, yolo_fps: heartbeatEnabled ? 15.0 : 0.0,
             whisper_online: false,
             victim_alert: sim.survivorTimer > 0 ? '생존자 감지됨 (신뢰도 0.91)' : '',
             audio_alert: sim.survivorTimer > 2.5 ? '구조 요청 음성: "살려주세요"' : '',
-            cbf_history: sim.cbfHistory
+            cbf_history: sim.cbfHistory,
+            stream_gate_online: true,
+            stream_gate: {
+              state: heartbeatEnabled ? 'OPEN' : 'BLOCKED',
+              supervisor_state: heartbeatEnabled ? 'IDLE' : 'ACTIVE',
+              cam_fwd_bytes: sim.gateCamFwd,
+              cam_drop_bytes: sim.gateCamDrop,
+              cam_fwd_msgs: Math.floor(sim.gateCamFwdMsgs),
+              cam_drop_msgs: Math.floor(sim.gateCamDropMsgs),
+              audio_fwd_bytes: 0,
+              audio_drop_bytes: 0,
+              audio_fwd_msgs: 0,
+              audio_drop_msgs: 0
+            },
+            onboard_yolo_online: true,
+            onboard_yolo: {
+              state: heartbeatEnabled ? 'IDLE' : 'ACTIVE',
+              rate_hz: 2.5,
+              temp_c: heartbeatEnabled ? 51.2 : 58.6,
+              throttled: false,
+              frames: Math.floor(sim.onboardFrames),
+              tracks: heartbeatEnabled ? 0 : 1,
+              published: Math.floor(sim.onboardFrames / 3),
+              total_ms_avg: heartbeatEnabled ? null : 138.0
+            },
+            semantic_objects: sim.semanticObjects
           });
         }
         requestAnimationFrame(frame);

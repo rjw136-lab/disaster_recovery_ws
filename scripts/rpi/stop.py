@@ -26,7 +26,7 @@ def stop_all():
     pattern = (
         'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|turtlebot3_ros|'
         'hlds_laser|robot_state_publisher|audio_capture_node|recovery_controller|'
-        'aruco_docking|gas_sensor_node|blackbox_recorder|stream_gate_node|start.py'
+        'aruco_docking|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node|start.py'
     )
 
     # 1. 1차 정중한 종료 (SIGTERM)
