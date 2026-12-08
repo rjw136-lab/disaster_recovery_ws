@@ -68,6 +68,11 @@ def generate_launch_description():
             description='Minimum consecutive frames of person detection to trigger survivor alert'
         ),
         DeclareLaunchArgument(
+            'victim_alert_cooldown_sec',
+            default_value='5.0',
+            description='Seconds between survivor re-announcements while a person stays visible'
+        ),
+        DeclareLaunchArgument(
             'cuda_device',
             default_value='0',
             description='CUDA GPU device ID'
@@ -133,6 +138,7 @@ def generate_launch_description():
                 'person_conf_threshold': LaunchConfiguration('person_conf_threshold'),
                 'only_person_detection': LaunchConfiguration('only_person_detection'),
                 'min_consecutive_detections': LaunchConfiguration('min_consecutive_detections'),
+                'victim_alert_cooldown_sec': LaunchConfiguration('victim_alert_cooldown_sec'),
                 'cuda_device': LaunchConfiguration('cuda_device'),
                 'whisper_model_size': LaunchConfiguration('whisper_model_size'),
                 'whisper_device': LaunchConfiguration('whisper_device'),
