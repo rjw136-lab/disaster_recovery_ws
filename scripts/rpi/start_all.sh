@@ -61,14 +61,13 @@ ros2 run camera_ros camera_node --ros-args \
 CAM_PID=$!
 sleep 2
 
-# 프로필 선택 (기본값: 실물 Phase 4 Track B / --phase2b: Phase 2-B 1-Ch / --baseline: 기본 프로필 / --onboard-yolo [DIR])
+# 프로필 선택 (기본값: 실물 Phase 4 Track B / --phase2b: Phase 2-B 1-Ch / --baseline: 기본 프로필 / --onboard-yolo [DIR] / --no-onboard-yolo)
 LAUNCH_FILE="robot_onboard_real.launch.py"
 LAUNCH_ARGS=("enable_phase4:=true")
 ONBOARD_YOLO_FLAG=false
 ONBOARD_MODEL_DIR="${ONBOARD_YOLO_MODEL_DIR:-}"
-if [ -n "${ONBOARD_MODEL_DIR}" ]; then
-    ONBOARD_YOLO_FLAG=true
-fi
+ONBOARD_YOLO_NO_FLAG=false
+ONBOARD_YOLO_EXPLICIT=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --phase2b)
@@ -78,8 +77,11 @@ while [ $# -gt 0 ]; do
             LAUNCH_FILE="robot_onboard.launch.py"
             LAUNCH_ARGS=()
             ;;
+        --no-onboard-yolo)
+            ONBOARD_YOLO_NO_FLAG=true
+            ;;
         --onboard-yolo)
-            ONBOARD_YOLO_FLAG=true
+            ONBOARD_YOLO_EXPLICIT=true
             if [ -n "${2:-}" ] && [[ "${2}" != --* ]]; then
                 ONBOARD_MODEL_DIR="$2"
                 shift
@@ -89,10 +91,42 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if [ "${ONBOARD_YOLO_FLAG}" = true ] && [ "${LAUNCH_FILE}" = "robot_onboard_real.launch.py" ]; then
+# 온보드 YOLO 우선순위: 1) --no-onboard-yolo 2) --onboard-yolo [DIR] 3) $ONBOARD_YOLO_MODEL_DIR 4) $HOME/models/v3_last_ncnn_model 자동
+ONBOARD_YOLO_SRC="none"
+if [ "${ONBOARD_YOLO_NO_FLAG}" = true ]; then
+    ONBOARD_YOLO_FLAG=false
+    ONBOARD_YOLO_SRC="off-flag"
+elif [ "${ONBOARD_YOLO_EXPLICIT}" = true ]; then
+    ONBOARD_YOLO_FLAG=true
+    ONBOARD_YOLO_SRC="explicit"
     if [ -z "${ONBOARD_MODEL_DIR}" ] && [ -d "$HOME/models/v3_last_ncnn_model" ]; then
         ONBOARD_MODEL_DIR="$HOME/models/v3_last_ncnn_model"
     fi
+elif [ -n "${ONBOARD_MODEL_DIR}" ]; then
+    ONBOARD_YOLO_FLAG=true
+    ONBOARD_YOLO_SRC="explicit-env"
+elif [ -d "$HOME/models/v3_last_ncnn_model" ]; then
+    ONBOARD_YOLO_FLAG=true
+    ONBOARD_YOLO_SRC="auto"
+    ONBOARD_MODEL_DIR="$HOME/models/v3_last_ncnn_model"
+fi
+
+case "${ONBOARD_YOLO_SRC}" in
+    auto)
+        echo "  🤖 온보드 YOLO: 자동 활성화 (모델 디렉터리: ${ONBOARD_MODEL_DIR})"
+        ;;
+    explicit|explicit-env)
+        echo "  🤖 온보드 YOLO: 활성화 (명시 지정, 모델 디렉터리: ${ONBOARD_MODEL_DIR:-launch 기본값})"
+        ;;
+    off-flag)
+        echo "  🤖 온보드 YOLO: 비활성화 (--no-onboard-yolo 지시)"
+        ;;
+    *)
+        echo "  🤖 온보드 YOLO: 비활성화 (모델 디렉터리 없음)"
+        ;;
+esac
+
+if [ "${ONBOARD_YOLO_FLAG}" = true ] && [ "${LAUNCH_FILE}" = "robot_onboard_real.launch.py" ]; then
     LAUNCH_ARGS+=("enable_onboard_yolo:=true")
     if [ -n "${ONBOARD_MODEL_DIR}" ]; then
         LAUNCH_ARGS+=("onboard_yolo_model_dir:=${ONBOARD_MODEL_DIR}")
