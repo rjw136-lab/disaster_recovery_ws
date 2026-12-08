@@ -378,6 +378,7 @@ def main():
 
     # [2/5] Camera Node
     if not args.no_camera:
+        # 노출 상한: AeExposureMode:=1(ExposureShort). ExposureTime은 선언 범위 {75}..{0}로 거부된다.
         cam_cmd = [
             'ros2', 'run', 'camera_ros', 'camera_node',
             '--ros-args',
@@ -385,6 +386,8 @@ def main():
             '-p', 'width:=640',
             '-p', 'height:=480',
             '-p', 'sensor_mode:=1640:1232',
+            '-p', 'AeEnable:=true',
+            '-p', 'AeExposureMode:=1',
             '-p', 'FrameDurationLimits:=[66666, 66666]',
             '-p', 'jpeg_quality:=70',
             '-r', '/camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed',

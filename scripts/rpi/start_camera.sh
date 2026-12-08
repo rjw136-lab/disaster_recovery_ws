@@ -32,11 +32,14 @@ for cand in \
 done
 
 echo "📷 카메라 노드 시작 (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local/camera/image_raw/compressed)..."
+# 노출 상한: AeExposureMode:=1(ExposureShort). ExposureTime은 선언 범위 {75}..{0}로 거부된다.
 nohup ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
     -p format:=BGR888 \
     -p sensor_mode:=1640:1232 \
+    -p AeEnable:=true \
+    -p AeExposureMode:=1 \
     -p FrameDurationLimits:="[66666, 66666]" \
     -p jpeg_quality:=70 \
     -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \

@@ -12,6 +12,8 @@ Run inside the ROS container (Ultralytics and CUDA live there), with the data an
   taskset -c 10-15 python3 scripts/yolo/train_yolo26n_416.py \
       --data /hdd/datasets/disaster_416/<build>/disaster_416.yaml --out /hdd/datasets/disaster_416/runs --name <run>
 --save-period (default 10) keeps weights/epochN.pt so the same test frames can be rendered per epoch.
+--motion-blur-aug opts in to albumentations motion-blur and low-light augmentation (off by default; needs
+albumentations in the training container, fed to Ultralytics through its augmentations cfg key).
 --dry-run prints the arguments without importing Ultralytics. The run folder gets train_config.json (arguments,
 git commit, versions) next to Ultralytics' own args.yaml.
 """
@@ -61,6 +63,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--save-period", type=int, default=10,
                     help="keep weights/epochN.pt every N epochs (about 5 MB each) for the per-epoch evolution "
                          "video; -1 keeps only best.pt and last.pt")
+    ap.add_argument("--motion-blur-aug", action="store_true",
+                    help="opt-in albumentations motion-blur and low-light augmentation (MotionBlur, "
+                         "RandomBrightnessContrast, GaussNoise) via the Ultralytics augmentations cfg key; "
+                         "off by default so existing v3/v4 calls are unchanged")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
 
@@ -74,6 +80,24 @@ def check_dataset_classes(data_yaml: str) -> Dict[int, str]:
     if names != CLASSES or int(cfg.get("nc", len(names))) != len(CLASSES):
         raise SystemExit(f"{data_yaml}: classes {names} (nc {cfg.get('nc')}), expected {CLASSES}")
     return names
+
+
+def build_motion_blur_augmentations() -> List[Any]:
+    """Albumentations transforms for --motion-blur-aug.
+
+    Fed to Ultralytics through its augmentations cfg key (8.4.212: cfg/__init__.py allows the custom key,
+    trainer.py serializes the transforms with A.to_dict, augment.py's Albumentations wrapper applies them).
+    """
+    try:
+        import albumentations as A
+    except ImportError as exc:
+        raise SystemExit("--motion-blur-aug requires albumentations in the training container "
+                         "(python3 -m pip install albumentations)") from exc
+    return [
+        A.MotionBlur(blur_limit=(3, 9), p=0.25),
+        A.RandomBrightnessContrast(brightness_limit=(-0.35, 0.15), contrast_limit=0.20, p=0.35),
+        A.GaussNoise(p=0.15),
+    ]
 
 
 def build_train_kwargs(args: argparse.Namespace) -> Dict[str, Any]:
@@ -112,8 +136,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     check_dataset_classes(args.data)
     kwargs = build_train_kwargs(args)
+    if args.motion_blur_aug:
+        kwargs["augmentations"] = build_motion_blur_augmentations()
+
+    def json_safe(d: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(d)
+        if "augmentations" in out:
+            out["augmentations"] = [type(t).__name__ for t in out["augmentations"]]
+        return out
+
     if args.dry_run:
-        print(json.dumps({"weights": args.weights, **kwargs}, indent=2))
+        print(json.dumps({"weights": args.weights, **json_safe(kwargs)}, indent=2))
         return 0
     if os.path.exists(os.path.join(kwargs["project"], args.name)):
         raise SystemExit(f"run folder {os.path.join(kwargs['project'], args.name)} exists; pick another --name")
@@ -127,7 +160,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     save_dir = str(trainer.save_dir) if trainer is not None else os.path.join(kwargs["project"], args.name)
     record = {
         "weights": args.weights,
-        "train_kwargs": kwargs,
+        "motion_blur_aug": bool(args.motion_blur_aug),
+        "train_kwargs": json_safe(kwargs),
         "git_commit": _git_commit(),
         "ultralytics": ultralytics.__version__,
         "torch": torch.__version__,
