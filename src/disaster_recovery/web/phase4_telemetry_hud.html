@@ -6,146 +6,426 @@
   <title>TB3 재난 구조 관제 · Phase 4</title>
   <link rel="stylesheet" href="hud.css" />
   <style>
+    /* ------------------------------------------------------------------
+       Design tokens — slate mission-control palette
+       (JS rewrites utility classNames on status elements; only shape is
+        normalised here via id selectors so semantic colours still apply.)
+       ------------------------------------------------------------------ */
     :root {
-      --bg: #09090b;
-      --surface: #111114;
-      --surface-2: #18181b;
-      --line: #27272a;
-      --line-hi: #3f3f46;
+      --bg: #07090d;
+      --bg-grad: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.06), transparent 60%),
+                 radial-gradient(900px 500px at 100% 0%, rgba(16, 185, 129, 0.04), transparent 60%);
+      --surface: #0d1117;
+      --surface-2: #121821;
+      --surface-3: #18202b;
+      --line: #1d2633;
+      --line-hi: #2a3544;
+      --text: #e6edf3;
+      --text-2: #a3b0c2;
+      --text-3: #6b7a8f;
+      --accent: #38bdf8;
+      --accent-2: #0ea5e9;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --font-sans: "Pretendard", "Pretendard Variable", "Noto Sans KR", "Noto Sans CJK KR", "Apple SD Gothic Neo", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", monospace;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
-      background: var(--bg);
-      color: #f4f4f5;
-      font-family: system-ui, sans-serif;
-      min-height: 100vh;
+      background: var(--bg-grad), var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+      padding: 14px;
     }
     .mono {
-      font-family: ui-monospace, "JetBrains Mono", monospace;
+      font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
     }
+
+    /* ---------- App shell ---------- */
+    .app {
+      max-width: 1680px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: calc(100vh - 28px);
+    }
+    .cockpit {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; }
+    @media (min-width: 1100px) {
+      .cockpit { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+    }
+    /* 넓고 높은 화면에서는 한 화면에 고정하고 로그만 내부 스크롤 */
+    @media (min-width: 1100px) and (min-height: 860px) {
+      .app { height: calc(100vh - 28px); }
+    }
+
+    /* ---------- Panels ---------- */
     .card {
-      background: var(--surface);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 40%), var(--surface);
       border: 1px solid var(--line);
-      border-radius: 12px;
+      border-radius: var(--radius);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 10px 30px -12px rgba(0, 0, 0, 0.6);
     }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 26px;
+    }
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-2);
+      margin: 0;
+    }
+    .panel-title .bar {
+      width: 3px; height: 12px; border-radius: 2px; background: var(--accent);
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+    }
+    .panel-title .bar.red { background: var(--danger); box-shadow: 0 0 8px rgba(248, 113, 113, 0.7); animation: blink 1.6s ease-in-out infinite; }
+    .panel-meta { font-size: 10.5px; color: var(--text-3); }
+    @keyframes blink { 50% { opacity: 0.35; } }
+
     .glass {
-      background: rgba(9, 9, 11, 0.78);
-      backdrop-filter: blur(10px);
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(10, 14, 20, 0.72);
+      -webkit-backdrop-filter: blur(12px) saturate(140%);
+      backdrop-filter: blur(12px) saturate(140%);
+      border: 1px solid rgba(148, 163, 184, 0.14);
     }
-    /* Mechanical Keycap Style for D-Pad */
+
+    /* ---------- Header ---------- */
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 10px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-mark {
+      position: relative;
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      background: linear-gradient(135deg, #0ea5e9 0%, #10b981 100%);
+      display: grid; place-items: center;
+      box-shadow: 0 6px 18px -6px rgba(14, 165, 233, 0.7);
+    }
+    .brand-mark svg { width: 18px; height: 18px; color: #04121c; }
+    .brand-mark #conn-dot {
+      position: absolute; right: -3px; bottom: -3px;
+      width: 11px !important; height: 11px !important;
+      border: 2px solid var(--surface);
+    }
+    .brand-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .brand-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; letter-spacing: -0.02em; margin: 0; color: #fff; }
+    .brand-sub { font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    #state-pill, #gate-pill, #onboard-pill, .stat-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 11px; border-radius: 9px;
+      font-size: 11px; white-space: nowrap;
+    }
+    #state-pill { font-size: 12px; background: var(--surface-3); border-color: var(--line-hi); }
+    #state-dot { box-shadow: 0 0 8px currentColor; }
+    .stat-pill { background: var(--surface-2); border: 1px solid var(--line); color: var(--text-3); }
+    .stat-pill strong { color: var(--text); font-weight: 600; }
+    .stat-sep { width: 1px; height: 18px; background: var(--line-hi); margin: 0 4px; }
+
+    /* JS-managed badges: normalise shape only */
+    #source-badge, #teleop-badge, #auth-status-badge, #gate-state-badge, #onboard-state-badge, #yolo-fps-badge {
+      display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+      border-radius: 6px; font-size: 10px; letter-spacing: 0.02em; white-space: nowrap;
+    }
+    #auth-status-badge.hidden { display: none; }
+
+    /* ---------- Buttons / chips ---------- */
+    .chip {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 28px; padding: 0 10px; border-radius: 8px;
+      font-size: 11.5px; font-weight: 500;
+      color: var(--text-2);
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .chip:hover { color: #fff; border-color: rgba(148, 163, 184, 0.3); }
+    .chip.active { color: #fff; background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); }
+    .chip.tone-amber { color: #fcd34d; border-color: rgba(245, 158, 11, 0.3); }
+    .chip.tone-amber:hover { background: rgba(245, 158, 11, 0.14); }
+    .chip.tone-rose { color: #fda4af; border-color: rgba(244, 63, 94, 0.3); }
+    .chip.tone-rose:hover { background: rgba(244, 63, 94, 0.14); }
+    .chip-select {
+      height: 28px; padding: 0 26px 0 10px; border-radius: 8px;
+      font-size: 11.5px; color: var(--text); cursor: pointer;
+      -webkit-appearance: none; appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, #94a3b8 50%), linear-gradient(135deg, #94a3b8 50%, transparent 50%);
+      background-position: calc(100% - 13px) 12px, calc(100% - 9px) 12px;
+      background-size: 4px 4px; background-repeat: no-repeat;
+    }
+    .chip-select option { background: #0d1117; color: var(--text); }
+    .toolbar { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 11px; }
+    .toolbar .divider { width: 1px; height: 18px; background: rgba(148, 163, 184, 0.18); margin: 0 3px; }
+    .segmented { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; }
+    .segmented .chip { height: 24px; padding: 0 9px; font-size: 11px; border: 1px solid transparent; background: transparent; }
+    .segmented .chip { color: var(--text-3); }
+    .segmented .chip.active { color: #e0f2fe; background: rgba(56, 189, 248, 0.16); border-color: transparent; }
+
+    /* ---------- Tactical map ---------- */
+    .map-card { position: relative; overflow: hidden; flex: 1 1 0; min-height: 380px; background: #05070a; }
+    .map-card::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.45) 100%);
+    }
+    .canvas-fill { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .map-overlay { position: absolute; z-index: 5; }
+    .map-overlay.tl { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+    .map-overlay.tr { top: 12px; right: 12px; }
+    .map-overlay.bl { bottom: 12px; left: 12px; }
+    .map-overlay.br { bottom: 12px; right: 12px; }
+    .readout {
+      display: flex; align-items: stretch; border-radius: 10px; overflow: hidden;
+      font-size: 11px;
+    }
+    .readout > div { display: flex; flex-direction: column; gap: 1px; padding: 6px 11px; border-left: 1px solid rgba(148, 163, 184, 0.12); }
+    .readout > div:first-child { border-left: 0; }
+    .readout .k { font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-3); font-family: var(--font-sans); }
+    .readout .v { color: #fff; font-weight: 600; font-size: 12.5px; }
+    .readout .u { color: var(--text-3); font-size: 10px; margin-left: 2px; font-weight: 400; }
+
+    /* ---------- Teleop console ---------- */
+    .console {
+      display: grid; gap: 16px; padding: 14px 16px; align-items: center;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    @media (min-width: 760px) {
+      .console { grid-template-columns: minmax(0, 1fr) auto auto; }
+    }
+    .console-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .console-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hint { font-size: 11.5px; color: var(--text-3); line-height: 1.55; }
+    .hint strong { color: var(--text); font-weight: 600; }
+    kbd {
+      display: inline-flex; align-items: center; height: 18px; padding: 0 5px;
+      border-radius: 5px; border: 1px solid var(--line-hi); border-bottom-width: 2px;
+      background: var(--surface-3); color: var(--text); font-family: var(--font-mono); font-size: 10px;
+    }
+    .token-field {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 8px;
+      border-radius: 7px; background: var(--surface-2); border: 1px solid var(--line);
+      font-size: 10.5px; color: var(--text-3);
+    }
+    .token-field:focus-within { border-color: rgba(56, 189, 248, 0.6); }
+    #auth-token-input {
+      width: 110px; height: 18px; padding: 0 6px; border: 0; border-radius: 5px;
+      background: transparent; color: var(--text); font-size: 10.5px; outline: none;
+    }
+    .sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .slider {
+      display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+      border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line);
+    }
+    .slider-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5px; color: var(--text-3); }
+    .slider-head span:last-child { color: var(--text); font-size: 11.5px; font-weight: 600; }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 4px;
+      background: var(--line-hi); outline: none; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+      background: #fff; border: 3px solid var(--thumb, var(--accent)); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.35);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #fff; border: 3px solid var(--thumb, var(--accent)); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.35);
+    }
+    input[type="range"]::-moz-range-progress { background: var(--thumb, var(--accent)); height: 4px; border-radius: 4px; }
+    #speed-v { --thumb: #38bdf8; }
+    #speed-w { --thumb: #34d399; }
+
+    .dpad { display: grid; grid-template-columns: repeat(3, 54px); grid-template-rows: repeat(3, 46px); gap: 6px; justify-content: center; }
     .keycap {
-      background: linear-gradient(180deg, #27272a 0%, #1c1c20 100%);
-      border: 1px solid #3f3f46;
-      border-bottom: 3px solid #09090b;
-      color: #e4e4e7;
-      border-radius: 9px;
-      transition: transform 70ms ease, background 90ms ease, border-color 90ms ease;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      line-height: 1; cursor: pointer;
+      background: linear-gradient(180deg, #1c2430 0%, #141a23 100%);
+      border: 1px solid var(--line-hi);
+      border-bottom: 3px solid #05070a;
+      color: var(--text);
+      border-radius: 10px;
+      transition: transform 70ms ease, background 90ms ease, border-color 90ms ease, box-shadow 90ms ease;
       touch-action: none;
     }
-    .keycap:hover {
-      background: linear-gradient(180deg, #323238 0%, #232328 100%);
-      border-color: #52525b;
-      color: #ffffff;
-    }
+    .keycap .glyph { font-size: 12px; }
+    .keycap .cap { font-family: var(--font-mono); font-size: 9px; color: var(--text-3); }
+    .keycap:hover { background: linear-gradient(180deg, #232d3b 0%, #19212c 100%); border-color: #3a4757; }
     .keycap.pressed {
-      transform: translateY(2px);
-      border-bottom-width: 1px;
-      background: #2563eb;
-      border-color: #60a5fa;
-      color: #ffffff;
-      box-shadow: 0 0 14px rgba(59, 130, 246, 0.5);
+      transform: translateY(2px); border-bottom-width: 1px;
+      background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+      border-color: #7dd3fc; color: #fff;
+      box-shadow: 0 0 18px rgba(14, 165, 233, 0.55);
     }
-    .keycap-stop {
-      background: linear-gradient(180deg, #2b1418 0%, #1d0d10 100%);
-      border-color: #522029;
-      color: #fca5a5;
-    }
-    .keycap-stop:hover {
-      background: linear-gradient(180deg, #3f1820 0%, #2a1015 100%);
-      border-color: #ef4444;
-    }
-    .keycap-stop.pressed {
-      background: #dc2626;
-      border-color: #f87171;
-      color: #ffffff;
-      box-shadow: 0 0 14px rgba(239, 68, 68, 0.55);
-    }
+    .keycap.pressed .cap { color: rgba(255, 255, 255, 0.8); }
+    .keycap-stop { background: linear-gradient(180deg, #2a1418 0%, #1b0c0f 100%); border-color: #4c1d24; color: #fca5a5; }
+    .keycap-stop:hover { background: linear-gradient(180deg, #3a1820 0%, #261015 100%); border-color: #ef4444; }
+    .keycap-stop .glyph { font-size: 11px; font-weight: 700; }
+    .keycap-stop.pressed { background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%); border-color: #fca5a5; box-shadow: 0 0 18px rgba(239, 68, 68, 0.55); }
+
     .kill-btn {
-      background: linear-gradient(180deg, #2c1c0b 0%, #1c1207 100%);
-      border: 1px solid #78350f;
-      border-bottom: 3px solid #09090b;
+      position: relative; overflow: hidden;
+      width: 124px; height: 150px; flex-shrink: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px; cursor: pointer;
+      background: linear-gradient(180deg, #221708 0%, #160f06 100%);
+      border: 1px solid #6b3a0c;
+      border-bottom: 3px solid #05070a;
       color: #fcd34d;
-      border-radius: 10px;
-      transition: none;
+      border-radius: 14px;
     }
-    .kill-btn:hover {
-      background: linear-gradient(180deg, #3f260c 0%, #291808 100%);
-      border-color: #f59e0b;
-      color: #fef3c7;
+    .kill-btn::before {
+      content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px;
+      background: repeating-linear-gradient(-45deg, #f59e0b 0 8px, #0b0b0b 8px 16px); opacity: 0.85;
     }
+    .kill-btn:hover { border-color: #f59e0b; color: #fef3c7; background: linear-gradient(180deg, #2e1f0a 0%, #1c1307 100%); }
+    .kill-btn .key {
+      font-family: var(--font-mono); font-size: 20px; font-weight: 800;
+      width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center;
+      background: rgba(0, 0, 0, 0.4); border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 35%, transparent);
+    }
+    #blackout-h-label { font-size: 13px; font-weight: 700; }
+    #blackout-h-sub { font-family: var(--font-mono); font-size: 10px; opacity: 0.7; }
     .kill-btn.active-blackout {
       background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
-      border-color: #f87171;
-      color: #ffffff;
-      box-shadow: 0 0 20px rgba(239, 68, 68, 0.45);
+      border-color: #fca5a5; color: #fff;
+      box-shadow: 0 0 28px rgba(239, 68, 68, 0.5);
+      animation: killPulse 1.2s ease-in-out infinite;
     }
-    .chip {
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: #a1a1aa;
-      transition: all 120ms ease;
+    .kill-btn.active-blackout::before { background: repeating-linear-gradient(-45deg, #fff 0 8px, #7f1d1d 8px 16px); }
+    @keyframes killPulse { 50% { box-shadow: 0 0 6px rgba(239, 68, 68, 0.25); } }
+
+    /* ---------- Camera ---------- */
+    .vision { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .feed {
+      position: relative; overflow: hidden; border-radius: 10px; background: #000;
+      border: 1px solid var(--line); width: 100%; height: clamp(190px, 27vh, 320px);
     }
-    .chip.active {
-      border-color: #52525b;
-      background: #27272a;
-      color: #fafafa;
+    .feed .canvas-fill, .feed img { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .feed-corner { position: absolute; width: 14px; height: 14px; border-color: rgba(56, 189, 248, 0.55); border-style: solid; z-index: 5; pointer-events: none; }
+    .feed-corner.c1 { top: 8px; left: 8px; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
+    .feed-corner.c2 { top: 8px; right: 8px; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
+    .feed-corner.c3 { bottom: 8px; left: 8px; border-width: 0 0 2px 2px; border-bottom-left-radius: 4px; }
+    .feed-corner.c4 { bottom: 8px; right: 8px; border-width: 0 2px 2px 0; border-bottom-right-radius: 4px; }
+    .feed-stats { display: flex; align-items: center; gap: 12px; font-size: 11px; color: var(--text-3); }
+    .feed-stats strong { color: var(--text); font-weight: 600; }
+
+    /* ---------- Metrics ---------- */
+    .metrics { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tile {
+      position: relative; padding: 8px 11px; border-radius: 11px;
+      background: var(--surface-2); border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 4px; min-width: 0;
     }
+    .tile-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--text-3); }
+    .tile-head .label { font-weight: 600; color: var(--text-2); }
+    .tile-value { display: flex; align-items: baseline; gap: 4px; }
+    #val-v, #val-w, #lidar-min-val, #gas-val { font-size: 20px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; }
+    .tile-unit { font-size: 10.5px; color: var(--text-3); }
+    .track { width: 100%; height: 4px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
+    .track > div { height: 100%; border-radius: 4px; }
+    #gate-bytes-val, #onboard-rate-temp { font-size: 12.5px; }
+    #gate-counts-sub, #onboard-counts-sub { font-size: 10px; color: var(--text-3); }
+    .spark-wrap { display: flex; flex-direction: column; gap: 6px; }
+    #sparkline-canvas { height: 32px; border-radius: 8px; background: #05070a; border: 1px solid var(--line); }
+
+    /* ---------- Log ---------- */
+    .log-card { padding: 12px; display: flex; flex-direction: column; gap: 8px; flex: 1 1 0; min-height: 110px; }
+    #event-log {
+      flex: 1 1 0; min-height: 56px; overflow-y: auto;
+      padding: 8px 10px; border-radius: 9px; background: #05070a; border: 1px solid var(--line);
+      font-size: 10.5px; line-height: 1.7;
+    }
+    #event-log > div { padding-left: 8px; border-left: 2px solid currentColor; border-left-color: color-mix(in srgb, currentColor 40%, transparent); }
+    #event-log > div + div { margin-top: 3px; }
+    .dark-scroll::-webkit-scrollbar { width: 6px; }
+    .dark-scroll::-webkit-scrollbar-track { background: transparent; }
+    .dark-scroll::-webkit-scrollbar-thumb { background: var(--line-hi); border-radius: 6px; }
+    .dark-scroll { scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
+
+    /* ---------- Mission rail ---------- */
+    .rail { display: flex; align-items: center; gap: 10px; padding: 12px 20px; overflow-x: auto; }
     .rail-step {
-      position: relative;
-      color: #52525b;
-      transition: color 180ms ease;
+      position: relative; display: flex; align-items: center; gap: 9px; white-space: nowrap;
+      font-size: 12px; color: var(--text-3); transition: color 180ms ease;
     }
     .rail-step .dot {
-      width: 9px; height: 9px; border-radius: 9999px;
-      background: #27272a; border: 2px solid #3f3f46;
+      width: 12px; height: 12px; border-radius: 9999px; flex-shrink: 0;
+      background: var(--surface-3); border: 2px solid var(--line-hi);
       transition: all 180ms ease;
     }
-    .rail-step.done { color: #a1a1aa; }
-    .rail-step.done .dot { background: #3b82f6; border-color: #60a5fa; }
-    .rail-step.active { color: #fafafa; font-weight: 600; }
+    .rail-line { flex: 1 1 24px; min-width: 24px; height: 2px; border-radius: 2px; background: var(--line); transition: background 180ms ease; }
+    .rail-step.done { color: var(--text-2); }
+    .rail-step.done .dot { background: var(--accent-2); border-color: #7dd3fc; }
+    .rail-step.done + .rail-line { background: linear-gradient(90deg, var(--accent-2), rgba(14, 165, 233, 0.35)); }
+    .rail-step.active { color: #fff; font-weight: 700; }
     .rail-step.active .dot {
-      background: #10b981; border-color: #6ee7b7;
-      box-shadow: 0 0 10px rgba(16, 185, 129, 0.8);
+      background: var(--ok); border-color: #a7f3d0;
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18), 0 0 12px rgba(16, 185, 129, 0.8);
     }
-    .dark-scroll::-webkit-scrollbar { width: 4px; }
-    .dark-scroll::-webkit-scrollbar-track { background: transparent; }
-    .dark-scroll::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 4px; }
+
     .pulse-alert { animation: pAlert 1.1s ease-in-out infinite; }
     @keyframes pAlert {
       0%, 100% { border-color: rgba(239, 68, 68, 0.5); }
-      50% { border-color: rgba(239, 68, 68, 1); box-shadow: 0 0 18px rgba(239, 68, 68, 0.35); }
+      50% { border-color: rgba(239, 68, 68, 1); box-shadow: 0 0 22px rgba(239, 68, 68, 0.35); }
+    }
+    .hidden { display: none !important; }
+
+    @media (max-width: 640px) {
+      body { padding: 8px; }
+      .sliders { grid-template-columns: minmax(0, 1fr); }
+      .brand-sub { display: none; }
     }
   </style>
 </head>
-<body class="p-3 select-none">
-  <div class="max-w-[1580px] mx-auto flex flex-col gap-2.5">
-    <!-- 미니멀 상단 바 -->
-    <header class="card px-4 py-2 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <div class="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" id="conn-dot"></div>
-        <div class="flex items-baseline gap-2.5">
-          <h1 class="text-sm font-bold tracking-tight text-zinc-100">TB3 재난 구조 관제</h1>
-          <span class="mono text-[11px] text-zinc-500">Phase 4 · CPPO + 2-Circle CBF + StreamGate + Onboard NCNN</span>
+<body class="select-none">
+  <div class="app">
+    <!-- 상단 바 -->
+    <header class="card topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <div class="rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" id="conn-dot"></div>
         </div>
-        <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">
-          데모 모드
-        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">
+            TB3 재난 구조 관제
+            <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">
+              데모 모드
+            </span>
+          </h1>
+          <span class="brand-sub mono">Phase 4 · CPPO + 2-Circle CBF + StreamGate + Onboard NCNN</span>
+        </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 text-xs">
+      <div class="statusbar">
         <span id="state-pill" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100 font-semibold flex items-center gap-1.5">
           <span id="state-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
           <span id="state-text">하이브리드 복귀</span>
@@ -156,162 +436,139 @@
         <span id="onboard-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
           온보드 대기
         </span>
-        <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
-          루프 <strong id="hz-val" class="text-zinc-200">10.0</strong> Hz
-        </span>
-        <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
-          CBF <strong id="cbf-ms-top" class="text-zinc-200">0.40</strong> ms
-        </span>
-        <span class="mono text-[11px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-500">
-          <span id="sim-clock">00.0s</span>
-        </span>
+        <span class="stat-sep"></span>
+        <span class="stat-pill mono">루프 <strong id="hz-val">10.0</strong> Hz</span>
+        <span class="stat-pill mono">CBF <strong id="cbf-ms-top">0.40</strong> ms</span>
+        <span class="stat-pill mono">T+ <strong id="sim-clock">00.0s</strong></span>
       </div>
     </header>
 
-    <!-- 메인 2단 코크핏 (좌 7 : 우 5) -->
-    <main class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-      <!-- 좌측: 풀블리드 2D 라이다 캔버스 + 하단 조종 콘솔 -->
-      <section class="lg:col-span-7 flex flex-col gap-2.5">
-        <!-- 2D 라이다 뷰포트 -->
-        <div class="card relative overflow-hidden flex-1 min-h-[380px] lg:min-h-[445px] bg-[#070709]">
-          <canvas id="tactical-canvas" class="w-full h-full block"></canvas>
+    <!-- 메인 코크핏 (좌 7 : 우 5) -->
+    <main class="cockpit">
+      <!-- 좌측: 전술 지도 + 조종 콘솔 -->
+      <section class="col">
+        <div class="card map-card">
+          <canvas id="tactical-canvas" class="canvas-fill"></canvas>
 
-          <!-- 좌상단 플로팅 컨트롤 -->
-          <div class="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-            <div id="live-controls" class="hidden flex items-center gap-1.5">
-              <button type="button" id="btn-follow" class="glass chip active text-[11px] px-2.5 py-1 rounded-md">로봇 추적</button>
-              <button type="button" id="btn-clear-trail" class="glass chip text-[11px] px-2.5 py-1 rounded-md hover:text-white">궤적 초기화</button>
+          <!-- 좌상단: 시나리오 / 라이브 툴바 -->
+          <div class="map-overlay tl">
+            <div id="live-controls" class="hidden glass toolbar">
+              <button type="button" id="btn-follow" class="chip active">로봇 추적</button>
+              <button type="button" id="btn-clear-trail" class="chip">궤적 초기화</button>
             </div>
-            <div id="demo-controls" class="flex flex-wrap items-center gap-1.5">
-              <select id="scenario-select" class="glass text-[11px] text-zinc-200 rounded-md px-2 py-1 outline-none">
+            <div id="demo-controls" class="glass toolbar">
+              <select id="scenario-select" class="glass chip-select outline-none">
                 <option value="crossfire">데모: 동적 교차 통로</option>
                 <option value="smoke">데모: 가스 누출 복도</option>
                 <option value="docking">데모: ArUco 도킹</option>
               </select>
-              <button type="button" id="btn-play" class="glass chip text-[11px] px-2 py-1 rounded-md">일시정지</button>
-              <button type="button" id="btn-reset" class="glass chip text-[11px] px-2 py-1 rounded-md">리셋</button>
-              <button type="button" id="btn-gas" class="glass text-[11px] px-2 py-1 rounded-md text-amber-300 border-amber-500/30">가스</button>
-              <button type="button" id="btn-survivor" class="glass text-[11px] px-2 py-1 rounded-md text-rose-300 border-rose-500/30">생존자</button>
+              <span class="divider"></span>
+              <button type="button" id="btn-play" class="chip">일시정지</button>
+              <button type="button" id="btn-reset" class="chip">리셋</button>
+              <span class="divider"></span>
+              <button type="button" id="btn-gas" class="chip tone-amber border">가스</button>
+              <button type="button" id="btn-survivor" class="chip tone-rose border">생존자</button>
             </div>
           </div>
 
-          <!-- 우상단 레이어 토글 -->
-          <div class="absolute top-3 right-3 flex items-center gap-1 text-[10.5px]">
-            <button type="button" data-layer="lidar" class="glass chip active px-2 py-1 rounded-md">라이다</button>
-            <button type="button" data-layer="semantic" class="glass chip active px-2 py-1 rounded-md">시맨틱</button>
-            <button type="button" data-layer="cbf" class="glass chip active px-2 py-1 rounded-md">CBF</button>
-            <button type="button" data-layer="imm" class="glass chip active px-2 py-1 rounded-md">IMM</button>
-            <button type="button" data-layer="lane" class="glass chip active px-2 py-1 rounded-md">경로</button>
+          <!-- 우상단: 레이어 토글 -->
+          <div class="map-overlay tr glass segmented">
+            <button type="button" data-layer="lidar" class="chip active">라이다</button>
+            <button type="button" data-layer="semantic" class="chip active">시맨틱</button>
+            <button type="button" data-layer="cbf" class="chip active">CBF</button>
+            <button type="button" data-layer="imm" class="chip active">IMM</button>
+            <button type="button" data-layer="lane" class="chip active">경로</button>
           </div>
 
-          <!-- 좌하단 좌표 오버레이 -->
-          <div class="absolute bottom-3 left-3 glass mono text-[11px] px-2.5 py-1 rounded-md text-zinc-300">
-            X <span id="pose-x" class="text-white font-semibold">0.00</span> ·
-            Y <span id="pose-y" class="text-white font-semibold">0.00</span> m ·
-            방위 <span id="pose-yaw" class="text-white font-semibold">0</span>° ·
-            기지 <span id="dist-base" class="text-emerald-400 font-semibold">0.00</span> m
+          <!-- 좌하단: 포즈 리드아웃 -->
+          <div class="map-overlay bl glass readout mono">
+            <div><span class="k">X</span><span class="v"><span id="pose-x">0.00</span><span class="u">m</span></span></div>
+            <div><span class="k">Y</span><span class="v"><span id="pose-y">0.00</span><span class="u">m</span></span></div>
+            <div><span class="k">방위</span><span class="v"><span id="pose-yaw">0</span><span class="u">°</span></span></div>
+            <div><span class="k">기지 거리</span><span class="v"><span id="dist-base" class="text-emerald-400">0.00</span><span class="u">m</span></span></div>
           </div>
 
-          <!-- 우하단 스택/CBF/MAP/URDF 오버레이 -->
-          <div class="absolute bottom-3 right-3 glass mono text-[10.5px] px-2.5 py-1 rounded-md text-zinc-400">
-            <span id="map-badge" class="text-zinc-300">SLAM</span> ·
-            <span id="urdf-badge" class="text-emerald-400">TB3 URDF</span> ·
-            시맨틱 <span id="sem-cnt" class="text-cyan-400 font-semibold">0</span> ·
-            스택 <span id="stack-cnt" class="text-zinc-200 font-semibold">0</span> ·
-            CBF <span id="cbf-intv" class="text-zinc-200 font-semibold">0</span> ·
-            교차 <span id="lane-badge" class="text-blue-400 font-semibold">대기</span>
+          <!-- 우하단: 스택 / 맵 상태 -->
+          <div class="map-overlay br glass readout mono">
+            <div><span class="k">맵</span><span class="v"><span id="map-badge" class="text-zinc-300">SLAM</span></span></div>
+            <div><span class="k">모델</span><span class="v"><span id="urdf-badge" class="text-emerald-400">TB3 URDF</span></span></div>
+            <div><span class="k">시맨틱</span><span class="v"><span id="sem-cnt" class="text-cyan-400">0</span></span></div>
+            <div><span class="k">스택</span><span class="v"><span id="stack-cnt">0</span></span></div>
+            <div><span class="k">CBF 개입</span><span class="v"><span id="cbf-intv">0</span></span></div>
+            <div><span class="k">교차</span><span class="v"><span id="lane-badge" class="text-blue-400">대기</span></span></div>
           </div>
         </div>
 
-        <!-- 하단 수동 조종 콘솔 (꾹 눌러서 이동 + H 통신단절 킬스위치) -->
-        <div class="card px-4 py-3 flex flex-wrap items-center justify-between gap-4">
-          <!-- 좌측: 조종 안내 + 속도 슬라이더 -->
-          <div class="flex flex-col gap-2 flex-1 min-w-[220px]">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-zinc-100">수동 조종 콘솔</span>
-              <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
-              <label class="flex items-center gap-1.5 text-zinc-400 whitespace-nowrap">
-                토큰
-                <input id="auth-token-input" type="password" autocomplete="off" placeholder="X-Auth-Token" class="mono w-24 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[10.5px] text-zinc-200 focus:outline-none focus:border-blue-500" />
-              </label>
-              <span id="auth-status-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hidden">인증 필요</span>
+        <!-- 수동 조종 콘솔 (꾹 눌러서 이동 + H 통신단절 킬스위치) -->
+        <div class="card console">
+          <div class="console-info">
+            <div class="panel-head">
+              <h2 class="panel-title"><span class="bar"></span>수동 조종</h2>
+              <div class="console-row">
+                <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
+                <span id="auth-status-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hidden">인증 필요</span>
+                <label class="token-field">
+                  토큰
+                  <input id="auth-token-input" type="password" autocomplete="off" placeholder="X-Auth-Token" class="mono" />
+                </label>
+              </div>
             </div>
-            <p class="text-[11px] text-zinc-400 leading-relaxed">
-              방향키 / <span class="mono text-zinc-200">WASD</span>를 <strong class="text-zinc-200">꾹 누르는 동안만</strong> 이동하며, 떼면 즉시 정지합니다.
+            <p class="hint">
+              <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 또는 방향키를 <strong>누르고 있는 동안만</strong> 이동하고, 떼면 즉시 정지한다. <kbd>SPACE</kbd> 정지 · <kbd>H</kbd> 통신 단절.
             </p>
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] pt-0.5">
-              <label class="flex items-center gap-2 text-zinc-400 whitespace-nowrap">
-                선속도
-                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="w-24 accent-blue-500" />
-                <span id="speed-v-lbl" class="mono text-zinc-200 w-[52px] text-right">0.16 m/s</span>
+            <div class="sliders">
+              <label class="slider">
+                <span class="slider-head"><span>선속도</span><span id="speed-v-lbl" class="mono">0.16 m/s</span></span>
+                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="accent-blue-500" />
               </label>
-              <label class="flex items-center gap-2 text-zinc-400 whitespace-nowrap">
-                회전
-                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="w-24 accent-emerald-500" />
-                <span id="speed-w-lbl" class="mono text-zinc-200 w-[58px] text-right">1.0 rad/s</span>
+              <label class="slider">
+                <span class="slider-head"><span>회전 속도</span><span id="speed-w-lbl" class="mono">1.0 rad/s</span></span>
+                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="accent-emerald-500" />
               </label>
             </div>
           </div>
 
-          <!-- 중앙: 기계식 키캡 D-Pad -->
-          <div class="grid grid-cols-3 gap-1.5 w-[186px] shrink-0">
+          <!-- D-Pad -->
+          <div class="dpad">
             <div></div>
-            <button type="button" id="key-up" data-dir="up" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
-              <span class="text-xs font-bold">▲</span>
-              <span class="mono text-[9px] text-zinc-400">W · ↑</span>
-            </button>
+            <button type="button" id="key-up" data-dir="up" class="keycap"><span class="glyph">▲</span><span class="cap">W</span></button>
             <div></div>
-
-            <button type="button" id="key-left" data-dir="left" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
-              <span class="text-xs font-bold">◀</span>
-              <span class="mono text-[9px] text-zinc-400">A · ←</span>
-            </button>
-            <button type="button" id="key-stop" data-dir="stop" class="keycap keycap-stop h-11 flex flex-col items-center justify-center leading-none gap-0.5">
-              <span class="text-[11px] font-bold">정지</span>
-              <span class="mono text-[8.5px] opacity-75">SPACE</span>
-            </button>
-            <button type="button" id="key-right" data-dir="right" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
-              <span class="text-xs font-bold">▶</span>
-              <span class="mono text-[9px] text-zinc-400">D · →</span>
-            </button>
-
+            <button type="button" id="key-left" data-dir="left" class="keycap"><span class="glyph">◀</span><span class="cap">A</span></button>
+            <button type="button" id="key-stop" data-dir="stop" class="keycap keycap-stop"><span class="glyph">정지</span><span class="cap">SPACE</span></button>
+            <button type="button" id="key-right" data-dir="right" class="keycap"><span class="glyph">▶</span><span class="cap">D</span></button>
             <div></div>
-            <button type="button" id="key-down" data-dir="down" class="keycap h-11 flex flex-col items-center justify-center leading-none gap-0.5">
-              <span class="text-xs font-bold">▼</span>
-              <span class="mono text-[9px] text-zinc-400">S · ↓</span>
-            </button>
+            <button type="button" id="key-down" data-dir="down" class="keycap"><span class="glyph">▼</span><span class="cap">S</span></button>
             <div></div>
           </div>
 
-          <!-- 우측: 독립 H 통신단절 킬스위치 (눈에 확 띄는 전용 버튼) -->
-          <button type="button" id="btn-blackout-h" class="kill-btn w-[112px] h-[100px] shrink-0 flex flex-col items-center justify-center gap-1.5 px-2">
-            <span class="mono text-lg font-bold tracking-wider px-2 py-0.5 rounded bg-black/35 border border-current/25">H</span>
-            <span id="blackout-h-label" class="text-xs font-bold">통신 단절</span>
-            <span id="blackout-h-sub" class="mono text-[9.5px] opacity-75">하트비트 차단</span>
+          <!-- H 통신단절 킬스위치 -->
+          <button type="button" id="btn-blackout-h" class="kill-btn">
+            <span class="key">H</span>
+            <span id="blackout-h-label">통신 단절</span>
+            <span id="blackout-h-sub">하트비트 차단</span>
           </button>
         </div>
       </section>
 
-      <!-- 우측: 대형 YOLO26n 카메라 + 정밀 텔레메트리 지표 + 이벤트 로그 -->
-      <section class="lg:col-span-5 flex flex-col gap-2.5">
-        <!-- 대형 YOLO26n 카메라 피드 -->
-        <div id="vision-card" class="card p-3 flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-red-500"></span>
-              <h2 class="text-xs font-bold text-zinc-100">YOLO26n 실시간 카메라</h2>
+      <!-- 우측: 카메라 + 계기판 + 로그 -->
+      <section class="col">
+        <!-- YOLO26n 카메라 피드 -->
+        <div id="vision-card" class="card vision">
+          <div class="panel-head">
+            <h2 class="panel-title"><span class="bar red"></span>YOLO26n 카메라
               <span id="yolo-fps-badge" class="mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">15.0 FPS</span>
-            </div>
-            <div class="flex items-center gap-2 text-[11px]">
-              <span class="text-zinc-500">탐지 <strong id="yolo-obj-count" class="mono text-zinc-200">0개</strong></span>
-              <span class="text-zinc-600">|</span>
-              <span class="text-zinc-500">음성 <strong id="whisper-status" class="text-zinc-500">미실행</strong></span>
+            </h2>
+            <div class="feed-stats">
+              <span>탐지 <strong id="yolo-obj-count" class="mono text-zinc-200">0개</strong></span>
+              <span>음성 <strong id="whisper-status" class="text-zinc-500">미실행</strong></span>
             </div>
           </div>
 
-          <div class="relative rounded-lg overflow-hidden bg-black border border-zinc-800 h-[250px] sm:h-[268px]">
-            <img id="yolo-mjpeg" alt="YOLO26n 스트림" class="hidden w-full h-full object-contain bg-black" />
-            <canvas id="yolo-sim-canvas" class="w-full h-full block"></canvas>
+          <div class="feed">
+            <img id="yolo-mjpeg" alt="YOLO26n 스트림" class="hidden object-contain bg-black" />
+            <canvas id="yolo-sim-canvas" class="canvas-fill"></canvas>
+            <span class="feed-corner c1"></span><span class="feed-corner c2"></span>
+            <span class="feed-corner c3"></span><span class="feed-corner c4"></span>
             <div id="gate-blocked-overlay" class="hidden absolute inset-0 z-10 bg-zinc-950/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
               <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300">STREAM GATE BLOCKED</span>
               <div class="text-xs font-semibold text-zinc-100">Wi-Fi 영상·음성 송신 차단 중</div>
@@ -329,120 +586,89 @@
           </div>
         </div>
 
-        <!-- 정밀 계기판 (숫자 중심 미니멀 4-Metric 그리드 + 스파크라인) -->
-        <div class="card p-3 flex flex-col gap-2.5">
-          <div class="grid grid-cols-2 gap-2">
-            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
-              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
-                <span>선속도 (Linear)</span>
-                <span class="mono text-zinc-500">m/s</span>
-              </div>
-              <div class="flex items-baseline justify-between mt-0.5">
-                <span id="val-v" class="mono text-xl font-bold text-white">0.00</span>
-                <div class="w-20 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                  <div id="bar-v" class="h-full bg-blue-500 rounded-full transition-all duration-100" style="width: 26%"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
-              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
-                <span>각속도 (Angular)</span>
-                <span class="mono text-zinc-500">rad/s</span>
-              </div>
-              <div class="flex items-baseline justify-between mt-0.5">
-                <span id="val-w" class="mono text-xl font-bold text-white">0.00</span>
-                <div class="w-20 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                  <div id="bar-w" class="h-full bg-emerald-500 rounded-full transition-all duration-100" style="width: 50%"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
-              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
-                <span>최소 라이다 거리</span>
-                <span id="imm-count" class="mono text-[10px] text-amber-400">IMM 0</span>
-              </div>
-              <div class="flex items-baseline justify-between mt-0.5">
-                <span id="lidar-min-val" class="mono text-lg font-bold text-emerald-400">3.50 m</span>
-                <div class="w-16 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                  <div id="lidar-min-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 100%"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
-              <div class="flex items-center justify-between text-[10.5px] text-zinc-400">
-                <span>MQ-2 가스 (0.40)</span>
-                <span id="fault-val" class="mono text-[10px] text-zinc-400">없음</span>
-              </div>
-              <div class="flex items-baseline justify-between mt-0.5">
-                <span id="gas-val" class="mono text-lg font-bold text-emerald-400">0.00 안전</span>
-                <div class="w-16 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                  <div id="gas-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 4%"></div>
-                </div>
-              </div>
-            </div>
+        <!-- 계기판 -->
+        <div class="card metrics">
+          <div class="panel-head">
+            <h2 class="panel-title"><span class="bar"></span>텔레메트리</h2>
           </div>
+          <div class="tile-grid">
+            <div class="tile">
+              <div class="tile-head"><span class="label">선속도</span><span class="mono">m/s</span></div>
+              <div class="tile-value"><span id="val-v" class="mono text-xl font-bold text-white">0.00</span></div>
+              <div class="track"><div id="bar-v" class="h-full bg-blue-500 rounded-full transition-all duration-100" style="width: 26%"></div></div>
+            </div>
 
-          <!-- Wi-Fi 스트림 게이트 (#62) + 온보드 YOLO26n (#56) 상태 패널 -->
-          <div class="grid grid-cols-2 gap-2">
-            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
-              <div class="flex items-center justify-between text-[10.5px] text-zinc-400 gap-1">
-                <span>Wi-Fi 게이트</span>
-                <div class="flex items-center gap-1">
+            <div class="tile">
+              <div class="tile-head"><span class="label">각속도</span><span class="mono">rad/s</span></div>
+              <div class="tile-value"><span id="val-w" class="mono text-xl font-bold text-white">0.00</span></div>
+              <div class="track"><div id="bar-w" class="h-full bg-emerald-500 rounded-full transition-all duration-100" style="width: 50%"></div></div>
+            </div>
+
+            <div class="tile">
+              <div class="tile-head"><span class="label">최소 라이다 거리</span><span id="imm-count" class="mono text-[10px] text-amber-400">IMM 0</span></div>
+              <div class="tile-value"><span id="lidar-min-val" class="mono text-lg font-bold text-emerald-400">3.50 m</span></div>
+              <div class="track"><div id="lidar-min-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 100%"></div></div>
+            </div>
+
+            <div class="tile">
+              <div class="tile-head"><span class="label">MQ-2 가스 <span class="mono tile-unit">임계 0.40</span></span><span id="fault-val" class="mono text-[10px] text-zinc-400">없음</span></div>
+              <div class="tile-value"><span id="gas-val" class="mono text-lg font-bold text-emerald-400">0.00 안전</span></div>
+              <div class="track"><div id="gas-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 4%"></div></div>
+            </div>
+
+            <!-- Wi-Fi 스트림 게이트 (#62) -->
+            <div class="tile">
+              <div class="tile-head">
+                <span class="label">Wi-Fi 게이트</span>
+                <span class="flex items-center gap-1">
                   <span id="gate-sup-badge" class="mono text-[9.5px] text-zinc-500">SUP -</span>
                   <span id="gate-state-badge" class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">미수신</span>
-                </div>
+                </span>
               </div>
-              <div id="gate-bytes-val" class="mono text-xs font-bold text-zinc-200 mt-1 truncate">송신 0 B · 폐기 0 B</div>
-              <div id="gate-counts-sub" class="mono text-[9.5px] text-zinc-500 mt-0.5 truncate">CAM 0/0 · AUD 0/0</div>
+              <div id="gate-bytes-val" class="mono text-xs font-bold text-zinc-200 truncate">송신 0 B · 폐기 0 B</div>
+              <div id="gate-counts-sub" class="mono text-[9.5px] text-zinc-500 truncate">CAM 0/0 · AUD 0/0</div>
             </div>
 
-            <div class="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
-              <div class="flex items-center justify-between text-[10.5px] text-zinc-400 gap-1">
-                <span>온보드 YOLO</span>
+            <!-- 온보드 YOLO26n (#56) -->
+            <div class="tile">
+              <div class="tile-head">
+                <span class="label">온보드 YOLO</span>
                 <span id="onboard-state-badge" class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">미수신</span>
               </div>
-              <div id="onboard-rate-temp" class="mono text-xs font-bold text-zinc-200 mt-1 truncate">0.0 Hz · --.-°C</div>
-              <div id="onboard-counts-sub" class="mono text-[9.5px] text-zinc-500 mt-0.5 truncate">프레임 0 · 발행 0 · 트랙 0</div>
+              <div id="onboard-rate-temp" class="mono text-xs font-bold text-zinc-200 truncate">0.0 Hz · --.-°C</div>
+              <div id="onboard-counts-sub" class="mono text-[9.5px] text-zinc-500 truncate">프레임 0 · 발행 0 · 트랙 0</div>
             </div>
           </div>
 
           <!-- CBF-QP 스파크라인 -->
-          <div>
-            <div class="flex items-center justify-between text-[10.5px] text-zinc-400 mb-1">
-              <span>CBF-QP 연산 지연</span>
-              <span id="cbf-ms-val" class="mono text-zinc-200 font-semibold">0.40 ms</span>
-            </div>
-            <canvas id="sparkline-canvas" class="w-full h-8 rounded-md bg-zinc-950 border border-zinc-800 block"></canvas>
+          <div class="spark-wrap">
+            <div class="tile-head"><span class="label">CBF-QP 연산 지연</span><span id="cbf-ms-val" class="mono text-zinc-200 font-semibold">0.40 ms</span></div>
+            <canvas id="sparkline-canvas" class="w-full block"></canvas>
           </div>
         </div>
 
         <!-- 이벤트 로그 -->
-        <div class="card p-3 flex flex-col gap-1.5 flex-1">
-          <div class="flex items-center justify-between text-[11px]">
-            <span class="font-bold text-zinc-200">시스템 로그</span>
-            <span class="mono text-[10px] text-zinc-500">/recovery · /stream_gate · /onboard_yolo</span>
+        <div class="card log-card">
+          <div class="panel-head">
+            <h2 class="panel-title"><span class="bar"></span>시스템 로그</h2>
+            <span class="panel-meta mono">/recovery · /stream_gate · /onboard_yolo</span>
           </div>
-          <div id="event-log" class="dark-scroll mono text-[10.5px] leading-relaxed space-y-0.5 max-h-[76px] overflow-y-auto"></div>
+          <div id="event-log" class="dark-scroll mono"></div>
         </div>
       </section>
     </main>
 
-    <!-- 하단 슬림 5단계 진행 레일 -->
-    <footer class="card px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-6 flex-1 justify-between min-w-[540px] text-xs">
-        <div id="step-0" class="rail-step flex items-center gap-2"><span class="dot"></span><span>1. 수동 조종</span></div>
-        <div class="h-px flex-1 bg-zinc-800"></div>
-        <div id="step-1" class="rail-step flex items-center gap-2"><span class="dot"></span><span>2. 두절 / 온보드 복귀</span></div>
-        <div class="h-px flex-1 bg-zinc-800"></div>
-        <div id="step-2" class="rail-step flex items-center gap-2"><span class="dot"></span><span>3. 재연결 / 가스복귀</span></div>
-        <div class="h-px flex-1 bg-zinc-800"></div>
-        <div id="step-3" class="rail-step flex items-center gap-2"><span class="dot"></span><span>4. ArUco 도킹</span></div>
-        <div class="h-px flex-1 bg-zinc-800"></div>
-        <div id="step-4" class="rail-step flex items-center gap-2"><span class="dot"></span><span>5. 임무 완료</span></div>
-      </div>
+    <!-- 하단 5단계 진행 레일 -->
+    <footer class="card rail dark-scroll">
+      <div id="step-0" class="rail-step"><span class="dot"></span><span>1. 수동 조종</span></div>
+      <div class="rail-line"></div>
+      <div id="step-1" class="rail-step"><span class="dot"></span><span>2. 두절 / 온보드 복귀</span></div>
+      <div class="rail-line"></div>
+      <div id="step-2" class="rail-step"><span class="dot"></span><span>3. 재연결 / 가스 복귀</span></div>
+      <div class="rail-line"></div>
+      <div id="step-3" class="rail-step"><span class="dot"></span><span>4. ArUco 도킹</span></div>
+      <div class="rail-line"></div>
+      <div id="step-4" class="rail-step"><span class="dot"></span><span>5. 임무 완료</span></div>
     </footer>
   </div>
 
