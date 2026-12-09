@@ -11,6 +11,10 @@ source /opt/ros/humble/setup.bash
 if [ -f "$HOME/.bashrc" ]; then
     source "$HOME/.bashrc"
 fi
+# .bashrc는 비대화형 셸에서 조기 return하므로 Tailscale(CycloneDDS) 환경은 여기서 직접 적용
+if [ "${ROS_TAILSCALE:-}" = "1" ]; then
+    source "$HOME/ros_tailscale.sh"
+fi
 
 # 기존 프로세스 정리
 pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
@@ -45,8 +49,16 @@ for cand in \
     fi
 done
 
-echo "  📷 [2/3] 라즈베리파이 카메라 노드 구동 중 (camera_ros, 640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70)..."
+echo "  📷 [2/3] 라즈베리파이 카메라 노드 구동 중 (camera_ros, 640x480, Full-FOV 1640:1232)..."
 # 노출 상한: AeExposureMode:=1(ExposureShort). ExposureTime은 선언 범위 {75}..{0}로 거부된다.
+# Tailscale(핫스팟 등 원격 링크)에서는 대역폭 절약을 위해 10 FPS, JPEG q=40
+CAM_FRAME_US=66666
+CAM_JPEG_QUALITY=70
+if [ "${ROS_TAILSCALE:-}" = "1" ]; then
+    CAM_FRAME_US=100000
+    CAM_JPEG_QUALITY=40
+fi
+echo "  📷 카메라 전송 설정: 프레임 간격 ${CAM_FRAME_US}us, JPEG q=${CAM_JPEG_QUALITY}"
 ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
@@ -54,8 +66,8 @@ ros2 run camera_ros camera_node --ros-args \
     -p sensor_mode:=1640:1232 \
     -p AeEnable:=true \
     -p AeExposureMode:=1 \
-    -p FrameDurationLimits:="[66666, 66666]" \
-    -p jpeg_quality:=70 \
+    -p FrameDurationLimits:="[${CAM_FRAME_US}, ${CAM_FRAME_US}]" \
+    -p jpeg_quality:=${CAM_JPEG_QUALITY} \
     -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \
     "${CAM_INFO_ARGS[@]}" > /tmp/camera_node.log 2>&1 &
 CAM_PID=$!
