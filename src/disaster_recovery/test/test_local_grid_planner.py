@@ -174,9 +174,11 @@ def test_front_pin_emits_negative_unpin_velocity():
         scan_pts=scan_pts, v_max=0.20, w_max=0.65,
         now_sec=1.0, wp_reach_radius=0.10, docking_dist_th=0.45,
     )
-    assert tag in ("ROTATE_ALIGN", "ESCAPE")
+    assert tag == "ESCAPE"
     assert v < 0.0
-    assert abs(w) > 0.1
+    # Centered reverse: symmetric dead-end walls cancel the steer term (0.40 * (r_clr - l_clr) == 0)
+    assert abs(w) <= 0.02
+    assert planner.last_stuck_reason == "DEADEND_REVERSE"
 
 
 def test_sub_lidar_plinth_virtual_obstacle_detour():
@@ -1051,17 +1053,17 @@ def test_step_repeated_escape_at_same_spot():
     wall_pts = np.column_stack((np.full_like(wall_y, 0.16), wall_y)).astype(np.float32)
     _tick(planner, stack, 10.0, rx=1.5, scan=wall_pts, start_pose=stack[0])
     assert _tick(planner, stack, 12.5, rx=1.51, scan=wall_pts, start_pose=stack[0])[0] == "ESCAPE"
-    assert planner._repeat_escape_count == 0 and planner._escape_until < 14.6  # precondition: first escape, over
+    assert planner._repeat_escape_count == 0 and planner._escape_until < 15.0  # precondition: first escape over
     planner._virtual_obstacles = [(-2.0, -2.0 + 0.1 * k, 100.0) for k in range(8)]
-    result = _tick(planner, stack, 14.6, rx=1.52, scan=_sector_scan(1.8, 1.8, 1.8, 1.8), start_pose=stack[0])
+    result = _tick(planner, stack, 15.0, rx=1.52, scan=_sector_scan(1.8, 1.8, 1.8, 1.8), start_pose=stack[0])
     _check_tick(result, "ESCAPE", -0.14, -0.2, None)
     assert planner.last_stuck_reason == "DISP"
     assert planner._repeat_escape_count == 1
     assert len(planner._virtual_obstacles) == 8
     assert planner._virtual_obstacles[0] == _pinned((-2.0, -1.9, 100.0))
-    assert planner._virtual_obstacles[-1] == _pinned((1.71, 0.0, 23.6))
+    assert planner._virtual_obstacles[-1] == _pinned((1.71, 0.0, 24.0))
     assert planner._escape_reverse_dur == _pinned(1.05)
-    assert planner._escape_until - 14.6 == _pinned(2.25)
+    assert planner._escape_until - 15.0 == _pinned(2.25)
     assert planner._escape_turn_dir == _pinned(-1.0)
 
 
@@ -1219,12 +1221,13 @@ def test_side_pin_fires_on_bounded_reciprocation():
 def test_step_front_contact_reason():
     """#52: a front contact held 0.3 s (past 0.20 s, short of the 0.45 s escape) marks the tick STUCK/FRONT_CONTACT.
 
-    The wall of test_front_pin_emits_negative_unpin_velocity sits 0.12 m ahead; the side pin has not lasted 1 s
-    and two samples cannot oscillate, so the pre-stuck reason is the front contact.
+    A 0.10 m-wide post 0.12 m ahead keeps both side sectors empty, so the narrow dead-end branch cannot
+    preempt the mark; the side pin has not lasted 1 s and two samples cannot oscillate, so the pre-stuck
+    reason is the front contact.
     """
     planner = ProposedRecoveryPlanner()
     stack = collections.deque([Waypoint(0.0, 0.0, 0.0), Waypoint(2.0, 0.0, 0.0)])
-    wall_y = np.linspace(-0.20, 0.20, 15)
+    wall_y = np.linspace(-0.05, 0.05, 15)
     scan = np.column_stack((np.full_like(wall_y, 0.12), wall_y)).astype(np.float32)
     _tick(planner, stack, 1.0, rx=1.5, scan=scan, start_pose=stack[0])
     _tick(planner, stack, 1.3, rx=1.5, scan=scan, start_pose=stack[0])

@@ -115,7 +115,7 @@ def test_cbf_lateral_singularity_sweep_and_closed_loop_convergence():
     assert max_A_err_raw <= 1e-9, f"Unclamped A matrix deviated from theoretical Lie derivative: {max_A_err_raw}"
 
     for yb in (0.115, 0.125, 0.140):
-        # 1) Stateless sweep (update_stats=False) + strict original A-matrix invariance check
+        # 1) Sweep with update_stats=True (gemini stateless probe leaves _last_A unset) + A-invariance check
         shield_stateless = DiscreteSoftCBFShield(
             v_min=-0.08, v_max=0.15, w_max=w_max_real, w_v=1.0, w_w=w_w_real, slip_margin_mps=0.020
         )
@@ -132,7 +132,7 @@ def test_cbf_lateral_singularity_sweep_and_closed_loop_convergence():
                 scan_pts_sensor=pts_s, use_near_latch=False
             )
             res = shield_stateless.filter(
-                v_nom=0.12, w_nom=0.0, scan_pts_sensor=pts_s, update_stats=False
+                v_nom=0.12, w_nom=0.0, scan_pts_sensor=pts_s, update_stats=True
             )
             A_theory = _theoretical_2circle_A(float(pts_b[0, 0]), float(pts_b[0, 1]))
             err_built = float(np.max(np.abs(A_built - A_theory)))

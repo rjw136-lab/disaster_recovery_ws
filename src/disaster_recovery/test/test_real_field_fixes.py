@@ -232,8 +232,9 @@ def test_astar_none_open_space_fallback_and_blocked_hysteresis(monkeypatch):
             assert v > 0.03
 
     # 2) Genuinely blocked ahead (0.18m) with slight left/right flicker (0.52 vs 0.56): direction stays latched
+    # Narrow 0.15 m wall post keeps side sectors open: fallback uses latched-turn path, not dead-end centering
     planner.reset()
-    wall_front = np.column_stack((np.full(15, 0.18), np.linspace(-0.2, 0.2, 15)))
+    wall_front = np.column_stack((np.full(15, 0.18), np.linspace(-0.075, 0.075, 15)))
     side_a = np.vstack([wall_front, [[0.0, 0.56], [0.0, -0.52]]]).astype(np.float32)
     side_b = np.vstack([wall_front, [[0.0, 0.52], [0.0, -0.56]]]).astype(np.float32)
     tag_a, v_a, w_a, _ = planner.step(

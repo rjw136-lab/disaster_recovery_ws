@@ -151,11 +151,15 @@ def transform_scan_to_base_footprint(
             return np.empty((0, 2), dtype=np.float64)
         xs = pts[:, 0]
         ys = pts[:, 1]
-        finite = np.isfinite(xs) & np.isfinite(ys)
-        r2 = xs * xs + ys * ys
         r_min_f = float(min_range)
         r_max_f = float(max_range)
-        valid = finite & (r2 > 1e-12) & (r2 <= r_max_f * r_max_f)
+        finite = np.isfinite(xs) & np.isfinite(ys)
+        in_box = finite & (np.abs(xs) <= r_max_f) & (np.abs(ys) <= r_max_f)
+        if not np.any(in_box):
+            return np.empty((0, 2), dtype=np.float64)
+        r2 = np.full(xs.shape, np.inf, dtype=np.float64)
+        r2[in_box] = xs[in_box] * xs[in_box] + ys[in_box] * ys[in_box]
+        valid = in_box & (r2 > 1e-12) & (r2 <= r_max_f * r_max_f)
         if not np.any(valid):
             return np.empty((0, 2), dtype=np.float64)
         xv = xs[valid]
@@ -249,9 +253,9 @@ def voxel_downsample_nearest_2circle(
 
     inv_vox = 1.0 / max(1e-4, float(voxel_size))
     order = np.argsort(d2_use)
-    vx = np.floor(xb_u * inv_vox).astype(np.int32)
-    vy = np.floor(yb_u * inv_vox).astype(np.int32)
-    keys = (vx + 16384) * 32768 + (vy + 16384)
+    vx = np.floor(xb_u * inv_vox).astype(np.int64)
+    vy = np.floor(yb_u * inv_vox).astype(np.int64)
+    keys = (vx << 32) | (vy & np.int64(0xFFFFFFFF))
 
     selected_idx: List[int] = []
     seen = set()
@@ -314,17 +318,30 @@ def compute_kkt_residual(
 
     lo0, lo1 = float(u_lo[0]), float(u_lo[1])
     hi0, hi1 = float(u_hi[0]), float(u_hi[1])
+    if not (
+        math.isfinite(lo0)
+        and math.isfinite(lo1)
+        and math.isfinite(hi0)
+        and math.isfinite(hi1)
+        and lo0 <= hi0
+        and lo1 <= hi1
+    ):
+        return math.inf
 
-    if u0 <= lo0 + 1e-13:
+    if hi0 - lo0 <= 1e-12:
+        rg0 = 0.0
+    elif u0 <= lo0 + 1e-12:
         rg0 = max(0.0, -g0)
-    elif u0 >= hi0 - 1e-13:
+    elif u0 >= hi0 - 1e-12:
         rg0 = max(0.0, g0)
     else:
         rg0 = abs(g0)
 
-    if u1 <= lo1 + 1e-13:
+    if hi1 - lo1 <= 1e-12:
+        rg1 = 0.0
+    elif u1 <= lo1 + 1e-12:
         rg1 = max(0.0, -g1)
-    elif u1 >= hi1 - 1e-13:
+    elif u1 >= hi1 - 1e-12:
         rg1 = max(0.0, g1)
     else:
         rg1 = abs(g1)
@@ -366,9 +383,27 @@ def solve_soft_cbf_qp_pdas(
     lo0, lo1 = float(u_lo[0]), float(u_lo[1])
     hi0, hi1 = float(u_hi[0]), float(u_hi[1])
 
-    if not (math.isfinite(un0) and math.isfinite(un1)):
+    if not (
+        math.isfinite(lo0)
+        and math.isfinite(lo1)
+        and math.isfinite(hi0)
+        and math.isfinite(hi1)
+        and lo0 <= hi0
+        and lo1 <= hi1
+    ):
+        return np.zeros(2, dtype=np.float64), 0, math.inf, 0.0, 0.0, 0
+
+    safe_stop = np.array([min(hi0, max(lo0, 0.0)), min(hi1, max(lo1, 0.0))], dtype=np.float64)
+    if not (
+        math.isfinite(un0)
+        and math.isfinite(un1)
+        and math.isfinite(wv)
+        and math.isfinite(ww)
+        and wv > 0.0
+        and ww > 0.0
+    ):
         # Box projection would silently map NaN to a box corner (max(lo, nan) == lo, i.e. full reverse).
-        return np.array([min(hi0, max(lo0, 0.0)), min(hi1, max(lo1, 0.0))], dtype=np.float64), 0, math.inf, 0.0, 0.0, 0
+        return safe_stop, 0, math.inf, 0.0, 0.0, 0
 
     # Project nominal command onto box U
     u0 = min(hi0, max(lo0, un0))
@@ -377,6 +412,14 @@ def solve_soft_cbf_qp_pdas(
     m = A.shape[0]
     if m == 0:
         return np.array([u0, u1], dtype=np.float64), 0, 0.0, 0.0, 0.0, 0
+
+    if not (
+        bool(np.all(np.isfinite(A)))
+        and bool(np.all(np.isfinite(b)))
+        and bool(np.all(np.isfinite(p_delta)))
+        and bool(np.all(p_delta >= 0.0))
+    ):
+        return safe_stop, 0, math.inf, 0.0, 0.0, 0
 
     # Zero-overhead scalar PDAS + Armijo 1D line search for typical small constraint sets (m <= 128)
     a0l = A[:, 0].tolist()
@@ -426,17 +469,34 @@ def solve_soft_cbf_qp_pdas(
             h01 += pa0 * ai1
             h11 += pi * ai1 * ai1
 
-        # Exact projected-tangent-cone KKT stationarity residual
-        if u0 <= lo0 + 1e-13:
+        if not (
+            math.isfinite(phi)
+            and math.isfinite(g0)
+            and math.isfinite(g1)
+            and math.isfinite(h00)
+            and math.isfinite(h01)
+            and math.isfinite(h11)
+        ):
+            return safe_stop, iters_done, math.inf, 0.0, 0.0, len(act_idx)
+
+        # Exact projected-tangent-cone KKT stationarity residual (consistent 1e-12 tolerance & degenerate box)
+        fixed0 = (hi0 - lo0) <= 1e-12
+        fixed1 = (hi1 - lo1) <= 1e-12
+
+        if fixed0:
+            rg0 = 0.0
+        elif u0 <= lo0 + 1e-12:
             rg0 = max(0.0, -g0)
-        elif u0 >= hi0 - 1e-13:
+        elif u0 >= hi0 - 1e-12:
             rg0 = max(0.0, g0)
         else:
             rg0 = abs(g0)
 
-        if u1 <= lo1 + 1e-13:
+        if fixed1:
+            rg1 = 0.0
+        elif u1 <= lo1 + 1e-12:
             rg1 = max(0.0, -g1)
-        elif u1 >= hi1 - 1e-13:
+        elif u1 >= hi1 - 1e-12:
             rg1 = max(0.0, g1)
         else:
             rg1 = abs(g1)
@@ -446,8 +506,8 @@ def solve_soft_cbf_qp_pdas(
             break
 
         # Reduced-space box active set (binding box coordinates)
-        bind0 = (u0 <= lo0 + 1e-12 and g0 > 0.0) or (u0 >= hi0 - 1e-12 and g0 < 0.0)
-        bind1 = (u1 <= lo1 + 1e-12 and g1 > 0.0) or (u1 >= hi1 - 1e-12 and g1 < 0.0)
+        bind0 = fixed0 or (u0 <= lo0 + 1e-12 and g0 > 0.0) or (u0 >= hi0 - 1e-12 and g0 < 0.0)
+        bind1 = fixed1 or (u1 <= lo1 + 1e-12 and g1 > 0.0) or (u1 >= hi1 - 1e-12 and g1 < 0.0)
 
         if bind0 and bind1:
             break
@@ -558,16 +618,23 @@ def solve_soft_cbf_qp_pdas(
         g0 += pv * a0l[i]
         g1 += pv * a1l[i]
 
-    if u0 <= lo0 + 1e-13:
+    if not (math.isfinite(g0) and math.isfinite(g1)):
+        return safe_stop, iters_done, math.inf, max_slack, sum_slack_sq, num_active
+
+    if (hi0 - lo0) <= 1e-12:
+        rg0 = 0.0
+    elif u0 <= lo0 + 1e-12:
         rg0 = max(0.0, -g0)
-    elif u0 >= hi0 - 1e-13:
+    elif u0 >= hi0 - 1e-12:
         rg0 = max(0.0, g0)
     else:
         rg0 = abs(g0)
 
-    if u1 <= lo1 + 1e-13:
+    if (hi1 - lo1) <= 1e-12:
+        rg1 = 0.0
+    elif u1 <= lo1 + 1e-12:
         rg1 = max(0.0, -g1)
-    elif u1 >= hi1 - 1e-13:
+    elif u1 >= hi1 - 1e-12:
         rg1 = max(0.0, g1)
     else:
         rg1 = abs(g1)
@@ -1297,6 +1364,13 @@ class DiscreteSoftCBFShield:
         if min_h_static < 0.0 and stat_end > 0 and d_front_stat is not None and d_rear_stat is not None:
             self._bc_singularity_damping(n_obs, xb_arr, yb_arr, rsafe_arr, p_vec, stat_end, d_front_stat, d_rear_stat)
 
+        if not (
+            bool(np.all(np.isfinite(A)))
+            and bool(np.all(np.isfinite(b_vec)))
+            and bool(np.all(np.isfinite(p_vec)))
+        ):
+            self._last_obstacle_unplaceable = True
+
         return (
             A,
             b_vec,
@@ -1353,8 +1427,13 @@ class DiscreteSoftCBFShield:
         )
 
         # Compensate 5 Hz scan staleness by transforming points from scan_pose into current pose
-        if scan_pose is not None and pts_body.shape[0] > 0:
+        if scan_pose is not None:
             sx, sy, sth = float(scan_pose[0]), float(scan_pose[1]), float(scan_pose[2])
+            if not (math.isfinite(sx) and math.isfinite(sy) and math.isfinite(sth)):
+                self._last_obstacle_unplaceable = True
+                self._last_rear_min_m = math.inf
+                return np.empty((0, 2), dtype=np.float64)
+        if scan_pose is not None and pts_body.shape[0] > 0:
             dx_w = sx - rx_f
             dy_w = sy - ry_f
             dth = _wrap_angle(sth - float(rth))
@@ -1396,7 +1475,7 @@ class DiscreteSoftCBFShield:
             dxw = float(ox) - rx_f
             dyw = float(oy) - ry_f
             rad_f = float(rad)
-            if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad_f)):
+            if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad_f) and rad_f >= 0.0):
                 self._last_obstacle_unplaceable = True
                 continue
             xb = cos_th * dxw + sin_th * dyw
@@ -1436,7 +1515,7 @@ class DiscreteSoftCBFShield:
         if ch2_hazards:
             for item in ch2_hazards:
                 hx_f, hy_f, hr_f = float(item[0]), float(item[1]), float(item[2])
-                if not (math.isfinite(hx_f) and math.isfinite(hy_f) and math.isfinite(hr_f)):
+                if not (math.isfinite(hx_f) and math.isfinite(hy_f) and math.isfinite(hr_f) and hr_f >= 0.0):
                     self._last_obstacle_unplaceable = True
                     continue
                 # Only GAS_HAZARD entries may hand the robot over to the MQ-2 escape. An entry without the
@@ -1517,7 +1596,7 @@ class DiscreteSoftCBFShield:
                 ox, oy, vx, vy, rad, lam_max = self._unpack_dynamic_obstacle(dob)
                 dxw = ox - rx_f
                 dyw = oy - ry_f
-                if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad)):
+                if not (math.isfinite(dxw) and math.isfinite(dyw) and math.isfinite(rad) and rad >= 0.0):
                     self._last_obstacle_unplaceable = True
                     continue
                 xb = cos_th * dxw + sin_th * dyw
@@ -1847,35 +1926,63 @@ class DiscreteSoftCBFShield:
             if not _scan_angles_finite(len(scan_ranges), angle_min, angle_increment):
                 return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
 
-        (
-            A,
-            b_vec,
-            p_vec,
-            min_h_static,
-            min_h_dynamic,
-            min_h_gas,
-            mq2_escape_active,
-            mq2_escape_target,
-        ) = self.build_constraints(
-            rx=rx,
-            ry=ry,
-            rth=rth,
-            dt=dt_val,
-            scan_ranges=scan_ranges,
-            angle_min=angle_min,
-            angle_increment=angle_increment,
-            scan_pts_sensor=scan_pts_sensor,
-            scan_pose=scan_pose,
-            dynamic_obstacles=dynamic_obstacles,
-            ch1_obstacles=ch1_obstacles,
-            ch2_hazards=ch2_hazards,
-            lifo_waypoints=lifo_waypoints,
-            safe_escape_wp=safe_escape_wp,
-            use_near_latch=update_stats,
-        )
-        if self._last_obstacle_unplaceable:
+        saved_state = None
+        if not update_stats:
+            saved_state = (
+                self._last_obstacle_unplaceable,
+                self._last_nonfinite_repaired,
+                self._last_rear_min_m,
+                self._last_dyn_threat_ycpa,
+                self._last_has_dyn,
+                self._last_dyn_block_reverse,
+                self._last_lateral_singularity,
+            )
+
+        try:
+            (
+                A,
+                b_vec,
+                p_vec,
+                min_h_static,
+                min_h_dynamic,
+                min_h_gas,
+                mq2_escape_active,
+                mq2_escape_target,
+            ) = self.build_constraints(
+                rx=rx,
+                ry=ry,
+                rth=rth,
+                dt=dt_val,
+                scan_ranges=scan_ranges,
+                angle_min=angle_min,
+                angle_increment=angle_increment,
+                scan_pts_sensor=scan_pts_sensor,
+                scan_pose=scan_pose,
+                dynamic_obstacles=dynamic_obstacles,
+                ch1_obstacles=ch1_obstacles,
+                ch2_hazards=ch2_hazards,
+                lifo_waypoints=lifo_waypoints,
+                safe_escape_wp=safe_escape_wp,
+                use_near_latch=update_stats,
+            )
+            obstacle_unplaceable = self._last_obstacle_unplaceable
+            nonfinite_repaired = self._last_nonfinite_repaired
+            dyn_block_reverse = self._last_dyn_block_reverse
+            sing_max = float(self._last_lateral_singularity)
+        finally:
+            if saved_state is not None:
+                (
+                    self._last_obstacle_unplaceable,
+                    self._last_nonfinite_repaired,
+                    self._last_rear_min_m,
+                    self._last_dyn_threat_ycpa,
+                    self._last_has_dyn,
+                    self._last_dyn_block_reverse,
+                    self._last_lateral_singularity,
+                ) = saved_state
+
+        if obstacle_unplaceable:
             return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
-        nonfinite_repaired = self._last_nonfinite_repaired
 
         v_eff = v_in
         w_eff = w_in
@@ -1897,7 +2004,7 @@ class DiscreteSoftCBFShield:
         #  - prefer_no_reverse (verified crossing HOLD/DASH): only while no barrier is breached
         #    (min_h_dynamic >= 0 and min_h_static >= -0.002); otherwise full reverse stays available.
         block_rev_step = (
-            self._last_dyn_block_reverse
+            dyn_block_reverse
             or (
                 bool(prefer_no_reverse)
                 and (min_h_dynamic >= 0.0)
@@ -1906,8 +2013,6 @@ class DiscreteSoftCBFShield:
         )
         u_lo_step = self._u_lo_zero if (block_rev_step and self.v_min < 0.0) else self._u_lo
         v_min_step = 0.0 if (block_rev_step and self.v_min < 0.0) else self.v_min
-
-        sing_max = float(self._last_lateral_singularity)
 
         if not update_stats:
             return self._filter_probe(
@@ -1921,6 +2026,9 @@ class DiscreteSoftCBFShield:
             dt, suppress_tangential_steer, now_sec, A, b_vec, p_vec, min_h_static, min_h_dynamic, mq2_escape_active,
             v_eff, w_eff, u_nom_buf, u_lo_step, v_min_step, sing_max
         )
+
+        if not math.isfinite(kkt_res):
+            return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
 
         self._last_A = A
         self._last_b = b_vec
@@ -2014,10 +2122,8 @@ class DiscreteSoftCBFShield:
             max_iters=self.max_pdas_iters,
             kkt_tol=self.kkt_tol,
         )
-        self._last_A = A
-        self._last_b = b_vec
-        self._last_u_lo = u_lo_step.copy()
-        self._last_u_hi = self._u_hi.copy()
+        if not math.isfinite(kkt_res):
+            return self._fail_safe_stop(t0, v_eff, w_eff, None, False, None)
         solve_ms = (time.perf_counter() - t0) * 1000.0
         v_out = float(u_opt[0])
         w_out = float(u_opt[1])
@@ -2241,10 +2347,11 @@ class DiscreteSoftCBFShield:
         obstacle position/radius): command a stop. The recheck box of enforce_post_deadzone_safety()
         is pinned to zero so a deadzone pass cannot clamp the stop back into motion.
         """
-        self._last_A = np.empty((0, 2), dtype=np.float64)
-        self._last_b = np.empty((0,), dtype=np.float64)
-        self._last_u_lo = np.zeros(2, dtype=np.float64)
-        self._last_u_hi = np.zeros(2, dtype=np.float64)
+        if update_stats:
+            self._last_A = np.empty((0, 2), dtype=np.float64)
+            self._last_b = np.empty((0,), dtype=np.float64)
+            self._last_u_lo = np.zeros(2, dtype=np.float64)
+            self._last_u_hi = np.zeros(2, dtype=np.float64)
         res = CBFResult(
             v=0.0,
             w=0.0,

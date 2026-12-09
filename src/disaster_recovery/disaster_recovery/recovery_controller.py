@@ -1102,18 +1102,129 @@ class RecoveryController(Node):
         if self.state == SystemState.NORMAL_TELEOP and self._pose_usable():
             delta_dist = math.hypot(self.current_x - self.last_logged_x, self.current_y - self.last_logged_y)
             delta_angle = abs(normalize_angle(self.current_theta - self.last_logged_theta))
+            min_angle_log_dist = min(0.12, 0.5 * float(self.log_dist_th))
 
-            if delta_dist >= self.log_dist_th or delta_angle >= self.log_angle_th:
-                wp = Waypoint(self.current_x, self.current_y, self.current_theta, scan_pts=self.latest_scan_pts)
-                self.waypoint_stack.append(wp)
-                self.last_logged_x = self.current_x
-                self.last_logged_y = self.current_y
+            if delta_dist >= self.log_dist_th or (
+                delta_angle >= self.log_angle_th and delta_dist >= min_angle_log_dist
+            ):
+                # Conservative record-time loop-closure pruning: preserve waypoint_stack[0] (start_pose)
+                # and never prune across walls/obstacles.
+                pruned_to_idx = self._prune_teleop_loop_closure(self.current_x, self.current_y)
+                if pruned_to_idx is not None:
+                    self.last_logged_x = self.waypoint_stack[-1].x
+                    self.last_logged_y = self.waypoint_stack[-1].y
+                    self.last_logged_theta = self.current_theta
+                    self.get_logger().info(
+                        f"[ODOM LOGGER] Loop-closure pruned stack to #{len(self.waypoint_stack)} "
+                        f"(idx={pruned_to_idx}) at ({self.current_x:.2f}, {self.current_y:.2f})"
+                    )
+                else:
+                    wp = Waypoint(self.current_x, self.current_y, self.current_theta, scan_pts=self.latest_scan_pts)
+                    self.waypoint_stack.append(wp)
+                    self.last_logged_x = self.current_x
+                    self.last_logged_y = self.current_y
+                    self.last_logged_theta = self.current_theta
+                    self.get_logger().info(
+                        f"[ODOM LOGGER] Recorded Waypoint #{len(self.waypoint_stack)}: "
+                        f"x={self.current_x:.2f}, y={self.current_y:.2f}, th={math.degrees(self.current_theta):.1f}° "
+                        f"(Scan Points: {len(self.latest_scan_pts) if self.latest_scan_pts is not None else 0})"
+                    )
+            elif delta_angle >= self.log_angle_th:
+                # Pure in-place rotation: advance last_logged_theta only so waypoint_stack[-1].theta
+                # remains consistent with its captured scan_pts for ICP scan matching.
                 self.last_logged_theta = self.current_theta
-                self.get_logger().info(
-                    f"[ODOM LOGGER] Recorded Waypoint #{len(self.waypoint_stack)}: "
-                    f"x={self.current_x:.2f}, y={self.current_y:.2f}, th={math.degrees(self.current_theta):.1f}° "
-                    f"(Scan Points: {len(self.latest_scan_pts) if self.latest_scan_pts is not None else 0})"
-                )
+
+    def _is_record_los_clear(self, target_x: float, target_y: float) -> bool:
+        """Fail-closed line-of-sight check to a candidate loop-closure waypoint using grid and/or LiDAR."""
+        dx = float(target_x) - float(self.current_x)
+        dy = float(target_y) - float(self.current_y)
+        dist = math.hypot(dx, dy)
+
+        lp = getattr(self, "local_planner", None)
+        has_grid = lp is not None and getattr(lp.grid, "initialized", False)
+        scan_pts = getattr(self, "latest_scan_pts", None)
+        has_scan = scan_pts is not None and len(scan_pts) > 0
+        scan_pose = getattr(self, "latest_scan_pose", None)
+        if has_scan and scan_pose is not None:
+            if math.hypot(float(scan_pose[0]) - float(self.current_x), float(scan_pose[1]) - float(self.current_y)) > 0.15:
+                has_scan = False
+
+        # Fail-closed when neither occupancy grid nor LiDAR scan evidence is available
+        if not has_grid and not has_scan:
+            return False
+        if dist <= 0.05:
+            return True
+
+        # 1. Local occupancy grid check: reject if segment exits bounds or any cell/8-neighbor has occ >= 0.35
+        if has_grid:
+            grid = lp.grid
+            steps = max(3, int(math.ceil(dist / max(0.02, 0.5 * grid.res))))
+            for s in range(1, steps + 1):
+                t = s / float(steps)
+                ix, iy = grid.world_to_grid(self.current_x + t * dx, self.current_y + t * dy)
+                if not grid.in_bounds(ix, iy):
+                    return False
+                for di in (-1, 0, 1):
+                    for dj in (-1, 0, 1):
+                        nx, ny = ix + di, iy + dj
+                        if not grid.in_bounds(nx, ny):
+                            return False
+                        if float(grid.occ[nx, ny]) >= 0.35:
+                            return False
+
+        # 2. Current LiDAR scan check in robot frame along bearing to target
+        if has_scan:
+            pts = np.asarray(scan_pts, dtype=np.float32)
+            bearing = normalize_angle(math.atan2(dy, dx) - float(self.current_theta))
+            angs = np.arctan2(pts[:, 1], pts[:, 0])
+            ang_diff = np.abs(normalize_angles(angs - bearing))
+            in_cone = ang_diff <= math.radians(12.0)
+            if np.any(in_cone):
+                r_cone = np.hypot(pts[in_cone, 0], pts[in_cone, 1])
+                if float(np.min(r_cone)) < (dist - 0.02):
+                    return False
+            elif not has_grid:
+                # No hit inside +/-12 deg cone and no initialized grid: allow only if raw_ranges confirms open rays
+                raw_ranges = getattr(self, "latest_raw_ranges", None)
+                if not raw_ranges:
+                    return False
+                n_r = len(raw_ranges)
+                a_min = float(getattr(self, "latest_scan_angle_min", 0.0))
+                a_inc_raw = getattr(self, "latest_scan_angle_increment", None)
+                a_inc = float(a_inc_raw) if (a_inc_raw is not None and float(a_inc_raw) != 0.0) else (2.0 * math.pi / float(max(1, n_r)))
+                r_arr = np.asarray(raw_ranges, dtype=np.float32)
+                r_angs = a_min + np.arange(n_r, dtype=np.float32) * a_inc
+                cone_raw = np.abs(normalize_angles(r_angs - bearing)) <= math.radians(12.0)
+                if not np.any(cone_raw):
+                    return False
+                rc_vals = r_arr[cone_raw]
+                # Require at least one confirmed open/far ray (inf or > dist) and no close obstacle return
+                close_hit = np.isfinite(rc_vals) & (rc_vals > 0.0) & (rc_vals < (dist - 0.02))
+                open_ray = np.isposinf(rc_vals) | (np.isfinite(rc_vals) & (rc_vals >= dist))
+                if np.any(close_hit) or not np.any(open_ray):
+                    return False
+
+        return True
+
+    def _prune_teleop_loop_closure(
+        self,
+        rx: float,
+        ry: float,
+        loop_radius_m: float = 0.35,
+        min_loop_len: int = 3,
+    ) -> Optional[int]:
+        """Prune tangled teleop loops when returning near an earlier visible waypoint; never pops index 0."""
+        n_stack = len(self.waypoint_stack)
+        if n_stack <= min_loop_len:
+            return None
+        search_end = n_stack - min_loop_len
+        for idx in range(search_end):
+            wp = self.waypoint_stack[idx]
+            if wp.distance_to(rx, ry) <= loop_radius_m and self._is_record_los_clear(wp.x, wp.y):
+                while len(self.waypoint_stack) - 1 > idx:
+                    self.waypoint_stack.pop()
+                return idx
+        return None
 
     def cb_heartbeat(self, msg: Header):
         self.last_heartbeat_time = self.get_clock().now()
@@ -1865,6 +1976,7 @@ class RecoveryController(Node):
                         self.local_planner._anchor_time = now_sec
                         self.local_planner._anchor_x = self.current_x
                         self.local_planner._anchor_y = self.current_y
+                        self.local_planner._anchor_th = self.current_theta
                     if self.recovery_strategy == 'proposed_rl' and self.context_rl_policy is not None:
                         self.recovery_step_count += 1
                         step_norm = min(1.0, self.recovery_step_count / 320.0)

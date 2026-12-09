@@ -514,7 +514,10 @@ class VectorDisasterEnv:
 
                 # Place 1..2 rocks offset so AT LEAST one side has gap >= 0.34m!
                 rock_idx = 0
-                for rx_pos in (float(r.uniform(0.50, door_x - 0.32)), float(r.uniform(door_x + 0.32, gx - 0.32))):
+                rock_x_cands = [float(r.uniform(0.50, door_x - 0.32))]
+                if gx - door_x > 0.72:
+                    rock_x_cands.append(float(r.uniform(door_x + 0.34, gx - 0.38)))
+                for rx_pos in rock_x_cands:
                     if rock_idx >= 2:
                         break
                     rad = float(r.uniform(0.14, 0.18))
@@ -529,6 +532,11 @@ class VectorDisasterEnv:
                                 cy = max(cy, -half_c + 0.34 + rad)
                             else:
                                 cy = min(cy, half_c - 0.34 - rad)
+                            if (
+                                math.hypot(rx_pos - door_x, cy - gap_y) < rad + 0.22
+                                or math.hypot(rx_pos - gx, cy - gy) < rad + 0.22
+                            ):
+                                continue
                             cyls[rock_idx] = [rx_pos, cy, rad, 0.0, 0.0]
                             cyl_act[rock_idx] = True
                             rock_idx += 1
@@ -915,7 +923,7 @@ class VectorDisasterEnv:
             wp2 = (hx1, wp2_y)
 
             # Optional Zone 2 further down corridor
-            if gx - hx1 > 0.85 and r.rand() < 0.70:
+            if gx - hx1 > 0.90 and r.rand() < 0.70:
                 hx2 = float(r.uniform(hx1 + 0.50, gx - 0.38))
                 side2 = side0
                 hr2 = float(r.uniform(0.20, 0.26))
@@ -946,10 +954,14 @@ class VectorDisasterEnv:
         elif regime == 5:
             d1_x_v, gap1_y_v = wp1
             d2_x_v, gap2_y_v = wp2
+            gap1_y_new = gap1_y_v * 0.50
+            gap2_y_new = gap2_y_v * 0.50
+            wp1 = (d1_x_v, gap1_y_new)
+            wp2 = (d2_x_v, gap2_y_new)
             gap_w_v = min(0.58, half_arena_w * 1.10)
             box_act[:] = False
             b_idx = 0
-            for dx_v, gy_v in ((d1_x_v, gap1_y_v * 0.50), (d2_x_v, gap2_y_v * 0.50)):
+            for dx_v, gy_v in (wp1, wp2):
                 top_h = half_arena_w - (gy_v + 0.5 * gap_w_v)
                 if top_h > 0.04 and b_idx < self.MAX_BOXES:
                     boxes[b_idx] = [dx_v, gy_v + 0.5 * gap_w_v + 0.5 * top_h, 0.06, 0.5 * top_h]
@@ -963,6 +975,44 @@ class VectorDisasterEnv:
             for k in range(self.MAX_CYLS):
                 if cyl_act[k] and abs(float(cyls[k, 1])) < 0.38:
                     cyl_act[k] = False
+
+        # Thin low-obstacle distribution expansion (field incident 2026-12-08):
+        # the real low-obstacle perception path is camera YOLO -> Ch1, and real
+        # chair legs / backpack are far thinner or softer than the training low
+        # obstacles (min ~0.26 m dia). Sprinkle sparse thin low obstacles into
+        # free Ch1 slots so the policy learns thin YOLO-reported returns, with
+        # clearance from goal, robot start, waypoints and existing low obstacles.
+        if regime in (0, 1, 2, 4, 6):
+            n_thin_low = 2
+            placed_thin_low = 0
+            for k in range(self.MAX_LOW_OBS):
+                if placed_thin_low >= n_thin_low:
+                    break
+                if low_obs_act[k]:
+                    continue
+                rad_t = float(r.uniform(0.02, 0.06))
+                cx_t = float(r.uniform(0.6, max(0.7, gx - 0.5)))
+                cy_t = float(r.uniform(-half_arena_w + 0.30, half_arena_w - 0.30))
+                if math.hypot(cx_t - gx, cy_t - gy) < 0.5:
+                    continue
+                if math.hypot(cx_t - rx, cy_t - ry) < 0.5:
+                    continue
+                if wp1 is not None and math.hypot(cx_t - wp1[0], cy_t - wp1[1]) < rad_t + 0.28:
+                    continue
+                if wp2 is not None and math.hypot(cx_t - wp2[0], cy_t - wp2[1]) < rad_t + 0.28:
+                    continue
+                blocked = False
+                for j in range(self.MAX_LOW_OBS):
+                    if low_obs_act[j] and math.hypot(
+                        cx_t - float(low_obs[j, 0]), cy_t - float(low_obs[j, 1])
+                    ) < float(low_obs[j, 2]) + rad_t + 0.25:
+                        blocked = True
+                        break
+                if blocked:
+                    continue
+                low_obs[k] = [cx_t, cy_t, rad_t]
+                low_obs_act[k] = True
+                placed_thin_low += 1
 
         return {
             "regime": regime,
@@ -1907,13 +1957,16 @@ class VectorDisasterEnv:
         hit_plinth_now = p_act & (d_p < self.plinth[:, 2] + TB3_RADIUS + 0.02)
         self.hit_plinth |= hit_plinth_now
 
-        # Push robot cleanly out onto plinth rim with tangential deflection so it slides around on contact
+        # Push robot cleanly out onto plinth rim with orthogonal tangential deflection (never re-penetrates)
         push_r = self.plinth[:, 2] + TB3_RADIUS + 0.022
-        ux_p = dx_p / torch.clamp(d_p, min=1e-4)
-        uy_p = dy_p / torch.clamp(d_p, min=1e-4)
+        d_p_safe = torch.clamp(d_p, min=1e-4)
+        ux_p = torch.where(d_p > 1e-4, dx_p / d_p_safe, torch.full_like(dx_p, -1.0))
+        uy_p = torch.where(d_p > 1e-4, dy_p / d_p_safe, torch.zeros_like(dy_p))
         side_p = torch.where(dy_p >= 0.0, 1.0, -1.0)
-        cand_x = torch.where(hit_plinth_now, self.plinth[:, 0] + ux_p * push_r + 0.025, cand_x)
-        cand_y = torch.where(hit_plinth_now, self.plinth[:, 1] + uy_p * push_r + side_p * 0.045, cand_y)
+        tx_p = uy_p * side_p
+        ty_p = -ux_p * side_p
+        cand_x = torch.where(hit_plinth_now, self.plinth[:, 0] + ux_p * push_r + tx_p * 0.045, cand_x)
+        cand_y = torch.where(hit_plinth_now, self.plinth[:, 1] + uy_p * push_r + ty_p * 0.045, cand_y)
 
         # Ch 1 Sub-LiDAR low-obstacle field physical contact & impedance check
         has_any_low = bool(self.low_obs_active.any())
@@ -2023,6 +2076,8 @@ class VectorDisasterEnv:
             bounce_x = (next_cx > (self.bounds[:, 1:2] - 0.25)) | (next_cx < (self.bounds[:, 0:1] + 0.25))
             self.cyls[:, :, 3] = torch.where(lin_dyn_mask & bounce_x, -self.cyls[:, :, 3], self.cyls[:, :, 3])
             self.cyls[:, :, 4] = torch.where(lin_dyn_mask & bounce_y, -self.cyls[:, :, 4], self.cyls[:, :, 4])
+            next_cx = torch.clamp(next_cx, self.bounds[:, 0:1] + 0.25, self.bounds[:, 1:2] - 0.25)
+            next_cy = torch.clamp(next_cy, self.bounds[:, 2:3] + 0.25, self.bounds[:, 3:4] - 0.25)
             self.cyls[:, :, 0] = torch.where(lin_dyn_mask, next_cx, self.cyls[:, :, 0])
             self.cyls[:, :, 1] = torch.where(lin_dyn_mask, next_cy, self.cyls[:, :, 1])
 
@@ -2333,12 +2388,17 @@ class BatchSoftCBFShield:
         p_static: float = 2000.0,
         p_gas: float = 400.0,
         lidar_max_points: int = 16,
-        slip_margin_v: float = 0.015,
+        lidar_voxel_size: float = 0.10,
+        slip_margin_v: float = 0.005,
         dyn_max_accel: float = 0.40,
+        front_circle_priority: float = 2.0,
+        dynamic_graze_buffer_m: float = 0.06,
         max_iters: int = 12,
         use_observed_state: Optional[bool] = None,
     ):
         self.dt = float(dt)
+        if not (math.isfinite(self.dt) and self.dt > 0.0):
+            raise ValueError(f"dt must be positive and finite, got {self.dt!r}")
         self.v_min = float(v_min)
         self.v_max = float(v_max)
         self.w_max = float(w_max)
@@ -2357,8 +2417,11 @@ class BatchSoftCBFShield:
         self.p_static = float(p_static)
         self.p_gas = float(p_gas)
         self.lidar_max_points = int(lidar_max_points)
+        self.lidar_voxel_size = max(1e-3, float(lidar_voxel_size))
         self.slip_margin_v = float(slip_margin_v)
         self.dyn_max_accel = float(dyn_max_accel)
+        self.front_circle_priority = max(1.0, float(front_circle_priority))
+        self.dynamic_graze_buffer_m = float(dynamic_graze_buffer_m)
         self.max_iters = int(max_iters)
         self.use_observed_state = use_observed_state
 
@@ -2378,52 +2441,102 @@ class BatchSoftCBFShield:
           min_{u in U} 0.5*(u - u_nom)^T Q (u - u_nom) + 0.5*sum_m p_m * max(0, a_m^T u - b_m)^2
         Returns: (u_safe (B, 2), slack_sq_sum (B,), intervened (B,) bool)
         """
-        u_nom = torch.nan_to_num(u_nom, nan=0.0, posinf=self.v_max, neginf=self.v_min)
-        v_lo = (
+        v_lo_raw = (
             v_min_batch.to(dtype=u_nom.dtype, device=u_nom.device)
             if v_min_batch is not None
             else torch.full((u_nom.shape[0],), self.v_min, dtype=u_nom.dtype, device=u_nom.device)
         )
-        v_hi = torch.full_like(v_lo, self.v_max)
-        u0_v = torch.minimum(torch.maximum(u_nom[:, 0], v_lo), v_hi)
-        u0_w = torch.clamp(u_nom[:, 1], -self.w_max, self.w_max)
+        v_hi_raw = torch.full_like(v_lo_raw, self.v_max)
+        w_max_ok = math.isfinite(self.w_max) and (self.w_max >= 0.0)
+        q_ok = (
+            math.isfinite(self.w_v)
+            and (self.w_v > 0.0)
+            and math.isfinite(self.w_w)
+            and (self.w_w > 0.0)
+        )
+        u_nom_ok = torch.isfinite(u_nom).all(dim=1)
+        bounds_ok = torch.isfinite(v_lo_raw) & torch.isfinite(v_hi_raw) & (v_lo_raw <= v_hi_raw)
+        if not w_max_ok:
+            bounds_ok = torch.zeros_like(bounds_ok)
+        cons_ok = (
+            torch.isfinite(a_v)
+            & torch.isfinite(a_w)
+            & torch.isfinite(b_rhs)
+            & torch.isfinite(p_wt)
+            & (p_wt >= 0.0)
+        ).all(dim=1)
+        batch_valid = u_nom_ok & bounds_ok & cons_ok
+        if not q_ok:
+            batch_valid = torch.zeros_like(batch_valid)
+
+        # Sanitize working tensors for vectorized arithmetic; invalid envs receive fail-safe stop at return
+        u_nom_safe = torch.nan_to_num(u_nom, nan=0.0, posinf=0.0, neginf=0.0)
+        v_lo = torch.nan_to_num(v_lo_raw, nan=0.0, posinf=0.0, neginf=0.0)
+        v_hi = torch.maximum(v_lo, torch.nan_to_num(v_hi_raw, nan=0.0, posinf=0.0, neginf=0.0))
+        w_lim = self.w_max if w_max_ok else 0.0
+        a_v_s = torch.nan_to_num(a_v, nan=0.0, posinf=0.0, neginf=0.0)
+        a_w_s = torch.nan_to_num(a_w, nan=0.0, posinf=0.0, neginf=0.0)
+        b_rhs_s = torch.nan_to_num(b_rhs, nan=0.0, posinf=0.0, neginf=0.0)
+        p_wt_s = torch.where(batch_valid[:, None], torch.nan_to_num(p_wt, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+
+        # Keep true (unclipped) u_nom as QP objective center (matches Stage 2 cbf_safety_shield.py)
+        un_v = u_nom_safe[:, 0]
+        un_w = u_nom_safe[:, 1]
+        u0_v = torch.minimum(torch.maximum(un_v, v_lo), v_hi)
+        u0_w = torch.clamp(un_w, -w_lim, w_lim)
         uv = u0_v.clone()
         uw = u0_w.clone()
 
+        v_deg = (v_hi - v_lo) <= 1e-9
+        w_deg = (2.0 * w_lim) <= 1e-9
+
         def _obj(v_cur: torch.Tensor, w_cur: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-            res = a_v * v_cur[:, None] + a_w * w_cur[:, None] - b_rhs
-            viol = torch.where(p_wt > 0.0, torch.clamp(res, min=0.0), 0.0)
+            res = a_v_s * v_cur[:, None] + a_w_s * w_cur[:, None] - b_rhs_s
+            viol = torch.where(p_wt_s > 0.0, torch.clamp(res, min=0.0), 0.0)
             phi = (
-                0.5 * self.w_v * (v_cur - u0_v) ** 2
-                + 0.5 * self.w_w * (w_cur - u0_w) ** 2
-                + 0.5 * (p_wt * viol * viol).sum(dim=1)
+                0.5 * self.w_v * (v_cur - un_v) ** 2
+                + 0.5 * self.w_w * (w_cur - un_w) ** 2
+                + 0.5 * (p_wt_s * viol * viol).sum(dim=1)
             )
             return phi, viol
 
         phi_cur, viol_cur = _obj(uv, uw)
-        if float(viol_cur.max().item()) <= 1e-7:
-            intervened = (u0_v - u_nom[:, 0]).abs() + (u0_w - u_nom[:, 1]).abs() > 1e-6
+        fast_ok = batch_valid.all() & torch.isfinite(phi_cur).all()
+        if viol_cur.numel() > 0:
+            fast_ok = fast_ok & (viol_cur.max() <= 1e-7)
+        if bool(fast_ok):
+            intervened = (u0_v - un_v).abs() + (u0_w - un_w).abs() > 1e-6
             return torch.stack([uv, uw], dim=-1), torch.zeros_like(uv), intervened
 
         for _ in range(self.max_iters):
-            act = (viol_cur > 0.0) & (p_wt > 0.0)
-            pw_act = torch.where(act, p_wt, 0.0)
-            gv = self.w_v * (uv - u0_v) + (pw_act * viol_cur * a_v).sum(dim=1)
-            gw = self.w_w * (uw - u0_w) + (pw_act * viol_cur * a_w).sum(dim=1)
+            act = (viol_cur > 0.0) & (p_wt_s > 0.0)
+            pw_act = torch.where(act, p_wt_s, 0.0)
+            gv = self.w_v * (uv - un_v) + (pw_act * viol_cur * a_v_s).sum(dim=1)
+            gw = self.w_w * (uw - un_w) + (pw_act * viol_cur * a_w_s).sum(dim=1)
+
+            h00 = self.w_v + (pw_act * a_v_s * a_v_s).sum(dim=1) + 1e-9
+            h01 = (pw_act * a_v_s * a_w_s).sum(dim=1)
+            h11 = self.w_w + (pw_act * a_w_s * a_w_s).sum(dim=1) + 1e-9
+
+            iter_ok = (
+                torch.isfinite(phi_cur)
+                & torch.isfinite(gv)
+                & torch.isfinite(gw)
+                & torch.isfinite(h00)
+                & torch.isfinite(h01)
+                & torch.isfinite(h11)
+            )
+            batch_valid = batch_valid & iter_ok
 
             # Projected-gradient KKT residual check
             pg_v = uv - torch.minimum(torch.maximum(uv - gv * 1e-3, v_lo), v_hi)
-            pg_w = uw - torch.clamp(uw - gw * 1e-3, -self.w_max, self.w_max)
-            active_env = (pg_v * pg_v + pg_w * pg_w) > 1e-16
+            pg_w = uw - torch.clamp(uw - gw * 1e-3, -w_lim, w_lim)
+            active_env = batch_valid & ((pg_v * pg_v + pg_w * pg_w) > 1e-16)
             if not bool(active_env.any()):
                 break
 
-            h00 = self.w_v + (pw_act * a_v * a_v).sum(dim=1) + 1e-9
-            h01 = (pw_act * a_v * a_w).sum(dim=1)
-            h11 = self.w_w + (pw_act * a_w * a_w).sum(dim=1) + 1e-9
-
-            fix_v = ((uv <= v_lo + 1e-9) & (gv > 0.0)) | ((uv >= self.v_max - 1e-9) & (gv < 0.0))
-            fix_w = ((uw <= -self.w_max + 1e-9) & (gw > 0.0)) | ((uw >= self.w_max - 1e-9) & (gw < 0.0))
+            fix_v = v_deg | ((uv <= v_lo + 1e-9) & (gv > 0.0)) | ((uv >= v_hi - 1e-9) & (gv < 0.0))
+            fix_w = w_deg | ((uw <= -w_lim + 1e-9) & (gw > 0.0)) | ((uw >= w_lim - 1e-9) & (gw < 0.0))
 
             det = torch.clamp(h00 * h11 - h01 * h01, min=1e-12)
             dv_full = -(h11 * gv - h01 * gw) / det
@@ -2431,6 +2544,9 @@ class BatchSoftCBFShield:
 
             dv = torch.where(fix_v, 0.0, torch.where(fix_w, -gv / h00, dv_full))
             dw = torch.where(fix_w, 0.0, torch.where(fix_v, -gw / h11, dw_full))
+            step_ok = torch.isfinite(dv) & torch.isfinite(dw)
+            batch_valid = batch_valid & step_ok
+            active_env = active_env & step_ok
             dv = torch.where(active_env, dv, 0.0)
             dw = torch.where(active_env, dw, 0.0)
 
@@ -2440,26 +2556,32 @@ class BatchSoftCBFShield:
             best_w = uw
             best_phi = phi_cur
             best_viol = viol_cur
-            for step_sz in (1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125):
+            step_sz = 1.0
+            for _ in range(24):
                 cand_v = torch.minimum(torch.maximum(uv + step_sz * dv, v_lo), v_hi)
-                cand_w = torch.clamp(uw + step_sz * dw, -self.w_max, self.w_max)
+                cand_w = torch.clamp(uw + step_sz * dw, -w_lim, w_lim)
                 cand_phi, cand_viol = _obj(cand_v, cand_w)
-                imp = active_env & (~accepted) & (cand_phi < best_phi - 1e-10)
-                if bool(imp.any()):
-                    best_v = torch.where(imp, cand_v, best_v)
-                    best_w = torch.where(imp, cand_w, best_w)
-                    best_phi = torch.where(imp, cand_phi, best_phi)
-                    best_viol = torch.where(imp[:, None], cand_viol, best_viol)
-                    accepted |= imp
+                imp = active_env & (~accepted) & torch.isfinite(cand_phi) & (cand_phi < best_phi - 1e-10)
+                best_v = torch.where(imp, cand_v, best_v)
+                best_w = torch.where(imp, cand_w, best_w)
+                best_phi = torch.where(imp, cand_phi, best_phi)
+                best_viol = torch.where(imp[:, None], cand_viol, best_viol)
+                accepted |= imp
                 if bool((accepted | (~active_env)).all()):
                     break
+                step_sz *= 0.5
             if not bool(accepted.any()):
                 break
             uv, uw, phi_cur, viol_cur = best_v, best_w, best_phi, best_viol
 
-        slack_sq_sum = (viol_cur * viol_cur).sum(dim=1)
+        # Fail-safe stop for any env with invalid inputs, inverted bounds, or numerical overflow
+        v_stop = torch.where(bounds_ok, torch.minimum(torch.maximum(torch.zeros_like(v_lo), v_lo), v_hi), 0.0)
+        w_stop = torch.zeros_like(v_stop)
+        uv = torch.where(batch_valid, uv, v_stop)
+        uw = torch.where(batch_valid, uw, w_stop)
+        slack_sq_sum = torch.where(batch_valid, (viol_cur * viol_cur).sum(dim=1), 0.0)
         u_safe = torch.stack([uv, uw], dim=-1)
-        intervened = ((u_safe - u_nom).abs().sum(dim=-1) > 1e-4)
+        intervened = (~batch_valid) | ((u_safe - u_nom_safe).abs().sum(dim=-1) > 1e-4)
         return u_safe, slack_sq_sum, intervened
 
     @torch.no_grad()
@@ -2486,13 +2608,38 @@ class BatchSoftCBFShield:
             else (bool(self.use_observed_state) if self.use_observed_state is not None else (env.mode == "train"))
         )
 
-        # 1) Nearest K LiDAR points in ego frame
+        # 1) Spatially voxel-downsampled nearest K LiDAR points in ego frame (mirrors voxel_downsample_nearest_2circle)
         ranges = env._last_lidar_ranges  # (B, 72)
-        k_lid = min(self.lidar_max_points, ranges.shape[1])
-        top_r, top_idx = torch.topk(ranges, k=k_lid, dim=1, largest=False)
-        lid_valid = top_r < (MAX_RANGE_M - 0.15)
-        lid_x = top_r * env.ray_cos_local[top_idx]
-        lid_y = top_r * env.ray_sin_local[top_idx]
+        n_rays = ranges.shape[1]
+        k_lid = min(self.lidar_max_points, n_rays)
+        all_lid_x = ranges * env.ray_cos_local[None, :]
+        all_lid_y = ranges * env.ray_sin_local[None, :]
+        ray_valid = (ranges < (MAX_RANGE_M - 0.15)) & (ranges > 1e-4)
+        d2_min_ray = torch.minimum(
+            (all_lid_x - self.l_f) ** 2 + all_lid_y ** 2,
+            (all_lid_x + self.l_r) ** 2 + all_lid_y ** 2,
+        )
+        d2_sort = torch.where(ray_valid, d2_min_ray, torch.full_like(d2_min_ray, 1e9))
+        ray_order = torch.argsort(d2_sort, dim=1)
+        ord_x = torch.gather(all_lid_x, 1, ray_order)
+        ord_y = torch.gather(all_lid_y, 1, ray_order)
+        ord_d2 = torch.gather(d2_sort, 1, ray_order)
+        ord_valid = torch.gather(ray_valid, 1, ray_order)
+        vx_key = torch.floor(ord_x / self.lidar_voxel_size).to(torch.int64)
+        vy_key = torch.floor(ord_y / self.lidar_voxel_size).to(torch.int64)
+        vox_key = vx_key * 2097152 + vy_key
+        same_vox = vox_key[:, :, None] == vox_key[:, None, :]
+        earlier_mask = torch.tril(
+            torch.ones((n_rays, n_rays), dtype=torch.bool, device=dev),
+            diagonal=-1,
+        )[None, :, :]
+        is_vox_dup = (same_vox & earlier_mask).any(dim=2)
+        keep_vox = ord_valid & (~is_vox_dup)
+        vox_score = torch.where(keep_vox, ord_d2, torch.full_like(ord_d2, 1e9))
+        _, sel_ord_idx = torch.topk(vox_score, k=k_lid, dim=1, largest=False)
+        lid_valid = torch.gather(keep_vox, 1, sel_ord_idx)
+        lid_x = torch.gather(ord_x, 1, sel_ord_idx)
+        lid_y = torch.gather(ord_y, 1, sel_ord_idx)
         lid_r = torch.full_like(lid_x, self.r_circle + 0.015 + 0.020)  # 0.133m
         lid_vx = torch.zeros_like(lid_x)
         lid_vy = torch.zeros_like(lid_x)
@@ -2500,6 +2647,8 @@ class BatchSoftCBFShield:
         lid_p = torch.where(lid_valid, self.p_static, 0.0)
         lid_aomax = torch.zeros_like(lid_x)
         lid_is_gas = torch.zeros_like(lid_valid)
+        lid_deep_r = torch.zeros_like(lid_x)
+        lid_max_range = torch.full_like(lid_x, 1.20)
 
         # 2) Dynamic cylinders in ego frame (delayed/confirmed tracker estimate under Ch3 DR when use_observed_state=True)
         if eff_use_obs and env.enable_ch3_dr:
@@ -2532,6 +2681,8 @@ class BatchSoftCBFShield:
         dyn_p = torch.where(dyn_act, self.p_dyn, 0.0)
         dyn_aomax = torch.full_like(dyn_x, self.dyn_max_accel)
         dyn_is_gas = torch.zeros_like(dyn_act)
+        dyn_deep_r = torch.zeros_like(dyn_x)
+        dyn_max_range = torch.full_like(dyn_x, 2.20)
 
         # 3) Ch1 Low obstacles in ego frame (delayed/noisy detections when use_observed_state=True & enable_semantic_noise)
         if eff_use_obs and env.enable_semantic_noise and env.use_semantic_channels:
@@ -2555,18 +2706,24 @@ class BatchSoftCBFShield:
         low_p = torch.where(low_vis_mask, self.p_static, 0.0)
         low_aomax = torch.zeros_like(low_x)
         low_is_gas = torch.zeros_like(env.low_obs_active)
+        low_deep_r = torch.zeros_like(low_x)
+        low_max_range = torch.full_like(low_x, 1.50)
 
         # 4) Ch2 Gas / Survivor hazards in ego frame (delayed/noisy detections when use_observed_state=True & enable_semantic_noise)
         if eff_use_obs and env.enable_semantic_noise and env.use_semantic_channels:
             h_wx = env._obs_haz_state[:, :, 0]
             h_wy = env._obs_haz_state[:, :, 1]
-            h_rc = torch.clamp(env._obs_haz_state[:, :, 2], min=0.15)
+            h_rc = torch.clamp(env._obs_haz_state[:, :, 2], min=0.0)
             haz_vis_mask = env._obs_haz_state[:, :, 3] > 0.5
         else:
             h_wx = env.hazard_zones[:, :, 0]
             h_wy = env.hazard_zones[:, :, 1]
-            h_rc = torch.clamp(env.hazard_zones[:, :, 2], min=0.15)
-            haz_vis_mask = env.hazard_active & (~env.modality_dropped[:, None])
+            h_rc = torch.clamp(env.hazard_zones[:, :, 2], min=0.0)
+            if env.ch2_clean_env_frac > 0.0:
+                haz_not_dropped = (~(env.modality_dropped & (~env._clean_ch2_env_mask)))[:, None]
+            else:
+                haz_not_dropped = (~env.modality_dropped)[:, None]
+            haz_vis_mask = env.hazard_active & haz_not_dropped
         dx_h = h_wx - env.rx[:, None]
         dy_h = h_wy - env.ry[:, None]
         haz_x = c * dx_h + s * dy_h
@@ -2577,7 +2734,13 @@ class BatchSoftCBFShield:
         haz_alpha = torch.full_like(haz_x, self.alpha_gas_dt)
         haz_p = torch.where(haz_vis_mask, self.p_gas, 0.0)
         haz_aomax = torch.zeros_like(haz_x)
-        haz_is_gas = torch.ones_like(env.hazard_active)
+        # Only GAS_HAZARD (kind == 0.0) is eligible for deep-interior exemption; survivor zones (kind == 1.0) retain CBF
+        haz_is_gas = env.hazard_zones[:, :, 3] < 0.5
+        haz_deep_r = torch.minimum(
+            0.75 * h_rc,
+            torch.maximum(0.50 * h_rc, h_rc - self.r_circle - 0.05),
+        )
+        haz_max_range = torch.full_like(haz_x, 1.50)
 
         # Concatenate all obstacle sources along M_obs dimension
         ox = torch.cat([lid_x, dyn_x, low_x, haz_x], dim=1)
@@ -2589,6 +2752,8 @@ class BatchSoftCBFShield:
         p_obs = torch.cat([lid_p, dyn_p, low_p, haz_p], dim=1)
         aomax = torch.cat([lid_aomax, dyn_aomax, low_aomax, haz_aomax], dim=1)
         is_gas = torch.cat([lid_is_gas, dyn_is_gas, low_is_gas, haz_is_gas], dim=1)
+        deep_gas_r_all = torch.cat([lid_deep_r, dyn_deep_r, low_deep_r, haz_deep_r], dim=1)
+        max_range_obs = torch.cat([lid_max_range, dyn_max_range, low_max_range, haz_max_range], dim=1)
         is_dyn = torch.cat(
             [
                 torch.zeros_like(lid_valid),
@@ -2625,7 +2790,7 @@ class BatchSoftCBFShield:
             & (exit_align_all > 0.20)
         )
         v_min_batch: Optional[torch.Tensor] = None
-        if self.v_min < 0.0 and bool(lat_exit_mask.any()):
+        if self.v_min < 0.0:
             lat_pullback = lat_exit_mask.any(dim=1)
             v_min_batch = torch.where(
                 lat_pullback,
@@ -2663,11 +2828,18 @@ class BatchSoftCBFShield:
                 abs(self.v_max * self.w_max) + abs(l_k) * (self.w_max * self.w_max) + aomax
             ) * self.dt
             eps_slip = 2.0 * dist * self.slip_margin_v
-            b_k = alp * h - 2.0 * (dpx * ovx + dpy * ovy) - eps_slip - eps_inter
-            # Deactivate distant (> rsafe + 1.2m) or inside-Ch2 (h < 0) constraints
-            near_m = dist <= (rsafe + 1.20)
-            gas_exempt = is_gas & (h < 0.0)
-            p_k = torch.where(near_m & (~gas_exempt), p_obs, 0.0)
+            eps_tot = eps_slip + eps_inter
+            # Dynamic grazing guard floor (mirrors Stage 2 cbf_safety_shield.py)
+            v_rel_cap = self.v_max + abs(l_k) * self.w_max + self.dyn_max_accel * self.dt
+            eps_dyn_floor = v_rel_cap * self.dt + self.dynamic_graze_buffer_m
+            eps_tot = torch.where(is_dyn, torch.clamp(eps_tot, min=eps_dyn_floor), eps_tot)
+            b_k = alp * h - 2.0 * (dpx * ovx + dpy * ovy) - eps_tot
+            # Per-category active range cap (static=1.20m, Ch1/Ch2=1.50m, dynamic=2.20m)
+            # and deep-interior gas exemption only (survivor zones & outer padding retain CBF)
+            near_m = dist <= (rsafe + max_range_obs)
+            gas_exempt = is_gas & (h < 0.0) & (dist_c_all < deep_gas_r_all)
+            p_base = p_obs * self.front_circle_priority if (k_idx == 0 and self.front_circle_priority != 1.0) else p_obs
+            p_k = torch.where(near_m & (~gas_exempt), p_base, 0.0)
             av_list.append(av_k)
             aw_list.append(aw_k)
             b_list.append(b_k)
