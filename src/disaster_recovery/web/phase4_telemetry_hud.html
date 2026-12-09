@@ -762,7 +762,8 @@
         steps: [0, 1, 2, 3, 4].map(i => document.getElementById(`step-${i}`))
       };
 
-      const ctx = dom.canvas.getContext('2d');
+      // 맵 canvas는 CPU 렌더링: 브라우저 GPU canvas에서 패널 전체가 까맣게 남는 현상 회피
+      const ctx = dom.canvas.getContext('2d', { willReadFrequently: true });
       const yCtx = dom.yoloCanvas.getContext('2d');
       const sCtx = dom.spark.getContext('2d');
 
