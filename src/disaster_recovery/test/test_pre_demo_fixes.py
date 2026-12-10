@@ -4,6 +4,9 @@ and cbf_safety_shield.py."""
 
 import collections
 import math
+from pathlib import Path
+import runpy
+import sys
 import types
 import numpy as np
 import pytest
@@ -308,6 +311,28 @@ def test_open_room_single_wall_rotates_instead_of_deadend_reverse():
     assert w_cmd < 0.0, f"Expected CW turn away from left wall (w < 0), got w={w_cmd:.3f}"
 
 
+@pytest.mark.parametrize("left,right,sign", [(0.15, 0.25, 1), (0.25, 0.15, -1)])
+@pytest.mark.parametrize("mode", ["escape", "astar_failed", "track_subgoal"])
+def test_deadend_reverse_steering(mode, left, right, sign):
+    planner = ProposedRecoveryPlanner()
+    common = dict(rx=0.0, ry=0.0, rth=0.0, v_max=0.12, w_max=0.45,
+                  front_min=0.16, rear_min=1.0, eff_left=left, eff_right=right)
+    wp = Waypoint(-1.0, 0.0, 0.0)
+    if mode == "escape":
+        result = planner._step_escape(**common, waypoint_stack=[wp], now_sec=0.1,
+                                      applied_v=None, applied_w=None, side_min=min(left, right))
+    elif mode == "astar_failed":
+        result = planner._step_astar_failed(**common, now_sec=0.1, left_min=left, right_min=right,
+                                            wp_list=[wp], allow_shortcuts=False)
+    else:
+        result = planner._step_track_subgoal(**common, left_min=left, right_min=right,
+                                             sub_x=wp.x, sub_y=wp.y)
+    tag, v, w, _ = result
+    assert tag == "ESCAPE"
+    assert v < 0.0
+    assert sign * w > 0.0
+
+
 def test_inplace_rotation_preserves_top_waypoint_theta_for_icp():
     """Pure in-place 360 spin must neither grow waypoint_stack nor mutate waypoint_stack[-1].theta."""
     ctrl = _make_bare_controller()
@@ -321,6 +346,8 @@ def test_inplace_rotation_preserves_top_waypoint_theta_for_icp():
 
     for deg in range(15, 375, 15):
         ctrl.cb_odometry(_odom_msg(0.4, 0.0, math.radians(deg)))
+        assert ctrl.waypoint_stack[-1].theta == pytest.approx(0.0, abs=1e-6)
+        assert ctrl.waypoint_stack[-1].scan_pts is fake_scan
 
     assert len(ctrl.waypoint_stack) == 2
     assert ctrl.waypoint_stack[-1].theta == pytest.approx(0.0, abs=1e-6)
@@ -346,6 +373,34 @@ def test_record_los_clear_fails_closed_without_sensor_and_blocks_thin_wall():
     ctrl.latest_scan_pts = np.array([[0.0, 1.0], [0.0, -1.0]], dtype=np.float32)
     ctrl.latest_raw_ranges = []
     assert ctrl._is_record_los_clear(0.25, 0.0) is False
+
+
+@pytest.mark.parametrize("pose,yaw,clear", [
+    ((0.151, 0.0), 0.0, False),
+    ((0.15, 0.0), 0.0, True),
+    ((0.0, 0.0, -0.251), 0.0, False),
+    ((0.0, 0.0, 0.25), 0.0, True),
+    ((0.0, 0.0, math.pi - 0.05), -math.pi + 0.05, True),
+])
+def test_record_los_scan_pose_without_grid(pose, yaw, clear):
+    ctrl = _make_bare_controller()
+    ctrl.current_x = ctrl.current_y = 0.0
+    ctrl.current_theta = yaw
+    ctrl.latest_scan_pose = pose
+    ctrl.latest_scan_pts = np.array([[1.0, 0.0]])
+    assert ctrl._is_record_los_clear(0.25 * math.cos(yaw), 0.25 * math.sin(yaw)) is clear
+
+
+@pytest.mark.parametrize("ranges,clear", [
+    (None, False), ([], False), ([np.inf, 1.0], True),
+    ([0.15, np.inf], False), ([np.nan, np.inf], False),
+])
+def test_record_los_raw_array_without_grid(ranges, clear):
+    ctrl = _make_bare_controller()
+    ctrl.current_x = ctrl.current_y = ctrl.current_theta = 0.0
+    ctrl.latest_scan_pts = np.array([[0.0, 1.0]])
+    ctrl.latest_raw_ranges = np.asarray(ranges) if ranges is not None else None
+    assert ctrl._is_record_los_clear(0.25, 0.0) is clear
 
 
 # ---------------------------------------------------------------------------
@@ -515,6 +570,57 @@ def test_scan_stale_method_a_guard_halts_on_frozen_scan_and_passes_fresh():
         c = _make_watchdog_ctrl(stamp)
         assert c._tick_method_a_input_guard() is False, stamp
         assert c.stop_robot.box["calls"] == 0, stamp
+
+
+def test_wasd_cruise_refreshes_remote_command_until_link_loss(monkeypatch):
+    # Replace the ROS transport only. Exercise both endpoints and the real watchdog.
+    def twist():
+        return types.SimpleNamespace(linear=types.SimpleNamespace(x=0.0), angular=types.SimpleNamespace(z=0.0))
+
+    for name, module in {
+        "rclpy": types.ModuleType("rclpy"),
+        "rclpy.node": types.SimpleNamespace(Node=object),
+        "geometry_msgs.msg": types.SimpleNamespace(Twist=twist),
+        "std_msgs.msg": types.SimpleNamespace(Header=types.SimpleNamespace),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "0")
+    script = Path(__file__).resolve().parents[3] / "scripts" / "host" / "wasd_teleop.py"
+    cls = runpy.run_path(str(script))["WASDTeleopNode"]
+    node = cls.__new__(cls)
+    ctrl = _make_teleop_watchdog_ctrl(nonzero=False, rx_sec=None)
+    forwarded = []
+    direct = []
+    ctrl.pub_cmd_vel = types.SimpleNamespace(publish=forwarded.append)
+    node.pub_remote = types.SimpleNamespace(publish=ctrl.cb_remote_teleop)
+    node.pub_direct = types.SimpleNamespace(publish=direct.append)
+    node.pub_heartbeat = types.SimpleNamespace(publish=lambda hdr: None)
+    node.get_clock = lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: None))
+    node.cruise = node.heartbeat_active = True
+    node.hb_seq = 0
+    ctrl.get_clock = _clock_at(0.0)
+    node.set_vel(0.14, -0.2, "cruise")
+    for tick in range(1, 21):
+        now = tick / 10
+        ctrl.get_clock = _clock_at(now)
+        node._on_heartbeat_tick()
+        assert not ctrl._tick_teleop_watchdog(_FakeTime(now), 0.0)
+    assert (forwarded[-1].linear.x, forwarded[-1].angular.z) == (0.14, -0.2)
+    assert len(direct) == 1  # Periodic refreshes go through the controller's arbitration.
+
+    for cruise, link_active in [(False, True), (True, False)]:
+        node.cruise, node.heartbeat_active = cruise, link_active
+        count = len(forwarded)
+        node._on_heartbeat_tick()
+        assert len(forwarded) == count
+    node.cruise = node.heartbeat_active = True
+
+    # Dropping remote commands must halt even while heartbeat continues.
+    node.pub_remote = types.SimpleNamespace(publish=lambda msg: None)
+    node._on_heartbeat_tick()
+    assert ctrl._tick_teleop_watchdog(_FakeTime(3.01), 0.0)
+    assert ctrl.stop_robot.box["calls"] == 1
 
 
 def test_teleop_deadman_halts_after_nonzero_command_goes_silent():

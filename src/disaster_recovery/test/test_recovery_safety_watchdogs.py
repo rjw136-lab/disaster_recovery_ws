@@ -301,7 +301,7 @@ def test_reset_trial_runtime_state_clears_despike_snapshot_and_teleop_tracking()
 
 
 def test_timeout_constants_pin_the_wasd_publish_window():
-    # wasd_teleop's only fixed publish-related window is AUTO_STOP_TIMEOUT = 0.50 s
+    # wasd_teleop releases non-cruise commands after AUTO_STOP_TIMEOUT = 0.50 s
     # (scripts/host/wasd_teleop.py); the dead-man must sit strictly above it.
     assert TELEOP_DEADMAN_TIMEOUT_S > 0.50
     assert SCAN_STALE_TIMEOUT_S == 0.5

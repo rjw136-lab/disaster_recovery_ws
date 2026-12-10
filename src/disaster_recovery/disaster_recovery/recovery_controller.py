@@ -98,9 +98,7 @@ DESPIKE_MAX_SCAN_DT_S = 0.5
 # H-1: /scan freshness watchdog. A frozen /scan (driver hang, DDS starvation) must not keep a backtracking pass
 # driving on stale ranges. 0.5 s matches DESPIKE_MAX_SCAN_DT_S and spans several LDS-01 scan periods (5-10 Hz).
 SCAN_STALE_TIMEOUT_S = 0.5
-# H-2: teleop dead-man. wasd_teleop publishes Twist only on key events (scripts/host/wasd_teleop.py publish_cmd),
-# so its only fixed publish-related window is AUTO_STOP_TIMEOUT = 0.50 s (key release -> zero publish). 1.0 s sits
-# strictly above that, so a non-cruise key release disarms the dead-man before it can fire.
+# H-2: cruise refreshes /cmd_vel_remote every 0.10 s. With cruise off, key release sends zero after 0.50 s.
 TELEOP_DEADMAN_TIMEOUT_S = 1.0
 
 
@@ -1146,7 +1144,11 @@ class RecoveryController(Node):
         has_scan = scan_pts is not None and len(scan_pts) > 0
         scan_pose = getattr(self, "latest_scan_pose", None)
         if has_scan and scan_pose is not None:
-            if math.hypot(float(scan_pose[0]) - float(self.current_x), float(scan_pose[1]) - float(self.current_y)) > 0.15:
+            if math.hypot(
+                float(scan_pose[0]) - float(self.current_x), float(scan_pose[1]) - float(self.current_y)
+            ) > 0.15:
+                has_scan = False
+            elif len(scan_pose) >= 3 and abs(normalize_angle(float(scan_pose[2]) - float(self.current_theta))) > 0.25:
                 has_scan = False
 
         # Fail-closed when neither occupancy grid nor LiDAR scan evidence is available
@@ -1186,12 +1188,15 @@ class RecoveryController(Node):
             elif not has_grid:
                 # No hit inside +/-12 deg cone and no initialized grid: allow only if raw_ranges confirms open rays
                 raw_ranges = getattr(self, "latest_raw_ranges", None)
-                if not raw_ranges:
+                if raw_ranges is None or len(raw_ranges) == 0:
                     return False
                 n_r = len(raw_ranges)
                 a_min = float(getattr(self, "latest_scan_angle_min", 0.0))
                 a_inc_raw = getattr(self, "latest_scan_angle_increment", None)
-                a_inc = float(a_inc_raw) if (a_inc_raw is not None and float(a_inc_raw) != 0.0) else (2.0 * math.pi / float(max(1, n_r)))
+                a_inc = (
+                    float(a_inc_raw) if a_inc_raw is not None and float(a_inc_raw) != 0.0
+                    else 2.0 * math.pi / float(max(1, n_r))
+                )
                 r_arr = np.asarray(raw_ranges, dtype=np.float32)
                 r_angs = a_min + np.arange(n_r, dtype=np.float32) * a_inc
                 cone_raw = np.abs(normalize_angles(r_angs - bearing)) <= math.radians(12.0)

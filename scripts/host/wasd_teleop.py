@@ -34,22 +34,18 @@ import select
 import termios
 import tty
 
-# Enforce ROS 2 localhost only to match sim.py and prevent network drop
-os.environ["ROS_LOCALHOST_ONLY"] = "1"
-os.environ["ROS_DOMAIN_ID"] = "0"
-
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import Header
 
 # ANSI Styling
-C_RESET   = "\033[0m"
-C_BOLD    = "\033[1m"
-C_GREEN   = "\033[32m"
-C_YELLOW  = "\033[33m"
-C_RED     = "\033[31m"
-C_CYAN    = "\033[36m"
+C_RESET = "\033[0m"
+C_BOLD = "\033[1m"
+C_GREEN = "\033[32m"
+C_YELLOW = "\033[33m"
+C_RED = "\033[31m"
+C_CYAN = "\033[36m"
 C_MAGENTA = "\033[35m"
 C_BG_BLUE = "\033[44m"
 
@@ -130,6 +126,8 @@ class WASDTeleopNode(Node):
             hdr.frame_id = f"wasd_teleop_hb_{self.hb_seq}"
             self.pub_heartbeat.publish(hdr)
             self.hb_seq += 1
+            if self.cruise and (self.curr_lin != 0.0 or self.curr_ang != 0.0):
+                self.publish_cmd(direct=False)
 
     def set_vel(self, lin, ang, state_desc):
         self.curr_lin = max(-BURGER_MAX_LIN, min(BURGER_MAX_LIN, lin))
@@ -144,12 +142,13 @@ class WASDTeleopNode(Node):
         self.state_text = state_desc
         self.publish_cmd()
 
-    def publish_cmd(self):
+    def publish_cmd(self, *, direct=True):
         msg = Twist()
         msg.linear.x = float(self.curr_lin)
         msg.angular.z = float(self.curr_ang)
-        # Publish to both Gazebo direct actuator and Watchdog remote arbitration
-        self.pub_direct.publish(msg)
+        # Periodic cruise commands must pass through the remote watchdog.
+        if direct:
+            self.pub_direct.publish(msg)
         self.pub_remote.publish(msg)
 
     def check_auto_stop(self):
@@ -171,6 +170,9 @@ def main():
     old_settings = termios.tcgetattr(sys.stdin)
     tty.setcbreak(sys.stdin.fileno())
 
+    # Enforce ROS 2 localhost only to match sim.py and prevent network drop
+    os.environ["ROS_LOCALHOST_ONLY"] = "1"
+    os.environ["ROS_DOMAIN_ID"] = "0"
     rclpy.init()
     node = WASDTeleopNode(target_topic=topic_name)
 
