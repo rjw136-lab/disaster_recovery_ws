@@ -4,43 +4,21 @@
 
 ## 1. 다중 터미널 실행 시퀀스 (Execution Sequence)
 
-시스템 구동 전 Host PC와 Raspberry Pi 4가 동일한 사설 무선 공유기(192.168.0.x)에 연결되어 있고, `ROS_DOMAIN_ID=0`이 등록되었는지 확인한다.
+### 1.1 Raspberry Pi 4 온보드 기동
 
-### 1.1 Raspberry Pi 4 (온보드 로봇 본체) 실행
-
-#### [RPi 4 - Terminal 1] 터틀봇3 버거 하드웨어 브링업 (모터 & LDS-01)
-```bash
-export TURTLEBOT3_MODEL=burger
-source /opt/ros/humble/setup.bash
-source ~/turtlebot3_ws/install/setup.bash
-ros2 launch turtlebot3_bringup robot.launch.py
-```
-*동작 검증*: `/odom`, `/scan`, `/tf` 토픽이 정상 발행되는지 확인한다.
-
-#### [RPi 4 - Terminal 2] 카메라 센서 드라이버 구동
+호스트에서 Tailscale SSH로 접속한다.
 
 ```bash
-source /opt/ros/humble/setup.bash
-
-# 방법 1 (권장: camera_ros - 640x480 @ 30 FPS 고속 구동)
-ros2 run camera_ros camera_node --ros-args \
-  -p width:=640 -p height:=480 -p format:=BGR888 \
-  -p FrameDurationLimits:="[33333, 33333]"
-
-# 또는 스크립트 실행:
-bash ~/disaster_recovery_ws/scripts/rpi/start_camera.sh
-
-# 방법 2 (대체: v4l2_camera 사용 시)
-# ros2 run v4l2_camera v4l2_camera_node --ros-args \
-#   -p video_device:="/dev/video0" \
-#   -p image_size:="[640,480]" \
-#   -p pixel_format:="YUYV" \
-#   -p camera_info_url:=file:///home/ubuntu/camera_info.yaml \
-#   -r image_raw:=/camera/image_raw \
-#   -r camera_info:=/camera/camera_info
+ssh lab@100.91.141.24
 ```
-*동작 검증*: `ros2 topic hz /camera/image_raw` 명령으로 약 25~30 Hz 스트리밍을 확인한다.
-`ros-humble-image-transport-plugins`가 설치되어 있으면 `/camera/image_raw/compressed`(JPEG)도 함께 발행되며, Host AI는 기본적으로 이 압축 토픽을 구독한다 (`ros2 topic hz /camera/image_raw/compressed`).
+
+Pi의 저장소 루트에서 다음 명령을 실행한다. 기존 로봇 프로세스를 정리한 뒤 Burger 브링업, 카메라, 복귀 노드를 차례로 기동한다.
+
+```bash
+ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh
+```
+
+[기동 스크립트](../scripts/rpi/start_all.sh)는 원격 모드에서 `~/ros_tailscale.sh`를 읽는다. 카메라 프레임 간격 설정은 100000 μs(10 FPS), JPEG 품질은 40이다. 로컬 모드는 66666 μs(약 15 FPS), 품질 70이다. 기본 실기 프로필은 `robot_onboard_real.launch.py`에 `enable_phase4:=true`를 전달한다. 센서가 발행하는 압축 영상은 `/robot_local/camera/image_raw/compressed`에서 확인한다.
 
 마이크 확인 (AB13X USB 마이크가 card 1, device 0으로 잡혀야 한다):
 ```bash
@@ -48,22 +26,16 @@ arecord -l                                              # card 1: AB13X USB Audi
 arecord -D plughw:1,0 -f S16_LE -r 48000 -c 1 -d 3 test.wav && aplay test.wav
 ```
 
-#### [RPi 4 - Terminal 3] 자율 복귀 및 안전 워치독 패키지 통합 구동
-```bash
-source /opt/ros/humble/setup.bash
-source ~/disaster_recovery_ws/install/setup.bash
-ros2 launch disaster_recovery robot_onboard.launch.py
-```
-*동작 검증*: `recovery_controller`, `aruco_docking`, `gas_sensor_node`, `blackbox_recorder`, `audio_capture_node` 노드가 일괄 초기화되며 대기 상태(`INIT`)로 진입한다. `gas_sensor_node`는 60초 예열 + 5초 기준 측정 후부터 `/gas/level`을 발행하므로, **기동 직후 1분간은 깨끗한 공기에서 대기**한다.
-
 ---
 
 ### 1.2 Host PC (Windows 11 WSL2 관제 스테이션) 실행
 
 #### [Host PC - Terminal 1] Host AI 파이프라인 및 10Hz 하트비트 실행
+
+Pi와 DDS 통신이 설정된 관제 환경에서 빌드한 저장소 루트를 작업 디렉터리로 사용한다.
 ```bash
 source /opt/ros/humble/setup.bash
-source ~/disaster_recovery_ws/install/setup.bash
+source install/setup.bash
 ros2 launch disaster_recovery host_station.launch.py
 ```
 *동작 검증*:
@@ -74,7 +46,7 @@ ros2 launch disaster_recovery host_station.launch.py
 - 주요 launch argument (필요 시):
   ```bash
   ros2 launch disaster_recovery host_station.launch.py \
-    image_topic:=/camera/image_raw use_compressed:=false \   # 원본 영상 사용 시
+    image_topic:=/camera/image_raw use_compressed:=false \
     rotation_angle:=0 show_window:=false use_rviz:=true        # 회전 없음 / 창 끄기 / RViz 동시 실행
   ```
 

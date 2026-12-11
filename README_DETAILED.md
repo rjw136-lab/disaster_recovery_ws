@@ -30,6 +30,13 @@
 > 통신 단절(Heartbeat 3.0 s 타임아웃) 또는 유해 가스(MQ-2 임계치) 발생 시, 외부 관제 없이 Raspberry Pi 4 온보드 연산만으로
 > **LIFO 역추적 · RollingLocalGrid 2D A\* · 4채널 Context-RL ONNX · 2-Circle Soft CBF-QP · 5 Hz 스캔 + 10 Hz 비파괴 외삽 CV+Harmonic IMM · 정적 벽체 조각 공선성 필터 · 2D 시공간 측면 레인 스케줄러 · 순수 관측 2분기 2D LiDAR ICP · Semantic A\* · ArUco 도킹** 을 결합해 베이스캠프로 자율 복귀하는 TurtleBot3 Burger 시스템이다.
 
+**2026-12-11 제어 경로 (`adc2b1c`)**
+
+- **1-A · 원격 속도 명령.** WASD 크루즈에서 heartbeat가 활성 상태이고 속도 명령이 0이 아니면 0.10초마다 `/cmd_vel_remote`로 갱신한다. 원격 명령의 dead-man은 1.0초, 복귀 중 스캔 정체 감시는 0.5초다. [송신 코드](scripts/host/wasd_teleop.py) · [복귀 제어기](src/disaster_recovery/disaster_recovery/recovery_controller.py)
+- **1-B · 경유지 기록과 복귀.** 기록 기준은 0.30 m 이상 이동하거나, 25° 이상 회전하면서 0.12 m 이상 이동하는 것이다. 최근 스캔 자세 차이가 0.05 m·0.25 rad 미만이고 최근접점이 0.15 m 미만일 때, 마지막 기록점까지 시야가 확보되고 이동이 기록 거리 기준의 1.5배 이하면 추가 기록을 억제한다. 짧은 왕복에서는 직전보다 한 단계 앞선 경유지의 0.10 m 안으로 돌아오고 시야가 확보되면 끝점 하나를 제거한다. 출발점은 보존하며 복귀 플래너도 관측된 자유 공간이나 스캔 광선으로 경유지까지의 시야를 확인한다. [복귀 플래너](src/disaster_recovery/disaster_recovery/local_grid_planner.py)
+- **RL · 관측과 충돌 형상.** 절차적 환경의 `real_tb3`는 활성 저상 장애물(Ch1)을 0.22 m, 위험 구역(Ch2)을 0.55 m 반경으로 보고한다. 이는 온보드 검출기의 클래스 설정과 같으며 물리 충돌 계산은 장면의 실제 형상을 사용한다. [절차적 환경](scripts/host/rl_procedural_env.py) · [온보드 설정](src/disaster_recovery/config/onboard_yolo_params.yaml)
+- **CBF · 속도 필터.** 앞 원과 뒤 원의 제약을 한 행렬에 조립한다. PDAS는 각 행의 유효성을 검사하면서 활성 제약을 수집한다. 별도 스캔 자세 없이 같은 각도표를 쓸 때 래치 적용 후 거리 배열의 바이트와 기하 설정이 같으면 정적 스캔 점을 재사용한다. 아래 성능 표의 RPi 4 CBF 지연은 최적화 이전 실측이다. [CBF 구현](src/disaster_recovery/disaster_recovery/cbf_safety_shield.py)
+
 ### 핵심 성과 요약 (Gazebo 11 · ROS 2 Humble 실측)
 
 | 검증 항목 | 핵심 결과 | 비교 기준 및 실시간 지표 |
@@ -38,7 +45,7 @@
 | **Phase 4 100-Trial 동적·강건성 성적** | **`90/100` (`90.0%`)** · 도착 `93/100` (`93.0%`) (최종 안정화; 이 중 강건성 60회는 초기 통합 `gate2` 결과 재사용; 초기 통합 `89/100` · 도착 `94/100`)<br>동적 2대 맵 (40회) **`31/40` (`77.5%`)** (최종 안정화, 충돌 `6/40`; 초기 `30/40`)<br>강건성 3대 맵 (60회) **`59/60` (`98.3%`)** · 충돌 **`0/60`** | Ablation(시공간 OFF: Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성, CBF·`Ch3` 활성) 동적 2대 맵 `7/40` (`17.5%`, 초기 `30/40` 대비 양측 Fisher `p = 3.93×10⁻⁷`, 최종 `31/40` 대비 `p = 1.11×10⁻⁷` [벽체 필터·HOLD 상한 변경 포함]) · Phase 3 Option 2 동적 2대 맵 Sim 단독 `4/20` (`20.0%`, 동일 Sim 트랙 비교 최종 `15/20` `p = 1.23×10⁻³` · 초기 `14/20` `p = 3.64×10⁻³`; Sim+Real-ONNX 탐색적 풀링 최종 `31/40` `p = 5.23×10⁻⁵` · 초기 `30/40` `p = 7.53×10⁻⁵`) · 강건성 3대 맵 Sim 단독 `22/30` (`73.3%`, 동일 Sim 트랙 `29/30` `p = 2.57×10⁻²`; Sim+Real-ONNX 풀링 `59/60` `p = 5.17×10⁻⁴`) · 제어 타이머 `10 Hz` (`ctrl_hz`는 4배 가속 sim의 `/status` wall-clock 수신 간격이며 실제 제어 주기가 아님: 최종 안정화 100회 최소 `11.419 Hz`·CBF 최대 `17.8 ms`, 클린 150회 최소 `3.233 Hz`·`27/150`회 `< 10 Hz`) |
 | **Phase 4 시맨틱 10-Trial 최종 성적** (`enable_semantic_astar_cost:=true`는 Phase 4 두 모드만 적용, Phase 2-B·Phase 3 비교 실행은 기본값 `false`) | **Phase 4 (Sim) `10/10` (`100.0%`)**<br>**Phase 4 (Real-ONNX, Sim 속도 프로파일) `10/10` (`100.0%`)**<br>`low/wall/gas = 0/0/0` · `mq2 = 0` · `max_dyn = 0` | 동일 개선 `out_wps` 하네스 기준 Phase 2-B (시맨틱 미인식) `2/10` (`20.0%`, 개별 비교 양측 Fisher `p = 7.14×10⁻⁴`; Sim+Real `20/20` 통합 탐색적 비교 시 `p = 7.69×10⁻⁶`, 동일 시드 공유), Phase 3 (시맨틱 인식) `10/10` (`100.0%`) · 평균 종말오차 **`3.50-3.54 cm`** · 정적 월드 동적 오탐 **`0건`** |
 | **Phase 4 4-Ch ONNX 경량성 · CBF-QP 지연** | Sim 트랙 `574.2 KB` (x86 `0.091 ms`)<br>Real TB3 트랙 `403.8 KB` (x86 `0.062 ms` / **RPi 4 `2.405 ms`**)<br>CBF-QP **`0.424 ms`** (max `17.8 ms`, i9-10900X 시뮬레이션 호스트 주행 중 측정)<br>CBF-QP 고정 장면 반복 측정 **RPi 4 `1.054 ms`** (같은 장면 i9 `0.258 ms`) | `frozen_residual` 4-Ch (`1120`차원), `Ch1=Ch2=Ch3=0` 비퇴행 `max_abs_diff = 0.0` · **RPi 4 실기 실측** ([`rpi4_onnx_latency_benchmark.json`](benchmark_results/rpi4_onnx_latency_benchmark.json), `onnxruntime 1.19.2`): `threads=1` mean `2.405 ms` / p95 `5.258 ms` / max `29.487 ms` (`10 Hz` 예산 `2.41%`), `threads=4` mean `2.691 ms` / p95 `5.979 ms` · **CBF-QP 고정 장면 반복 측정** ([`rpi4_cbf_qp_latency_benchmark.json`](benchmark_results/rpi4_cbf_qp_latency_benchmark.json), [`host_i9_10900x_cbf_qp_latency_benchmark.json`](benchmark_results/host_i9_10900x_cbf_qp_latency_benchmark.json)): `test_qp_latency_under_025ms` 좁은 복도 장면 1,000회 RPi 4 mean `1.054 ms` / p95 `1.117 ms` / max `1.383 ms` (`10 Hz` 예산 `1.05%`), i9 mean `0.258 ms`, 빈 공간 장면 RPi 4 `0.119 ms` / i9 `0.026 ms` (주행 중 평균 `0.424 ms`와 다른 측정) |
-| **단위 테스트 (핵심 런타임·안전·회귀 20스위트)** | **`394/395 passed`**<br>(전체 35스위트 `575/578 passed`) | ADS1115 `8` · CBF `107/108` (`test_qp_latency_under_025ms` 중앙값 `0.253-0.267 ms`, 예산 `0.25 ms` 경계라 실행마다 통과·실패가 갈림) · DynamicTracker `17` · DynamicTrackerCh3Cache `1` · Hybrid `13` · **LateralStall `57`** · LidarDespike `1` · LocalGrid `40` · **Nonfinite58 `32`** · Phase4회귀 `17` · PolicyInputs `12` · **RealField `9`** · RcAPI `1` · RecoveryMath `1` · **ReviewFixes63 `35`** · S2API `3` · S3API `8` · **ScanRange `10`** · SemCtrl `4` · SemMapper `18` = `394/395` (구버전 학습/환경 테스트 2건 실패 포함 + 온보드 YOLO 9스위트 `130/130` [데이터셋 `25` · 도구 `23` · 3단계 노드 `82`] + 증빙 재작도 2스위트 `6/6` + 스트림 게이트 1스위트 `15/15` + Codex 리뷰 1스위트 `7/7` 포함 전체 `575/578`) |
+| **전체 pytest** | **704 passed, 0 failed** | ROS 2 Humble · `adc2b1c` · 40개 파일 ([재현 명령](#53-docker-전체-테스트)) |
 | *(보조)* **Phase 3 150-Trial 비퇴행 벤치마크** (15대 시나리오 × 10회) | **`96/150` (`64.0%`)** · 도착 `141/150` (`94.0%`) | `phase2b_strict_clean` 엄격 `96/150` (`64.0%`) · 도착 `140/150` (`93.3%`), Baseline `3/150` (`2.0%`), `AUD-01`-`AUD-05` 이상 `0건`, Option 2 ONNX `415.0 KB` (`0.121-0.124 ms`, `max_abs_diff = 0.0`) |
 
 > [!NOTE]
@@ -947,13 +954,15 @@ source install/setup.bash
 
 #### 3) 단계별 수동 실행 및 상태 모니터링
 
+Tailscale에서 `ssh lab@100.91.141.24`로 접속한다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`로 1–3을 함께 기동할 수 있다. 이 스크립트는 기존 프로세스를 정리하고, `~/ros_tailscale.sh`를 읽어 카메라를 10 FPS·JPEG 품질 40으로 설정한 뒤 실기 Phase 4를 실행한다. 아래 표의 카메라 명령은 로컬 링크 설정이다.
+
 | # | 기기 | 명령 |
 | :-: | :--- | :--- |
-| 1 | RPi 4 | `ros2 launch turtlebot3_bringup robot.launch.py` (또는 `bash scripts/rpi/start_all.sh` / `python3 scripts/rpi/start.py`) |
+| 1 | RPi 4 | `ros2 launch turtlebot3_bringup robot.launch.py` |
 | 2 | RPi 4 | `ros2 run camera_ros camera_node --ros-args -p width:=640 -p height:=480 -p format:=BGR888 -p sensor_mode:=1640:1232 -p FrameDurationLimits:="[66666, 66666]" -p jpeg_quality:=70 -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed -p camera_info_url:=file://<ws>/src/disaster_recovery/config/imx219_640x480_fullfov.yaml` (또는 `bash scripts/rpi/start_camera.sh`가 경로 자동 탐색 및 `stream_gate_node` 연동) |
 | 3 | RPi 4 | `ros2 launch disaster_recovery robot_onboard_real.launch.py` (또는 기본 `robot_onboard.launch.py`; 두 launch 모두 `audio_capture_node`·`stream_gate_node` 동시 기동, 단독 실행 시 `ros2 run disaster_recovery stream_gate_node`) |
 | 4 | Host | `ros2 run disaster_recovery web_telemetry_node` (단일 통합 관제 HUD) 또는 `ros2 launch disaster_recovery host_station.launch.py` (`use_rviz:=true` / `use_web_hud:=true`) |
-| 5 | Host | `python3 scripts/host/wasd_teleop.py topic:=/cmd_vel_remote` (또는 `teleop_twist_keyboard --ros-args -r cmd_vel:=/cmd_vel_remote`) |
+| 5 | Host | `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r /cmd_vel:=/cmd_vel_remote` (실기 DDS 환경에서 실행) |
 | 6 | Host | `ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false` + `ros2 run rviz2 rviz2 -d src/disaster_recovery/config/disaster_cartographer.rviz` |
 
 > ⚠ 텔레옵은 반드시 `/cmd_vel_remote`로 리매핑한다. `/cmd_vel` 직접 발행 시 워치독 원격 차단이 무력화된다.
@@ -983,46 +992,25 @@ ros2 topic echo /disaster/audio_alert
 
 </details>
 
-### 5.3 단위 테스트 (핵심 20스위트 `394/395 passed` / 전체 35스위트 `575/578 passed`)
+### 5.3 Docker 전체 테스트
+
+호스트에서 아래 명령을 실행한다. 저장소 루트에서 수집하므로 `scripts/host`의 테스트도 포함한다. 소스는 컨테이너의 `/ws/disaster_recovery_ws`에 있고, 호스트 `/home/jwroh/hdd`의 과거 자료는 컨테이너의 `/hdd`에서 읽기 전용으로 조회한다.
 
 ```bash
-source /opt/ros/humble/setup.bash && source install/setup.bash
-# 핵심 런타임·안전·실주행 회귀 20개 스위트 (394/395 passed; 실패 1건은 아래 표의 CBF 지연 테스트)
-python3 -m pytest -p no:anyio \
-  src/disaster_recovery/test/test_ads1115_mq2.py \
-  src/disaster_recovery/test/test_cbf_safety_shield.py \
-  src/disaster_recovery/test/test_dynamic_tracker.py \
-  src/disaster_recovery/test/test_dynamic_tracker_ch3_cache.py \
-  src/disaster_recovery/test/test_hybrid_recovery.py \
-  src/disaster_recovery/test/test_lateral_stall_fixes.py \
-  src/disaster_recovery/test/test_lidar_despike.py \
-  src/disaster_recovery/test/test_local_grid_planner.py \
-  src/disaster_recovery/test/test_nonfinite_followups_58.py \
-  src/disaster_recovery/test/test_phase4_batch_regression_fixes.py \
-  src/disaster_recovery/test/test_policy_inputs.py \
-  src/disaster_recovery/test/test_real_field_fixes.py \
-  src/disaster_recovery/test/test_recovery_controller_api.py \
-  src/disaster_recovery/test/test_recovery_math.py \
-  src/disaster_recovery/test/test_review_fixes_63.py \
-  src/disaster_recovery/test/test_s2_api.py \
-  src/disaster_recovery/test/test_s3_api.py \
-  src/disaster_recovery/test/test_scan_range_validity.py \
-  src/disaster_recovery/test/test_semantic_controller.py \
-  src/disaster_recovery/test/test_semantic_mapper.py -q
-
-# 전체 35개 스위트 (575/578 passed, taskset -c 10-15 기준; 세부 3건 기존 실패 사유는 아래 표 참조, 온보드 YOLO 9스위트 130/130 · 증빙 재작도 2스위트 6/6 · 스트림 게이트 1스위트 15/15 · Codex 리뷰 1스위트 7/7 포함)
-python3 -m pytest -p no:anyio src/disaster_recovery/test -q
+docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd /ws/disaster_recovery_ws && PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q -ra --tb=short'
 ```
+
+2026-12-11, `adc2b1c`에서 40개 테스트 파일을 수집했고 실행 결과는 `704 passed in 88.17s`였다.
 
 | 테스트 스위트 | 실측 결과 | 주요 검증 범위 |
 | :--- | :---: | :--- |
 | `test_ads1115_mq2.py` | **`8/8 PASS`** | ADS1115 I2C ADC 읽기 · MQ-2 위험도 산출 |
-| `test_cbf_safety_shield.py` | `107/108 passed` | 2-Circle Soft CBF-QP · 감쇠율 계층 · `mq2_escape` 분리 · 초근접 클램프 · `_wrap_angle` 유계 반환 · NaN·inf 입력 안전 정지와 보수적 대체(`#48`) · 가스 플래그 기본값·QP 가중치 검사(`#49`) · `dt`/스캔 각도/오버플로/생성자 경계·`dynamic_max_speed_mps`·MQ-2 가스 중심 탈출·로봇 위/구역 안 타깃 배제·먼 Ch2 구역 오버플로(`#50`) · 분할 전 특성화: 측방 이탈 CPA 행·로봇 위 동적 장애물·위반 없는 탐사 호출·속도 창 역전(`#52`) (1건 실패: `test_qp_latency_under_025ms`, 구 예산 `0.25 ms` 경계 변동) |
+| `test_cbf_safety_shield.py` | **`116/116 PASS`** | 2-Circle Soft CBF-QP · 감쇠율 계층 · `mq2_escape` 분리 · 초근접 클램프 · `_wrap_angle` 유계 반환 · NaN·inf 입력 안전 정지와 보수적 대체(`#48`) · 가스 플래그 기본값·QP 가중치 검사(`#49`) · `dt`/스캔 각도/오버플로/생성자 경계·`dynamic_max_speed_mps`·MQ-2 가스 중심 탈출·로봇 위/구역 안 타깃 배제·먼 Ch2 구역 오버플로(`#50`) · 분할 전 특성화: 측방 이탈 CPA 행·로봇 위 동적 장애물·위반 없는 탐사 호출·속도 창 역전(`#52`) |
 | `test_dynamic_tracker.py` | **`17/17 PASS`** | 5 Hz/10 Hz CV+Harmonic IMM · 4.5 s 장기 예측 FDE/ADE · `_is_static_wall_fragment` 공선성 필터 · 비유한 각도·자세와 범위 밖 자세 스캔을 놓친 스캔으로 처리(`#50`) |
 | `test_dynamic_tracker_ch3_cache.py` *(신규)* | **`1/1 PASS`** | 명시 시간 지평의 Ch3 외삽 캐시: 같은 시각의 두 번째 `project_ch3`가 첫 호출이 외삽한 상태를 다시 쓰는지(`#52`) |
 | `test_hybrid_recovery.py` | **`13/13 PASS`** | 2D ICP · TD3 · ONNX 추론 지연 · Clearance-Gate · 실차 프로파일 (`marker_size_m=0.10`) · 각도 정규화 4종 O(1)·한 바퀴 비트 동일(`#49`·`#50`) |
 | `test_lateral_stall_fixes.py` *(신규)* | **`57/57 PASS`** | 2-Circle 횡방향 특이점 스윕·수렴 · 회복 광선 래치 해제 · side-pin/진동 5 s 내 탈출 · `enforce_post_deadzone_safety`(행별 재검사) · `[PLANNER_DIAG]` 로그 · v 슬루 상자 정지 보장 · 틱 기억 만료·연속 안전 정지 초기화·제어기 NaN 자세/스캔 안전 정지(실제 트래커 포함)·Method A·`EMERGENCY_STOP`·teleop RL 워밍업 비유한 입력 가드·비유한 브레드크럼·링크 복구 시작점 차단·비유한 twist `0.0` 처리·범위 밖 자세 정지(`#47`·`#48`·`#50`) |
-| `test_lidar_despike.py` *(신규)* | **`1/1 PASS`** | Phase 2-B Layer-0 LiDAR despike 필터를 손계산 스캔으로 고정: 1·2광선 스파이크를 7광선 창의 75번째 백분위수로 치환, 장애물·초근접·결측·`2.2 m` 밖 값 보존, 입력 불변, 스캔 이음매를 넘는 원형 창(`#51`) |
+| `test_lidar_despike.py` *(신규)* | **`7/7 PASS`** | Phase 2-B Layer-0 LiDAR despike 필터를 손계산 스캔으로 고정: 1·2광선 스파이크를 7광선 창의 75번째 백분위수로 치환, 장애물·초근접·결측·`2.2 m` 밖 값 보존, 입력 불변, 스캔 이음매를 넘는 원형 창(`#51`) |
 | `test_local_grid_planner.py` | **`40/40 PASS`** | `RollingLocalGrid` · 2D 분리형 거리 변환 · 2D A\* · 위상 지름길 · 축방향 스윕 밴드 · 시맨틱 비용맵 · 분할 전 특성화: A\* 2단계 탐색·대체 경로·시간 예산, `step` 도착·진동·탈출·전방 접촉·좁은 통과 재계획·매몰 경유점, 비용맵 드문 분기 · 격자 메모리 배치와 무관한 `update_scan` 결과(`#52`) · ESCAPE 에스컬레이션당 pop 1회 · 좁은 통로 꾸준한 저속 통과는 SIDE_PIN 아님, 멈춘 뒤·왕복은 고착(`#53`) |
 | `test_nonfinite_followups_58.py` *(신규)* | **`32/32 PASS`** | PR #1(`#50`) 5차 검수 비유한·오버플로 후속: `quaternion_to_yaw` 비유한 → `nan` 및 `cb_odometry` `_pose_usable()` 연동, `cb_remote_teleop` 비유한 Twist `(0,0)` 발행·`last_cmd` 보호, `cb_gas` 범위 밖 자세 차단, proposed 가드 `_fail_safe_stop` 기억 일치, 대형 `angle_increment`(`1e37`/`1e308`) 오버플로 3모듈(트래커·CBF·`cb_scan`) 방어, `dynamic_tracker` 비유한 시각 방어, CBF Ch1·동적 곱셈 오버플로 검사(`#58`) |
 | `test_phase4_batch_regression_fixes.py` | **`17/17 PASS`** | `Step A-2` 순수 관측 2분기 ICP(AST 검증) · `CrossingLaneScheduler` · Option 1 HOLD 상한 · `cb_reset_episode` |
@@ -1036,7 +1024,7 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_scan_range_validity.py` *(신규)* | **`10/10 PASS`** | LaserScan 유효 범위(REP 117): `scan_range_limits`는 유한하고 `0 <= range_min < range_max`인 범위만 인정, 제어기 `cb_scan`은 `range_max` 초과 유한값만 `+inf`로(LDS-01 결측 `0.0`·초근접·`+inf`·NaN 유지, 범위 없는 메시지는 무변경), 연기 시뮬레이션의 스파이크·결측이 범위 유무와 무관하게 같은 광선에 같은 값, 블랙박스 최솟값은 `[range_min, range_max]` 안 값만(경계 포함, 범위 없으면 기존 `0.05 m` 하한)(`#57`) |
 | `test_semantic_controller.py` | **`4/4 PASS`** | 1ch/3ch/4ch ONNX 자동 판별 · 시맨틱 캐시 · 스위치 전환 |
 | `test_semantic_mapper.py` | **`18/18 PASS`** | 단안-LiDAR 투영 · Eq.3 보정 · 270° CCW · Alg.1/2 마커 승격 · `CameraIntrinsics.scaled`·`vertical_margin_px` 비례 스케일링 |
-| `test_phase4_cvar_env.py` | `15/16 passed` | 4-Ch CVaR 절차적 환경 (1건 실패: `test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr`, 튜닝 후 `sin_env_frac=0.77` vs 구 상한 `0.75`) |
+| `test_phase4_cvar_env.py` | **`19/19 PASS`** | 4-Ch CVaR 절차적 환경 |
 | `test_dataset_tools.py` *(온보드 YOLO)* | **`25/25 PASS`** | TB3 압축 JPEG 수집·중복 제거 · ORG 마스크 → `low_obstacle` 상자 · 장면 단위 분할 · `disaster_416` 병합 옵션 |
 | `test_onboard_yolo_tools.py` *(온보드 YOLO)* | **`23/23 PASS`** | NCNN 출력 2D/3D 정규화(`3549` 앵커) · Ultralytics와 같은 레터박스 · 클래스별 NMS · 학습 하이퍼파라미터 고정 · `.param` 입출력 블롭 · 연속 프레임 발행 수 |
 | `test_onboard_yolo_runtime.py` *(온보드 YOLO 3단계)* | **`5/5 PASS`** | 모델 매니페스트 검사(`imgsz` 416 · `fp32` · 클래스 · 입출력 블롭 · 비정상 타입 방어) · 스레드 환경변수 `setdefault` · `ncnn_runner` 재수출 |
@@ -1048,9 +1036,15 @@ python3 -m pytest -p no:anyio src/disaster_recovery/test -q
 | `test_onboard_yolo_replay.py` *(온보드 YOLO 3단계)* | **`9/9 PASS`** | 처리 주기 선택 · 수집 세션 구조 및 `stamp_sec=0` 시 `recv_time` 폴백 · 3번째 프레임 발행 배선 · `odom_frame`·`camera_roll_deg` 반영 · 출력 4종 · 미보정 거부 · 비대칭 270° CCW 회전 및 발행 |
 | `test_plot_scenario_routes_atlas.py` *(증빙 재작도)* | **`3/3 PASS`** | 클린 3단계 아틀라스 로더의 저장소 `benchmark_results` 경로 고정·15시나리오 시드 일치 검증 및 시드·잔해 불일치 즉시 거부(`#60`) |
 | `test_replot_learning_curves.py` *(증빙 재작도)* | **`3/3 PASS`** | 저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3` · v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`) |
-| `test_semantic_rl_env.py` | `8/9 passed` | Phase 3 3-Ch 환경 (1건 실패: `test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad`, Phase 4 `train_phase2_v100.py` `load_warm_start` 키 변경 미동기화) |
+| `test_semantic_rl_env.py` | **`9/9 PASS`** | Phase 3 3-Ch 환경 |
 | `test_stream_gate.py` *(신규)* | **`15/15 PASS`** | Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`): `not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격) · 첫 Heartbeat 전 전달 · `3.0 s` 단절 차단 · Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리) · `ACTIVE` 중 `0.5 s` 초과 재차단 · 카운터 · `rclpy` raw bytes 바이트 단위 일치 · 출력 QoS(카메라 `BEST_EFFORT 1` · 음성 `RELIABLE 10`) · YAML 정합(`#62`) |
 | `test_codex_fixes_64.py` *(신규)* | **`7/7 PASS`** | GitHub Codex 리뷰 수정(`#64`): Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지 · `--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드 · `pseudo_label_persons` 폴리곤→외접 박스 변환 · `low_obstacle` 기본 인식 · `dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거) · `onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용 |
+| `test_verify_s2_refactor.py` | **`16/16 PASS`** | S2 측정값 중앙값과 회귀 판정 |
+| `test_pre_demo_fixes.py` | **`45/45 PASS`** | 크루즈·경유지 기록·시야 검사·막다른 통로 복귀 |
+| `test_recovery_safety_watchdogs.py` | **`15/15 PASS`** | 복귀 스캔 정체와 원격 명령 단절 |
+| `test_survivor_alert_gate.py` | **`7/7 PASS`** | 조난자 재알림 간격 |
+| `test_web_telemetry.py` | **`26/26 PASS`** | HUD 정적 파일·HTTP 응답·텔레메트리 |
+
 
 ---
 
@@ -1310,13 +1304,13 @@ disaster_recovery_ws/
 │   │   ├── verify_hybrid_recovery.py    # 초기 개발 단계 4개 비교군 50회 검증 스크립트 (아카이브)
 │   │   ├── verify_rc_refactor.py        # recovery_controller 리팩토링 동작 불변 검증 도구: trace·bench·comments (#51)
 │   │   ├── verify_s2_refactor.py        # 수치 핫패스·정책 추론 리팩토링 검증 도구: 호출 캡처·재생 digest·시간 비교·astdiff·splitcheck (#52, --stage s3 #54)
-│   │   ├── test_verify_s2_refactor.py   # verify_s2_refactor.py compare 판정·S3 단계·4채널 시나리오·세션 피클 테스트 (16/16 PASS)
+│   │   ├── test_verify_s2_refactor.py   # verify_s2_refactor.py compare 판정·S3 단계·4채널 시나리오·세션 피클 테스트
 │   │   └── verify_extreme_stress.py     # 다중 낙석·고슬립·라이다 노이즈 극한 스트레스 검증기
 │   ├── dataset/                         # 온보드 YOLO26n 데이터셋 도구 (TB3 프레임 수집 · ORG 마스크 변환 · disaster_416 병합)
 │   ├── yolo/                            # 온보드 YOLO26n 학습(416, SGD) · FP32 NCNN 내보내기 · 출력·빈 장면 오탐 검사 · 3단계 카메라 외부 파라미터 맞춤(`fit_camera_extrinsics.py`) · 수집 세션 재생(`replay_onboard_pipeline.py`)
 │   └── rpi/                             # RPi 4 온보드 실행·보조 스크립트
 │       ├── start.py / stop.py           # 로봇 단독 올인원 기동 / 종료 스크립트 (Full-FOV 1640:1232 · camera_info_url · 카메라 리매핑 · stream_gate_node · 10.0 cm 마커)
-│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232 @ 15 FPS, JPEG q=70, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 포함) 일괄 실행/종료
+│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 포함) 일괄 실행/종료
 │       ├── start_camera.sh              # camera_ros (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local 리매핑 + stream_gate_node 연동)
 │       ├── start_audio.sh               # AB13X USB 마이크 캡처 노드 (/robot_local/audio/raw + stream_gate_node 연동)
 │       ├── aruco_detector.py            # ArUco 3D 포즈 추정 (기본 10.0 cm) & 웹 스트리밍 보조 스크립트
@@ -1410,41 +1404,41 @@ disaster_recovery_ws/
     │   ├── stream_gate_node.py          # Wi-Fi 송신 게이트 노드 (/robot_local/* → raw bytes 중계·차단, /stream_gate/status 1 Hz)
     │   └── audio_capture_node.py        # arecord → /robot_local/audio/raw (stream_gate_node 중계)
     └── test/
-        ├── test_ads1115_mq2.py          # ADS1115/MQ-2 단위 테스트 (8/8 PASS)
-        ├── test_cbf_safety_shield.py    # 2-Circle Soft CBF-QP · mq2_escape · 초근접 클램프 · NaN·inf 안전 정지 · 가중치/경계 검사 · 분할 전 특성화 테스트 (107/108 passed)
-        ├── test_codex_fixes_64.py       # GitHub Codex 리뷰 수정(#64): SHA-256 병합·TB3 회전/양방향 가드·폴리곤·low_obstacle·NaN 스탬프 동결·ID 비재사용 테스트 (7/7 PASS)
-        ├── test_dataset_tools.py        # 온보드 YOLO 데이터셋 도구 테스트 (25/25 PASS)
-        ├── test_dynamic_tracker.py      # 5 Hz/10 Hz CV+Harmonic IMM · 정적 벽체 필터·비유한 각도·자세·범위 밖 자세 스캔 테스트 (17/17 PASS)
-        ├── test_dynamic_tracker_ch3_cache.py # 명시 시간 지평 Ch3 외삽 캐시 재사용 테스트 (1/1 PASS)
-        ├── test_hybrid_recovery.py      # 2D ICP, TD3, Dual-ONNX 지연, Clearance-Gate, 실차 프로파일 · 각도 정규화 4종 테스트 (13/13 PASS)
-        ├── test_lateral_stall_fixes.py  # 2-Circle 횡방향 특이점 · 회복 래치 · side-pin/진동 탈출 · 데드존 재검증 · 기억 만료/제어기·Method A·EMERGENCY_STOP·링크 복구 안전 정지 테스트 (57/57 PASS)
-        ├── test_lidar_despike.py        # LiDAR despike 필터 손계산 스캔 고정 테스트 (1/1 PASS)
-        ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 · 분할 전 특성화 · 메모리 배치 · 탈출 pop·측면 고착 테스트 (40/40 PASS)
-        ├── test_nonfinite_followups_58.py # PR #1(#50) 5차 검수 후속: 비유한 사원수·teleop Twist·cb_gas·proposed fail-safe 기억·대형 angle_increment·트래커 비유한 시각·CBF 곱셈 오버플로 테스트 (32/32 PASS)
-        ├── test_onboard_yolo_fit.py     # 온보드 YOLO 카메라 외부 파라미터 4-DOF(롤 포함) 맞춤 테스트 (8/8 PASS)
-        ├── test_onboard_yolo_geometry.py # 온보드 YOLO 지면 역투영·롤·회전 테스트 (21/21 PASS)
-        ├── test_onboard_yolo_node.py    # 온보드 YOLO 3단계 노드·제어기 캐시 계약 테스트 (19/19 PASS, rclpy)
-        ├── test_onboard_yolo_replay.py  # 온보드 YOLO 수집 세션 재생 테스트 (9/9 PASS)
-        ├── test_onboard_yolo_runtime.py # 온보드 YOLO NCNN 실행 모듈 테스트 (5/5 PASS)
-        ├── test_onboard_yolo_supervisor.py # 온보드 YOLO 단절 전환·온도 감속 테스트 (9/9 PASS)
-        ├── test_onboard_yolo_tools.py   # 온보드 YOLO NCNN 출력 해석 · 학습·내보내기 도구 테스트 (23/23 PASS)
-        ├── test_onboard_yolo_tracker.py # 온보드 YOLO 추적·marker_id·발행 형식 테스트 (11/11 PASS)
-        ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트 (17/17 PASS)
-        ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트 (15/16 passed)
-        ├── test_plot_scenario_routes_atlas.py # 클린 3단계 시나리오 아틀라스 로더·시드·잔해 일치 검증 테스트 (3/3 PASS)
-        ├── test_policy_inputs.py        # 정책 입력 특성화: 빈 구간 채우기·근접 래치·2·5채널 패치·TD3 무효 광선 테스트 (12/12 PASS)
-        ├── test_real_field_fixes.py     # 열린 코너 A* 기아 · ROTATE_ALIGN 히스테리시스 · RL-A* 가드 · ArUco 취소/intrinsics 테스트 (9/9 PASS)
-        ├── test_recovery_controller_api.py # recovery_controller 공개 이름 re-export 계약 테스트 (1/1 PASS)
-        ├── test_recovery_math.py        # normalize_angles 원소별 비트 동일 테스트 (1/1 PASS)
-        ├── test_replot_learning_curves.py # 학습 곡선 이력 재작도 SHA-256 일치 및 시드 불일치 검증 테스트 (3/3 PASS)
-        ├── test_review_fixes_63.py      # 외부 검토 수정(#63): _astar_pass_a 경계·scan_angles_finite_f32·0 간격 다광선 안전 정지 테스트 (35/35 PASS)
-        ├── test_s2_api.py               # 수치 핫패스 3개 모듈 import·의존·시그니처 계약 테스트 (3/3 PASS)
-        ├── test_s3_api.py               # 정책 추론 2개 모듈 import·의존·시그니처·state_dict·torch 없는 추론 계약 테스트 (8/8 PASS)
-        ├── test_scan_range_validity.py  # LaserScan 유효 범위(REP 117): 제어기 범위 초과 → +inf · 연기 모델 불변 · 블랙박스 최솟값 테스트 (10/10 PASS)
-        ├── test_semantic_controller.py  # 1ch/3ch/4ch ONNX 자동 판별, 시맨틱 캐시, 스위치 테스트 (4/4 PASS)
-        ├── test_semantic_mapper.py      # 단안-LiDAR 투영, Eq.3 보정, Alg.1/2, intrinsics 스케일링 테스트 (18/18 PASS)
-        ├── test_semantic_rl_env.py      # 3ch 관측 공간, Modality Dropout 테스트 (8/9 passed)
-        └── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트 (15/15 PASS)
+        ├── test_ads1115_mq2.py          # ADS1115/MQ-2 단위 테스트
+        ├── test_cbf_safety_shield.py    # 2-Circle Soft CBF-QP · mq2_escape · 초근접 클램프 · NaN·inf 안전 정지 · 가중치/경계 검사 · 분할 전 특성화 테스트
+        ├── test_codex_fixes_64.py       # GitHub Codex 리뷰 수정(#64): SHA-256 병합·TB3 회전/양방향 가드·폴리곤·low_obstacle·NaN 스탬프 동결·ID 비재사용 테스트
+        ├── test_dataset_tools.py        # 온보드 YOLO 데이터셋 도구 테스트
+        ├── test_dynamic_tracker.py      # 5 Hz/10 Hz CV+Harmonic IMM · 정적 벽체 필터·비유한 각도·자세·범위 밖 자세 스캔 테스트
+        ├── test_dynamic_tracker_ch3_cache.py # 명시 시간 지평 Ch3 외삽 캐시 재사용 테스트
+        ├── test_hybrid_recovery.py      # 2D ICP, TD3, Dual-ONNX 지연, Clearance-Gate, 실차 프로파일 · 각도 정규화 4종 테스트
+        ├── test_lateral_stall_fixes.py  # 2-Circle 횡방향 특이점 · 회복 래치 · side-pin/진동 탈출 · 데드존 재검증 · 기억 만료/제어기·Method A·EMERGENCY_STOP·링크 복구 안전 정지 테스트
+        ├── test_lidar_despike.py        # LiDAR despike 필터 손계산 스캔 고정 테스트
+        ├── test_local_grid_planner.py   # RollingLocalGrid, A*, 축방향 스윕/시맨틱 비용맵 · 분할 전 특성화 · 메모리 배치 · 탈출 pop·측면 고착 테스트
+        ├── test_nonfinite_followups_58.py # PR #1(#50) 5차 검수 후속: 비유한 사원수·teleop Twist·cb_gas·proposed fail-safe 기억·대형 angle_increment·트래커 비유한 시각·CBF 곱셈 오버플로 테스트
+        ├── test_onboard_yolo_fit.py     # 온보드 YOLO 카메라 외부 파라미터 4-DOF(롤 포함) 맞춤 테스트
+        ├── test_onboard_yolo_geometry.py # 온보드 YOLO 지면 역투영·롤·회전 테스트
+        ├── test_onboard_yolo_node.py    # 온보드 YOLO 3단계 노드·제어기 캐시 계약 테스트
+        ├── test_onboard_yolo_replay.py  # 온보드 YOLO 수집 세션 재생 테스트
+        ├── test_onboard_yolo_runtime.py # 온보드 YOLO NCNN 실행 모듈 테스트
+        ├── test_onboard_yolo_supervisor.py # 온보드 YOLO 단절 전환·온도 감속 테스트
+        ├── test_onboard_yolo_tools.py   # 온보드 YOLO NCNN 출력 해석 · 학습·내보내기 도구 테스트
+        ├── test_onboard_yolo_tracker.py # 온보드 YOLO 추적·marker_id·발행 형식 테스트
+        ├── test_phase4_batch_regression_fixes.py # Step A-2 ICP · CrossingLaneScheduler · Option 1 회귀 테스트
+        ├── test_phase4_cvar_env.py      # 4-Ch CVaR 절차적 환경 테스트
+        ├── test_plot_scenario_routes_atlas.py # 클린 3단계 시나리오 아틀라스 로더·시드·잔해 일치 검증 테스트
+        ├── test_policy_inputs.py        # 정책 입력 특성화: 빈 구간 채우기·근접 래치·2·5채널 패치·TD3 무효 광선 테스트
+        ├── test_real_field_fixes.py     # 열린 코너 A* 기아 · ROTATE_ALIGN 히스테리시스 · RL-A* 가드 · ArUco 취소/intrinsics 테스트
+        ├── test_recovery_controller_api.py # recovery_controller 공개 이름 re-export 계약 테스트
+        ├── test_recovery_math.py        # normalize_angles 원소별 비트 동일 테스트
+        ├── test_replot_learning_curves.py # 학습 곡선 이력 재작도 SHA-256 일치 및 시드 불일치 검증 테스트
+        ├── test_review_fixes_63.py      # 외부 검토 수정(#63): _astar_pass_a 경계·scan_angles_finite_f32·0 간격 다광선 안전 정지 테스트
+        ├── test_s2_api.py               # 수치 핫패스 3개 모듈 import·의존·시그니처 계약 테스트
+        ├── test_s3_api.py               # 정책 추론 2개 모듈 import·의존·시그니처·state_dict·torch 없는 추론 계약 테스트
+        ├── test_scan_range_validity.py  # LaserScan 유효 범위(REP 117): 제어기 범위 초과 → +inf · 연기 모델 불변 · 블랙박스 최솟값 테스트
+        ├── test_semantic_controller.py  # 1ch/3ch/4ch ONNX 자동 판별, 시맨틱 캐시, 스위치 테스트
+        ├── test_semantic_mapper.py      # 단안-LiDAR 투영, Eq.3 보정, Alg.1/2, intrinsics 스케일링 테스트
+        ├── test_semantic_rl_env.py      # 3ch 관측 공간, Modality Dropout 테스트
+        └── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
 ```
 
 </details>
