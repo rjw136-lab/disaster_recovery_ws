@@ -378,8 +378,8 @@ def solve_soft_cbf_qp_pdas(
     """
     wv = float(w_v)
     ww = float(w_w)
-    un0 = float(u_nom[0])
-    un1 = float(u_nom[1])
+    if np.shape(u_lo) != (2,) or np.shape(u_hi) != (2,):
+        return np.zeros(2, dtype=np.float64), 0, math.inf, 0.0, 0.0, 0
     lo0, lo1 = float(u_lo[0]), float(u_lo[1])
     hi0, hi1 = float(u_hi[0]), float(u_hi[1])
 
@@ -393,7 +393,14 @@ def solve_soft_cbf_qp_pdas(
     ):
         return np.zeros(2, dtype=np.float64), 0, math.inf, 0.0, 0.0, 0
 
-    safe_stop = np.array([min(hi0, max(lo0, 0.0)), min(hi1, max(lo1, 0.0))], dtype=np.float64)
+    def safe_stop():
+        return np.array([min(hi0, max(lo0, 0.0)), min(hi1, max(lo1, 0.0))])
+
+    m = b.size
+    if np.shape(u_nom) != (2,) or A.shape != (m, 2) or b.shape != (m,) or p_delta.shape != (m,):
+        return safe_stop(), 0, math.inf, 0.0, 0.0, 0
+
+    un0, un1 = float(u_nom[0]), float(u_nom[1])
     if not (
         math.isfinite(un0)
         and math.isfinite(un1)
@@ -403,23 +410,14 @@ def solve_soft_cbf_qp_pdas(
         and ww > 0.0
     ):
         # Box projection would silently map NaN to a box corner (max(lo, nan) == lo, i.e. full reverse).
-        return safe_stop, 0, math.inf, 0.0, 0.0, 0
+        return safe_stop(), 0, math.inf, 0.0, 0.0, 0
 
     # Project nominal command onto box U
     u0 = min(hi0, max(lo0, un0))
     u1 = min(hi1, max(lo1, un1))
 
-    m = A.shape[0]
     if m == 0:
         return np.array([u0, u1], dtype=np.float64), 0, 0.0, 0.0, 0.0, 0
-
-    if not (
-        bool(np.all(np.isfinite(A)))
-        and bool(np.all(np.isfinite(b)))
-        and bool(np.all(np.isfinite(p_delta)))
-        and bool(np.all(p_delta >= 0.0))
-    ):
-        return safe_stop, 0, math.inf, 0.0, 0.0, 0
 
     # Zero-overhead scalar PDAS + Armijo 1D line search for typical small constraint sets (m <= 128)
     a0l = A[:, 0].tolist()
@@ -427,7 +425,15 @@ def solve_soft_cbf_qp_pdas(
     bl = b.tolist()
     pl = p_delta.tolist()
 
-    act_idx = [i for i in range(m) if a0l[i] * u0 + a1l[i] * u1 > bl[i]]
+    act_idx = []
+    for i, (av, aw, bound, penalty) in enumerate(zip(a0l, a1l, bl, pl)):
+        if not (math.isfinite(av) and math.isfinite(aw) and math.isfinite(bound) and 0.0 <= penalty < math.inf):
+            return safe_stop(), 0, math.inf, 0.0, 0.0, 0
+        lhs = av * u0 + aw * u1
+        if not math.isfinite(lhs):
+            return safe_stop(), 0, math.inf, 0.0, 0.0, 0
+        if lhs > bound:
+            act_idx.append(i)
     if not act_idx:
         # Fast path: clipped nominal command satisfies all CBF inequalities (0 iterations, slack == 0)
         return np.array([u0, u1], dtype=np.float64), 0, 0.0, 0.0, 0.0, 0
@@ -477,7 +483,7 @@ def solve_soft_cbf_qp_pdas(
             and math.isfinite(h01)
             and math.isfinite(h11)
         ):
-            return safe_stop, iters_done, math.inf, 0.0, 0.0, len(act_idx)
+            return safe_stop(), iters_done, math.inf, 0.0, 0.0, len(act_idx)
 
         # Exact projected-tangent-cone KKT stationarity residual (consistent 1e-12 tolerance & degenerate box)
         fixed0 = (hi0 - lo0) <= 1e-12
@@ -619,7 +625,7 @@ def solve_soft_cbf_qp_pdas(
         g1 += pv * a1l[i]
 
     if not (math.isfinite(g0) and math.isfinite(g1)):
-        return safe_stop, iters_done, math.inf, max_slack, sum_slack_sq, num_active
+        return safe_stop(), iters_done, math.inf, max_slack, sum_slack_sq, num_active
 
     if (hi0 - lo0) <= 1e-12:
         rg0 = 0.0
@@ -860,6 +866,7 @@ class DiscreteSoftCBFShield:
         self._last_b: Optional[np.ndarray] = None
         self._last_u_lo: Optional[np.ndarray] = None
         self._last_u_hi: Optional[np.ndarray] = None
+        self._static_scan_cache = None
         self._near_ray_ttl = None
         self._near_ray_last_r = None
         self._near_ray_arm_x = None
@@ -1328,7 +1335,7 @@ class DiscreteSoftCBFShield:
         )
 
         # 4. Stage 1 confirmed dynamic obstacles (world -> body frame)
-        has_dyn, dyn_rear_aw_zero_flags, dyn_cpa_av_override = self._bc_dynamic_obstacles(
+        _, dyn_rear_aw_zero_flags, dyn_cpa_av_override = self._bc_dynamic_obstacles(
             dynamic_obstacles, cos_th, sin_th, rx_f, ry_f, aodt_dyn, extra_obs
         )
 
@@ -1347,28 +1354,12 @@ class DiscreteSoftCBFShield:
                 mq2_escape_target,
             )
 
-        (
-            xb_arr, yb_arr, rsafe_arr, A, b_vec, p_vec, stat_end, min_h_static, min_h_dynamic, d_front_stat,
-            d_rear_stat
-        ) = self._bc_assemble_rows(
-            use_near_latch, dt_use, static_pts, aodt_static, extra_obs, has_dyn, dyn_rear_aw_zero_flags,
-            dyn_cpa_av_override, n_stat, n_obs
+        coefficients, min_h_static, min_h_dynamic = self._bc_assemble_rows(
+            use_near_latch, dt_use, static_pts, aodt_static, extra_obs,
+            dyn_rear_aw_zero_flags, dyn_cpa_av_override,
         )
-
-        # 2-Circle lateral singularity conditioning (static/Ch1 obstacles):
-        # At x_b = 0, det([A_f; A_r]) = -4 * y_b * x_b * (l_f + l_r) = 0 and A_r = -(l_r/l_f) * A_f,
-        # where the rear circle has (l_r / l_f)^2 = 9x quadratic angular-leverage over the front circle.
-        # Preserve 100% unmodified kinematic Lie-derivative rows in A; suppress +/-w limit cycles
-        # strictly via continuous asymmetric rear slack-weight relaxation (p_vec[rear]) and objective
-        # rate damping ONLY when d_min < r_safe (preserving strict zero-slack 0.28 m doorways).
-        if min_h_static < 0.0 and stat_end > 0 and d_front_stat is not None and d_rear_stat is not None:
-            self._bc_singularity_damping(n_obs, xb_arr, yb_arr, rsafe_arr, p_vec, stat_end, d_front_stat, d_rear_stat)
-
-        if not (
-            bool(np.all(np.isfinite(A)))
-            and bool(np.all(np.isfinite(b_vec)))
-            and bool(np.all(np.isfinite(p_vec)))
-        ):
+        A, b_vec, p_vec = coefficients[:, :2], coefficients[:, 2], coefficients[:, 3]
+        if not np.isfinite(coefficients).all():
             self._last_obstacle_unplaceable = True
 
         return (
@@ -1412,6 +1403,22 @@ class DiscreteSoftCBFShield:
                 ranges_use = self._apply_near_ray_latch(
                     r_arr, rx=rx_f, ry=ry_f, rth=float(rth), cos_lut=cos_lut, sin_lut=sin_lut
                 )
+
+        # The controller can evaluate multiple commands against one LiDAR frame. Snapshot the
+        # effective ranges *after* the near-ray latch, including updates to a reused driver buffer.
+        cache_key = None
+        if cos_lut is not None and scan_pose is None:
+            ranges = np.asarray(ranges_use, dtype=np.float64)
+            if ranges.ndim == 1:
+                raw = ranges.tobytes()
+                cache_key = (raw, self.lidar_offset_x, self.lidar_offset_y,
+                             self.lidar_min_range_m, self.lidar_max_range_m, self.l_f, self.l_r,
+                             self.lidar_voxel_m, self.lidar_max_points)
+                cached = self._static_scan_cache
+                if cached is not None and cached[0] == cache_key and cached[1] is cos_lut:
+                    self._last_rear_min_m = math.inf
+                    return cached[2]
+                ranges_use = np.frombuffer(raw, dtype=np.float64)
 
         pts_body = transform_scan_to_base_footprint(
             scan_ranges=ranges_use,
@@ -1458,6 +1465,8 @@ class DiscreteSoftCBFShield:
             max_dist_m=self.lidar_max_range_m,
         )
         self._last_rear_min_m = math.inf
+        if cache_key is not None:
+            self._static_scan_cache = (cache_key, cos_lut, static_pts)
         return static_pts
 
     def _bc_ch1_obstacles(
@@ -1680,148 +1689,64 @@ class DiscreteSoftCBFShield:
         static_pts: np.ndarray,
         aodt_static: float,
         extra_obs: List[Tuple[float, float, float, float, float, float, float, float, int]],
-        has_dyn: bool,
         dyn_rear_aw_zero_flags: List[bool],
         dyn_cpa_av_override: List[Optional[Tuple[float, float]]],
-        n_stat: Any,
-        n_obs: Any,
-    ) -> Tuple[
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        Any,
-        float,
-        float,
-        Optional[np.ndarray],
-        Optional[np.ndarray],
-    ]:
-        """Front- and rear-circle CBF rows (A, b, slack weights) of every static point and extra obstacle."""
-        xb_arr = np.empty(n_obs, dtype=np.float64)
-        yb_arr = np.empty(n_obs, dtype=np.float64)
-        rsafe_arr = np.empty(n_obs, dtype=np.float64)
-        aodt_arr = np.empty(n_obs, dtype=np.float64)
-        pdel_arr = np.empty(n_obs, dtype=np.float64)
-        if has_dyn:
-            vxb_arr = np.zeros(n_obs, dtype=np.float64)
-            vyb_arr = np.zeros(n_obs, dtype=np.float64)
-            amax_arr = np.zeros(n_obs, dtype=np.float64)
-
-        if n_stat > 0:
-            xb_arr[:n_stat] = static_pts[:, 0]
-            yb_arr[:n_stat] = static_pts[:, 1]
-            rsafe_arr[:n_stat] = self.r_safe_static
-            aodt_arr[:n_stat] = aodt_static
-            pdel_arr[:n_stat] = self.p_delta_static
-
-        n_ch1_added = 0
-        dyn_start = n_obs
-        for idx_e, item in enumerate(extra_obs):
-            j = n_stat + idx_e
-            xb_arr[j] = item[0]
-            yb_arr[j] = item[1]
-            rsafe_arr[j] = item[4]
-            aodt_arr[j] = item[5]
-            pdel_arr[j] = item[6]
-            if has_dyn:
-                vxb_arr[j] = item[2]
-                vyb_arr[j] = item[3]
-                amax_arr[j] = item[7]
-            if item[8] == 0:
-                n_ch1_added += 1
-            elif item[8] == 1 and dyn_start == n_obs:
-                dyn_start = j
-
-        # Build 2 * n_obs constraints (front circle s_f = +l_f, rear circle s_r = -l_r)
-        A = np.empty((2 * n_obs, 2), dtype=np.float64)
-        b_vec = np.empty((2 * n_obs,), dtype=np.float64)
-        p_vec = np.empty((2 * n_obs,), dtype=np.float64)
-
+    ) -> Tuple[np.ndarray, float, float]:
+        """Assemble front rows followed by rear rows in a single coefficient matrix."""
+        obstacles = [
+            (x, y, 0.0, 0.0, self.r_safe_static, aodt_static, self.p_delta_static, 0.0, 0)
+            for x, y in static_pts.tolist()
+        ]
+        obstacles.extend(extra_obs)
+        n_stat = len(static_pts)
+        n_obs = len(obstacles)
+        dyn_start = n_obs - len(dyn_rear_aw_zero_flags)
+        stat_end = n_stat + sum(item[8] == 0 for item in extra_obs)
+        min_h_static = min_h_dynamic = math.inf
+        rows = []
+        static_distances = []
         vw_term = abs(self.v_max * self.w_max)
         w2_term = self.w_max * self.w_max
-        rsafe2 = rsafe_arr * rsafe_arr
-        dv_slip_2 = 2.0 * self.slip_margin_mps
-        neg_yb = -yb_arr
-        yy = neg_yb * neg_yb
+        for rear, offset in enumerate((self.l_f, -self.l_r)):
+            base_rate = 2.0 * self.slip_margin_mps + (vw_term + abs(offset) * w2_term) * dt_use
+            floor = ((self.v_max + abs(offset) * self.w_max + self.a_o_max_dynamic * dt_use)
+                     * dt_use + self.dynamic_graze_buffer_m)
+            distances = []
+            for i, (x, y, vx, vy, radius, alpha_dt, penalty, accel, category) in enumerate(obstacles):
+                dx = offset - x
+                d2 = dx * dx + y * y
+                d = math.sqrt(d2)
+                h = d2 - radius * radius
+                av, aw = -2.0 * dx, 2.0 * offset * y
+                margin = d * base_rate
+                rhs = alpha_dt * h
+                if category == 1:
+                    # Empirical dynamic grazing floor in m²/s (#43, #49 R9).
+                    margin = max(d * (base_rate + accel * dt_use), floor)
+                    rhs -= 2.0 * (dx * vx - y * vy)
+                    j = i - dyn_start
+                    override = dyn_cpa_av_override[j]
+                    if override is not None and d > override[1]:
+                        av = override[0]
+                    if rear and dyn_rear_aw_zero_flags[j]:
+                        aw = 0.0
+                    min_h_dynamic = min(min_h_dynamic, h)
+                elif category == 0:
+                    min_h_static = min(min_h_static, h)
+                    distances.append(d)
+                    if use_near_latch and rear and i < n_stat and self.v_min < 0.0 and dx > 0.0 and abs(y) <= 0.105:
+                        self._last_rear_min_m = min(self._last_rear_min_m, d + self.l_r + self.lidar_offset_x)
+                rows.append((av, aw, rhs - margin, penalty if rear else penalty * self.front_circle_priority))
+            static_distances.append(distances)
 
-        stat_end = n_stat + n_ch1_added
-        min_h_static = math.inf
-        min_h_dynamic = math.inf
-
-        p_front = pdel_arr * self.front_circle_priority if self.front_circle_priority != 1.0 else pdel_arr
-        d_front_stat: Optional[np.ndarray] = None
-        d_rear_stat: Optional[np.ndarray] = None
-
-        for k_idx, s_k in enumerate((self.l_f, -self.l_r)):
-            sl = slice(k_idx * n_obs, (k_idx + 1) * n_obs)
-            dx = s_k - xb_arr
-            d2 = dx * dx + yy
-            d = np.sqrt(d2)
-            h = d2 - rsafe2
-
-            base_rate = dv_slip_2 + (vw_term + abs(s_k) * w2_term) * dt_use
-            if has_dyn:
-                eps_dt_slip = d * (base_rate + amax_arr * dt_use)
-                # Grazing guard: d*(...) vanishes as d -> 0, so enforce an absolute floor
-                # on dynamic rows only (static rows and QP dimensions are unchanged).
-                # R9: the floor is a length (m) while the row is in m^2/s, so it acts as an empirical
-                # constant margin tuned with it (#43). In the sim/real profiles it is 0.080-0.088 and
-                # exceeds d * rate for d < 0.9-1.0 m, i.e. for every nearby dynamic obstacle. A
-                # unit-consistent max(d, floor) * rate would cut that margin ~2.5x at d = 0.4 m and
-                # needs retuning (troubleshooting #49).
-                if dyn_start < n_obs:
-                    v_rel_cap = (
-                        self.v_max + abs(s_k) * self.w_max + self.a_o_max_dynamic * dt_use
-                    )
-                    # Empirical m^2/s minimum dynamic margin (unit reference d_0 = 1.0 m, #43 / #49 R9).
-                    eps_dyn_floor_m2ps = v_rel_cap * dt_use + self.dynamic_graze_buffer_m
-                    eps_dt_slip[dyn_start:] = np.maximum(
-                        eps_dt_slip[dyn_start:],
-                        eps_dyn_floor_m2ps,
-                    )
-                b_vec[sl] = aodt_arr * h - 2.0 * (dx * vxb_arr + neg_yb * vyb_arr) - eps_dt_slip
-            else:
-                b_vec[sl] = aodt_arr * h - d * base_rate
-            A[sl, 0] = -2.0 * dx
-            A[sl, 1] = (-2.0 * s_k) * neg_yb
-            if has_dyn and dyn_start < n_obs:
-                row_base = k_idx * n_obs + dyn_start
-                for i_d, cpa_ov in enumerate(dyn_cpa_av_override):
-                    if cpa_ov is not None and d[dyn_start + i_d] > cpa_ov[1]:
-                        A[row_base + i_d, 0] = cpa_ov[0]
-                if k_idx == 1:
-                    # Front-approaching or laterally-exited dynamic obstacles:
-                    # project rear-circle a_w -> 0 so rear leverage (-l_r) never counter-steers
-                    # the nose into the obstacle against the front circle (+l_f).
-                    for i_d, zero_aw in enumerate(dyn_rear_aw_zero_flags):
-                        if zero_aw:
-                            A[row_base + i_d, 1] = 0.0
-            p_vec[sl] = p_front if k_idx == 0 else pdel_arr
-
-            if stat_end > 0:
-                if k_idx == 0:
-                    d_front_stat = d[:stat_end]
-                else:
-                    d_rear_stat = d[:stat_end]
-                hs_min = float(h[:stat_end].min())
-                if hs_min < min_h_static:
-                    min_h_static = hs_min
-                if use_near_latch and k_idx == 1 and n_stat > 0 and self.v_min < 0.0:
-                    # Rear static points directly behind chassis rear circle (-l_r): dx > 0 and |y| <= 0.105m
-                    dx_s = dx[:n_stat]
-                    rear_m = (dx_s > 0.0) & (np.abs(yb_arr[:n_stat]) <= 0.105)
-                    if np.any(rear_m):
-                        self._last_rear_min_m = float(d[:n_stat][rear_m].min()) + self.l_r + self.lidar_offset_x
-            if has_dyn and dyn_start < n_obs:
-                hd_min = float(h[dyn_start:].min())
-                if hd_min < min_h_dynamic:
-                    min_h_dynamic = hd_min
-        return (
-            xb_arr, yb_arr, rsafe_arr, A, b_vec, p_vec, stat_end, min_h_static, min_h_dynamic, d_front_stat,
-            d_rear_stat
-        )
+        coefficients = np.asarray(rows, dtype=np.float64)
+        if min_h_static < 0.0:
+            static = np.asarray(obstacles[:stat_end])
+            self._bc_singularity_damping(
+                n_obs, static[:, 0], static[:, 1], static[:, 4], coefficients[:, 3], stat_end,
+                np.asarray(static_distances[0]), np.asarray(static_distances[1]),
+            )
+        return coefficients, min_h_static, min_h_dynamic
 
     def _bc_singularity_damping(
         self,

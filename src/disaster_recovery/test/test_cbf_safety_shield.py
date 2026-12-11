@@ -1807,3 +1807,33 @@ def test_cbf_rate_window_inversion_holds_prev_w():
     res = shield.filter(v_nom=0.15, w_nom=0.0, dt=0.1, scan_pts_sensor=np.array([[0.15, 0.0]]), update_stats=True)
     assert res.min_h_static < 0.0 and res.lateral_singularity == 0.0  # precondition: static breach, no singularity
     assert res.w == _pinned(shield.w_max)
+
+
+@pytest.mark.parametrize("A,b,p", [
+    (np.empty((0, 2)), [math.nan], []),
+    (np.zeros((1, 3)), [1.0], [1.0]),
+    (np.zeros((2, 2)), [1.0], [1.0, 1.0]),
+    (np.array([[0.0, 0.0], [0.0, math.inf]]), [1.0, 1.0], [1.0, 1.0]),
+    (np.zeros((2, 2)), [1.0, math.nan], [1.0, 1.0]),
+    (np.zeros((2, 2)), [1.0, 1.0], [1.0, math.inf]),
+    (np.zeros((2, 2)), [1.0, 1.0], [1.0, -1.0]),
+])
+def test_pdas_rejects_invalid_rows_before_inactive_fast_path(A, b, p):
+    lo = np.array([0.05, -0.5])
+    hi = np.array([0.20, 0.5])
+    result = solve_soft_cbf_qp_pdas(hi, A, np.array(b), np.array(p), 1.0, 1.0, lo, hi)
+    assert tuple(result[0]) == (0.05, 0.0)
+    assert result[2] == math.inf
+
+
+def test_reused_scan_buffer_tracks_replaced_nonfinite_rays():
+    shield = DiscreteSoftCBFShield()
+    scan = np.full(360, math.inf)
+    scan[0] = 0.17
+    first = shield.build_constraints(scan_ranges=scan)[0]
+    scan[0] = math.nan
+    scan[180] = 0.20
+    second = shield.build_constraints(scan_ranges=scan)[0]
+    reference = DiscreteSoftCBFShield().build_constraints(scan_ranges=scan)[0]
+    assert not np.array_equal(first, second)
+    np.testing.assert_array_equal(second, reference)
