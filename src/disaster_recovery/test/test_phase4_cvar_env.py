@@ -20,6 +20,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 import torch
+import yaml
 
 PKG_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 WS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -45,9 +46,7 @@ from disaster_recovery.rl_context_policy import (  # noqa: E402
 from rl_procedural_env import (  # noqa: E402
     BatchSoftCBFShield,
     CH3_MAX_R_INFL,
-    COST_DYN_MARGIN_M,
     COST_W_COL,
-    COST_W_DYN,
     COST_W_GAS,
     COST_W_LOW,
     NUM_REGIMES,
@@ -135,7 +134,10 @@ def test_4ch_dimensions_step_feat_34_and_no_outer_clamping():
 
 
 def test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr():
-    """Verify Regime 2 50% sinusoidal crossfire kinematics, Ch3 DR (delay/noise/dropout), and PLICP 5 Hz hold DR."""
+    """
+    Verify Regime 2 three-way curriculum and reciprocating kinematics, Ch3 DR (delay/noise/dropout), and PLICP 5 Hz hold
+    DR.
+    """
     env = VectorDisasterEnv(
         num_envs=64,
         track="sim",
@@ -145,9 +147,13 @@ def test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr():
         patch_channels=4,
         use_semantic_channels=True,
     )
-    env.reset_envs(forced_regime=2)
-    sin_env_frac = float(env.cyl_sin_active.any(dim=1).float().mean().item())
-    assert 0.25 <= sin_env_frac <= 0.75, f"Expected ~50% sinusoidal episodes in regime 2, got {sin_env_frac:.2f}"
+    env.reset_envs(forced_regime=2, eval_seeds=range(64))
+    # Fixed layout seeds 0..63 under the 20/40/40 curriculum.
+    sinusoidal = env.cyl_sin_active.any(dim=1)
+    transverse = (env.cyl_sin_params[:, :, 3] != 0).any(dim=1)
+    axial = (env.cyl_sin_params[:, :, 2] != 0).any(dim=1)
+    assert torch.equal(transverse ^ axial, sinusoidal)
+    assert (int((~sinusoidal).sum()), int(transverse.sum()), int(axial.sum())) == (10, 25, 29)
 
     # Verify Ch3 DR parameter ranges
     assert int(env.ch3_delay_ticks.min().item()) >= 2
@@ -167,14 +173,14 @@ def test_sinusoidal_reciprocating_regime_and_ch3_plicp_dr():
     assert float(env.plicp_w_std.max().item()) <= 0.05 + 1e-6
 
     # Verify sinusoidal obstacle velocity follows v(t) = V_max * cos(omega * t + phi) and changes sign over cycle
-    sin_env_ids = torch.nonzero(env.cyl_sin_active.any(dim=1), as_tuple=False).squeeze(-1)
+    sin_env_ids = torch.nonzero(transverse, as_tuple=False).squeeze(-1)
     assert len(sin_env_ids) > 0
     e0 = int(sin_env_ids[0].item())
     c0 = int(torch.nonzero(env.cyl_sin_active[e0], as_tuple=False)[0].item())
     ay0 = float(env.cyl_sin_params[e0, c0, 3].item())
     om0 = float(env.cyl_sin_params[e0, c0, 4].item())
     ph0 = float(env.cyl_sin_params[e0, c0, 5].item())
-    n_cycle_ticks = max(45, int(np.ceil(np.pi / max(abs(om0), 0.15) / env.dt)) + 5)
+    n_cycle_ticks = max(45, int(np.ceil(2 * np.pi / max(abs(om0), 0.15) / env.dt)) + 5)
     vy_trace = []
     vw_trace = []
     act = torch.zeros((64, 2), dtype=torch.float32)
@@ -392,7 +398,9 @@ def test_homotopy_continuous_interpolation():
 
 
 def test_cppo_nu_tail_weighting_no_std_norm_and_pid_lagrangian():
-    """Verify Rockafellar-Uryasev nu, non-masking low_obs baseline + per-regime nu, adv_c stability, and PID Lagrangian."""
+    """
+    Verify Rockafellar-Uryasev nu, non-masking low_obs baseline + per-regime nu, adv_c stability, and PID Lagrangian.
+    """
     est = CPPORiskEstimator(alpha=0.10, nu_lr=0.05, cost_adv_scale=1.0, cvar_mean_mix=0.25, adv_c_clip=3.0)
     rng = np.random.default_rng(7)
     # Heavy-tailed distribution: 90% low cost (~0.1), 10% tail cost (~2.0)
@@ -423,7 +431,8 @@ def test_cppo_nu_tail_weighting_no_std_norm_and_pid_lagrangian():
     assert torch.allclose(tail_delta, torch.full_like(tail_delta, expected_tail), atol=1e-7)
     assert float(tail_delta.abs().mean().item()) > float(non_tail_delta.abs().mean().item())
 
-    # 2) Scale stability: huge positive & negative adv_c in tail are bounded and negative adv_c gets no 1/alpha bonus blowup
+    # 2) Scale stability: huge positive & negative adv_c in tail are bounded and negative adv_c gets no 1/alpha bonus
+    # blowup
     adv_c_extreme = torch.tensor([0.5, 10.0, 10.0, -10.0], dtype=torch.float32)
     comb_ext = est.combine_advantages(adv_r, adv_c_extreme, ep_c, lam=lam, algo="cppo")
     delta_ext = comb_ext - adv_r_norm / (1.0 + lam)
@@ -493,8 +502,12 @@ def test_cbf_transition_actor_freeze_critic_reheat():
 
     # Freeze actor for Critic re-warming (CBF transition)
     model.set_actor_frozen(True)
-    actor_before = [p.detach().clone() for p in list(model.sem_spatial.parameters()) + list(model.sem_res_mlp.parameters())]
-    critic_before = [p.detach().clone() for p in list(model.critic_net.parameters()) + list(model.cost_critic_net.parameters())]
+    actor_before = [
+        p.detach().clone() for p in list(model.sem_spatial.parameters()) + list(model.sem_res_mlp.parameters())
+    ]
+    critic_before = [
+        p.detach().clone() for p in list(model.critic_net.parameters()) + list(model.cost_critic_net.parameters())
+    ]
     base_before = [p.detach().clone() for p in model.base.parameters()]
 
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2)
@@ -513,7 +526,9 @@ def test_cbf_transition_actor_freeze_critic_reheat():
         assert torch.equal(p_old, p_new)
     critic_changed = any(
         not torch.equal(p_old, p_new)
-        for p_old, p_new in zip(critic_before, list(model.critic_net.parameters()) + list(model.cost_critic_net.parameters()))
+        for p_old, p_new in zip(
+            critic_before, list(model.critic_net.parameters()) + list(model.cost_critic_net.parameters())
+        )
     )
     assert critic_changed, "Reward and Cost Critics must update during CBF re-warming"
 
@@ -524,7 +539,10 @@ def test_cbf_transition_actor_freeze_critic_reheat():
 
 
 def test_hit_low_now_no_forward_sliding_and_cost_scale():
-    """Verify hit_low_now blocks forward penetration at obstacle rim without +0.025m/+0.045m slide assist, and COST_W_COL=10."""
+    """
+    Verify hit_low_now blocks forward penetration at obstacle rim without +0.025m/+0.045m slide assist, and
+    COST_W_COL=10.
+    """
     assert COST_W_COL == pytest.approx(10.0)
     assert COST_W_LOW == pytest.approx(1.5)
     assert COST_W_GAS == pytest.approx(1.0)
@@ -582,7 +600,9 @@ def test_hit_low_now_no_forward_sliding_and_cost_scale():
             assert float(env.rx[0].item()) <= rim_x_max
             assert abs(float(env.ry[0].item())) < 1e-4
     assert hit_count >= 5, f"Expected sustained rim impedance stop against low obstacle, got {hit_count} hits"
-    assert COST_W_LOW <= cum_low_cost < COST_W_COL, f"Non-fatal rim contact cost ({cum_low_cost}) must stay below COST_W_COL ({COST_W_COL})"
+    assert (
+        COST_W_LOW <= cum_low_cost < COST_W_COL
+    ), f"Non-fatal rim contact cost ({cum_low_cost}) must stay below COST_W_COL ({COST_W_COL})"
 
 
 def test_context_rl_student_policy_v_min_clipping():
@@ -619,7 +639,10 @@ def test_context_rl_student_policy_v_min_clipping():
 
 
 def test_expanded_frozen_student_capacity_non_regression_and_cpu_latency():
-    """Verify expanded 4-Ch FrozenBackboneSemanticStudent (24ch / 48 / 192->96->2, brake 96->1) maintains max_abs_diff == 0.0 and p95 <= 0.15 ms CPU."""
+    """
+    Verify expanded 4-Ch FrozenBackboneSemanticStudent (24ch / 48 / 192->96->2, brake 96->1) maintains max_abs_diff ==
+    0.0 and p95 <= 0.15 ms CPU.
+    """
     import time
 
     base_onnx = os.path.join(WS_ROOT, "src", "disaster_recovery", "config", "sim_policy_student.onnx")
@@ -635,7 +658,11 @@ def test_expanded_frozen_student_capacity_non_regression_and_cpu_latency():
 
     torch.manual_seed(99)
     with torch.no_grad():
-        for p in list(student.sem_spatial.parameters()) + list(student.sem_res_head.parameters()) + list(student.sem_brake_head.parameters()):
+        for p in (
+            list(student.sem_spatial.parameters())
+            + list(student.sem_res_head.parameters())
+            + list(student.sem_brake_head.parameters())
+        ):
             p.normal_(0.0, 0.20)
     student.eval()
 
@@ -671,7 +698,9 @@ def test_expanded_frozen_student_capacity_non_regression_and_cpu_latency():
 
 
 def test_eval_determinism_regime_balance_cbf_and_safe_unseen_sr():
-    """Verify bit-exact eval determinism, balanced 8-regime distribution for 400 episodes, CBF eval, and safe_unseen_sr."""
+    """
+    Verify bit-exact eval determinism, balanced 8-regime distribution for 400 episodes, CBF eval, and safe_unseen_sr.
+    """
     # 1) Balanced 8-regime distribution for N=400 eval seeds (no >=90 hardcoding bias)
     seeds_400 = make_eval_seeds(400, 10000)
     env_bal = VectorDisasterEnv(
@@ -740,7 +769,9 @@ def test_eval_determinism_regime_balance_cbf_and_safe_unseen_sr():
 
 
 def test_batch_soft_cbf_observed_state_and_strict_real_dr():
-    """Verify BatchSoftCBFShield avoids GT dynamic leakage under Ch3 DR and enable_strict_real_dr toggles real_tb3 clamps."""
+    """
+    Verify BatchSoftCBFShield avoids GT dynamic leakage under Ch3 DR and enable_strict_real_dr toggles real_tb3 clamps.
+    """
     env = VectorDisasterEnv(
         num_envs=1,
         track="sim",
@@ -787,22 +818,40 @@ def test_batch_soft_cbf_observed_state_and_strict_real_dr():
     assert float(u_conf[0, 0].item()) < 0.20
 
     # Strict real_tb3 DR toggle check
-    env_clamped = VectorDisasterEnv(num_envs=64, track="real_tb3", device=torch.device("cpu"), mode="train", base_seed=77, enable_strict_real_dr=False)
+    env_clamped = VectorDisasterEnv(
+        num_envs=64,
+        track="real_tb3",
+        device=torch.device("cpu"),
+        mode="train",
+        base_seed=77,
+        enable_strict_real_dr=False,
+    )
     env_clamped.reset_envs(forced_regime=0)
     assert int(env_clamped.act_lag.max().item()) == 0
     assert float(env_clamped.slip_v.min().item()) >= 0.92 - 1e-6
 
-    env_strict = VectorDisasterEnv(num_envs=64, track="real_tb3", device=torch.device("cpu"), mode="train", base_seed=77, enable_strict_real_dr=True)
+    env_strict = VectorDisasterEnv(
+        num_envs=64,
+        track="real_tb3",
+        device=torch.device("cpu"),
+        mode="train",
+        base_seed=77,
+        enable_strict_real_dr=True,
+    )
     env_strict.reset_envs(forced_regime=0)
     assert int(env_strict.act_lag.max().item()) >= 1
     assert float(env_strict.slip_v.min().item()) < 0.90
 
 
 def test_context_rl_edge_lidar_safety_angles_priming_and_peak_cache():
-    """Verify Part A: angle_min=-pi, n=359 non-multiple scan, 0<r<0.12 preservation, invalid fallback, latch->ch0, 16-tick priming."""
+    """
+    Verify Part A: angle_min=-pi, n=359 non-multiple scan, 0<r<0.12 preservation, invalid fallback, latch->ch0, 16-tick
+    priming.
+    """
     import math
 
-    # 1) angle_min=-pi with n=359 non-multiple scan: front obstacle at 0 rad (middle index ~179-180) must land in front bin 0
+    # 1) angle_min=-pi with n=359 non-multiple scan: front obstacle at 0 rad (middle index ~179-180) must land in front
+    # bin 0
     n = 359
     angle_min = -math.pi
     angle_inc = 2.0 * math.pi / float(n)
@@ -872,17 +921,18 @@ def test_context_rl_edge_lidar_safety_angles_priming_and_peak_cache():
 
 
 def test_recovery_controller_homotopy_icp_se2_cache_gas_and_deadzone():
-    """Verify Part B/D runtime controller fixes: alpha_rl==0 homotopy, far-origin SE(2) ICP, cache sync/no-drag, gas guard, deadzone."""
+    """
+    Verify Part B/D runtime controller fixes: alpha_rl==0 homotopy, far-origin SE(2) ICP, cache sync/no-drag, gas guard,
+    deadzone.
+    """
     import json
     import math
     from disaster_recovery.recovery_controller import (
         RecoveryController,
         SemanticObjectCache,
-        SystemState,
         Waypoint,
         apply_motor_deadzone,
         estimate_scan_velocity_icp,
-        normalize_angle,
     )
     from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner
 
@@ -919,7 +969,12 @@ def test_recovery_controller_homotopy_icp_se2_cache_gas_and_deadzone():
     assert abs(ch1_s[0][0] - 0.50) < 1e-5 and abs(ch1_s[0][1] - 0.85) < 1e-5
     # Incoming odom JSON transformed by same corr_se2 lands in identical corrected frame
     cache.update_from_json(
-        json.dumps({"frame_id": "odom", "objects": [{"marker_id": 5, "class_name": "chair", "x": 1.05, "y": 0.0, "channel": 1}]}),
+        json.dumps(
+            {
+                "frame_id": "odom",
+                "objects": [{"marker_id": 5, "class_name": "chair", "x": 1.05, "y": 0.0, "channel": 1}],
+            }
+        ),
         corr_se2=(0.5, -0.2, 0.5 * math.pi),
     )
     ch1_after, _ = cache.get_channel_tuples()
@@ -1114,6 +1169,7 @@ def test_env_single_raycast_subgoal_obs_and_eval_noisy_dr():
 
     # Verify evaluate_policy_on_holdout forwards v_min and supports deterministic Noisy-DR eval
     eval_8 = make_eval_seeds(8, 10000)
+
     def zero_pol(h: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
         del p
         return torch.zeros((h.shape[0], 2), dtype=torch.float32, device=h.device)
@@ -1129,3 +1185,101 @@ def test_env_single_raycast_subgoal_obs_and_eval_noisy_dr():
     assert r_ndr1["v_min"] == pytest.approx(-0.08, abs=1e-6)
     assert r_ndr1["enable_noisy_dr"] is True
     assert r_ndr1["mean_cost"] == r_ndr2["mean_cost"] and r_ndr1["cvar10_cost"] == r_ndr2["cvar10_cost"]
+
+
+def test_real_thin_obstacle_observation_and_seeded_rollout():
+    env = VectorDisasterEnv(num_envs=2, track="real_tb3", device=torch.device("cpu"), mode="eval",
+                            patch_channels=4, max_steps=32)
+    seeds = [10000, 10001]
+    hist, patch = env.reset_envs(eval_seeds=seeds, forced_regime=0)
+    initial = hist.clone(), patch.clone()
+    env.box_active.zero_()
+    env.cyl_active.zero_()
+    env.low_obs_active.zero_()
+    env.low_obs[0, -1] = torch.tensor([0.41, -0.13, 0.02])
+    env.low_obs_active[0, -1] = True
+    env.hazard_zones[0, 0] = torch.tensor([0.35, 0.20, 0.31, 0.0])
+    env.hazard_active[0, 0] = True
+    env.rx[0], env.ry[0], env.rth[0] = 0.12, -0.31, 0.37
+    # Compare the same raycast noise draw with/without the thin object.
+    generator_state = env.lidar_torch_gen.get_state()
+    with_low = env._cast_lidar()
+    env.low_obs_active[0, -1] = False
+    env.lidar_torch_gen.set_state(generator_state)
+    without_low = env._cast_lidar()
+    assert all(torch.equal(a, b) for a, b in zip(with_low, without_low))
+    env.low_obs_active[0, -1] = True
+    ranges = torch.linspace(0.125, 3.5, 72).repeat(2, 1)
+    feat, patch = env._compute_obs_step(precomputed_lidar=ranges)
+    expected_feat, expected_patch = ContextRLStudentPolicy._build_step_and_patch(
+        ranges[0].numpy(), float(env.odom_x[0]), float(env.odom_y[0]), float(env.odom_th[0]),
+        float(env.goal_x[0]), float(env.goal_y[0]), 0, 0, 0, 0)
+    np.testing.assert_allclose(feat[0], expected_feat, atol=1e-6, rtol=0)
+    np.testing.assert_array_equal(patch[0, 0], expected_patch)
+    with open(os.path.join(PKG_ROOT, "config", "onboard_yolo_params.yaml")) as config:
+        params = yaml.safe_load(config)["onboard_yolo_ncnn_node"]["ros__parameters"]
+    expected_low, expected_haz = ContextRLStudentPolicy.project_semantic_channels(
+        float(env.rx[0]), float(env.ry[0]), float(env.rth[0]), [(0.41, -0.13, params["ch1_radius_m"])],
+        [(0.35, 0.20, params["ch2_radius_m"])])
+    np.testing.assert_allclose(patch[0, 1], expected_low, atol=1e-6, rtol=0)
+    np.testing.assert_allclose(patch[0, 2], expected_haz, atol=1e-6, rtol=0)
+    assert torch.count_nonzero(patch[0, 3]) == 0
+    assert float(env._obs_low_state[0, -1, 2]) == pytest.approx(0.22)
+
+    # Exact-center contact with a sub-LiDAR obstacle, and a simultaneous hard wall collision.
+    env.rx[0], env.ry[0] = env.low_obs[0, -1, :2].unbind()
+    env.rx[1] = env.bounds[1, 0]
+    zeros = torch.zeros(2, 2)
+    _, _, _, done, info = env.step(zeros)
+    assert info["low_obs_contact"].tolist() == [True, False]
+    assert float(info["low_contact_penalty"][0]) < 0
+    assert done.tolist() == info["collision"].tolist() == [False, True]
+    clearance = torch.hypot(env.rx[0] - 0.41, env.ry[0] + 0.13)
+    assert float(clearance) == pytest.approx(0.02 + TB3_RADIUS + 0.022, abs=1e-6)
+
+    hist, patch = env.reset_envs(eval_seeds=seeds, forced_regime=0)
+    assert torch.equal(hist, initial[0]) and torch.equal(patch, initial[1])
+    assert not env.hit_low_obs.any()
+    for tick in range(128):
+        action = zeros if tick else torch.tensor([[float("nan"), float("inf")], [float("inf"), -float("inf")]])
+        hist, patch, reward, done, info = env.step(action)
+        if tick == 0:
+            assert env.last_cmd.tolist() == torch.tensor([[0, TB3_MAX_W], [TB3_MAX_V, -TB3_MAX_W]]).tolist()
+        for value in (hist, patch, reward, info["cost"], env.rx, env.ry):
+            assert torch.isfinite(value).all()
+        assert torch.equal(done, info["collision"] | info["reached"] | info["timeout"])
+        if done.any():
+            env.reset_envs(torch.where(done)[0], eval_seeds=seeds)
+
+
+def test_thin_obstacle_spawns_clear_of_solid_geometry():
+    env = VectorDisasterEnv(num_envs=1, device=torch.device("cpu"))
+    for seed in range(64):
+        scene = env._build_single_layout(seed, forced_regime=seed % 8)
+        boxes = scene["boxes"][scene["box_act"]]
+        rocks = scene["cyls"][scene["cyl_act"]]
+        xmin, xmax, ymin, ymax = scene["bounds"]
+        for x, y, radius in scene["low_obs"][scene["low_obs_act"]]:
+            if radius > 0.061:
+                continue
+            assert xmin + radius <= x <= xmax - radius and ymin + radius <= y <= ymax - radius
+            dx = np.maximum(np.abs(x - boxes[:, 0]) - boxes[:, 2], 0)
+            dy = np.maximum(np.abs(y - boxes[:, 1]) - boxes[:, 3], 0)
+            assert np.all(np.hypot(dx, dy) >= radius), seed
+            assert np.all(np.hypot(x - rocks[:, 0], y - rocks[:, 1]) >= rocks[:, 2] + radius), seed
+
+
+def test_ch3_matches_confirmed_tracker_at_training_covariance():
+    from disaster_recovery.dynamic_tracker import DynamicObstacleTracker, TrackedObstacle
+
+    env = VectorDisasterEnv(num_envs=1, device=torch.device("cpu"), mode="eval", patch_channels=4)
+    env.reset_envs(eval_seeds=[10000], forced_regime=0)
+    env.cyl_hist_fifo.zero_()
+    env.cyl_hist_fifo[0, 0, 0] = torch.tensor([0.39, -0.17, 0.08, -0.13, 0.21, 1.0])
+    tracker = DynamicObstacleTracker()
+    tracker.tracks[1] = TrackedObstacle(
+        track_id=1, x=0.39, y=-0.17, radius=0.08, vx=-0.13, vy=0.21,
+        P_4x4=np.diag([0.02**2, 0.02**2, 0.10**2, 0.10**2]),
+        last_update_stamp=1.0, age=5, hits=5, is_confirmed=True)
+    expected = tracker.project_ch3(float(env.rx[0]), float(env.ry[0]), float(env.rth[0]), now_sec=1.0)
+    np.testing.assert_allclose(env._compute_dynamic_ch3()[0, 0], expected, atol=1e-6, rtol=0)

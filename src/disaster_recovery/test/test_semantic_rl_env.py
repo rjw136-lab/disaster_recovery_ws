@@ -37,7 +37,6 @@ from rl_procedural_env import (  # noqa: E402
 )
 from train_phase2_v100 import (  # noqa: E402
     ContextRLStudent,
-    DistilledEdgeStudent,
     FLAT_INPUT_DIM,
     FrozenBackboneSemanticStudent,
     FrozenBackboneSemanticTeacher,
@@ -591,7 +590,7 @@ def test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad():
         base_teacher.load_state_dict(obj["state_dict"])
     base_teacher.eval()
 
-    opt2_teacher = FrozenBackboneSemanticTeacher(hidden_dim=128, patch_channels=3).to(device)
+    opt2_teacher = FrozenBackboneSemanticTeacher(hidden_dim=128, patch_channels=3, base_backbone="gru_1ch").to(device)
     opt2_teacher.load_warm_start(base_teacher)
     opt2_teacher.enable_semantic_kernel(1.0)
     opt2_teacher.eval()
@@ -600,7 +599,9 @@ def test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad():
     assert any(p.requires_grad for p in opt2_teacher.sem_res_mlp.parameters())
     # Verify persistent scale_gate survives state_dict serialization
     assert "sem_safety_head.scale_gate" in opt2_teacher.state_dict()
-    reloaded_teacher = FrozenBackboneSemanticTeacher(hidden_dim=128, patch_channels=3).to(device)
+    reloaded_teacher = FrozenBackboneSemanticTeacher(hidden_dim=128, patch_channels=3, base_backbone="gru_1ch").to(
+        device
+    )
     reloaded_teacher.load_state_dict(opt2_teacher.state_dict())
     assert float(reloaded_teacher.sem_safety_head.scale_gate.item()) == 1.0
 
@@ -647,7 +648,9 @@ def test_frozen_residual_option2_exact_phase2b_parity_and_semantic_grad():
     patch_fwd_haz[:, 1, 7:10, 5:7] = 1.0  # Ch1 low obstacle directly ahead
     with torch.no_grad():
         # Force residual to try driving straight ahead full speed
-        adv_teacher = FrozenBackboneSemanticTeacher(hidden_dim=128, patch_channels=3).to(device)
+        adv_teacher = FrozenBackboneSemanticTeacher(hidden_dim=128, patch_channels=3, base_backbone="gru_1ch").to(
+            device
+        )
         adv_teacher.load_warm_start(base_teacher)
         adv_teacher.sem_res_mlp[-1].bias.copy_(torch.tensor([5.0, 0.0]))
         adv_teacher.enable_semantic_kernel(0.0)

@@ -46,6 +46,9 @@ TB3_RADIUS = 0.095  # Physical half-width 0.089m + slight corner envelope
 COLLISION_DIST = 0.108
 GOAL_REACH_RADIUS = 0.18
 MAX_RANGE_M = 3.5
+# Class radii published by the onboard detector (onboard_yolo_params.yaml).
+ONBOARD_LOW_RADIUS_M = 0.22
+ONBOARD_HAZARD_RADIUS_M = 0.55
 
 # Observation constants
 NUM_RAYS = 72
@@ -236,7 +239,10 @@ class VectorDisasterEnv:
             int(max(0, min(4, ch3_delay_ticks_range[0]))),
             int(max(0, min(4, ch3_delay_ticks_range[1]))),
         )
-        self.ch3_vel_noise_std_range = (float(max(0.0, ch3_vel_noise_std_range[0])), float(max(0.0, ch3_vel_noise_std_range[1])))
+        self.ch3_vel_noise_std_range = (
+            float(max(0.0, ch3_vel_noise_std_range[0])),
+            float(max(0.0, ch3_vel_noise_std_range[1])),
+        )
         self.ch3_occlusion_drop_range = (
             float(np.clip(ch3_occlusion_drop_range[0], 0.0, 1.0)),
             float(np.clip(ch3_occlusion_drop_range[1], 0.0, 1.0)),
@@ -246,8 +252,14 @@ class VectorDisasterEnv:
             if enable_plicp_vel_noise_dr is None
             else bool(enable_plicp_vel_noise_dr)
         )
-        self.plicp_v_noise_std_range = (float(max(0.0, plicp_v_noise_std_range[0])), float(max(0.0, plicp_v_noise_std_range[1])))
-        self.plicp_w_noise_std_range = (float(max(0.0, plicp_w_noise_std_range[0])), float(max(0.0, plicp_w_noise_std_range[1])))
+        self.plicp_v_noise_std_range = (
+            float(max(0.0, plicp_v_noise_std_range[0])),
+            float(max(0.0, plicp_v_noise_std_range[1])),
+        )
+        self.plicp_w_noise_std_range = (
+            float(max(0.0, plicp_w_noise_std_range[0])),
+            float(max(0.0, plicp_w_noise_std_range[1])),
+        )
         self.plicp_hold_ticks = int(max(1, plicp_hold_ticks))
         if subgoal_obs_prob is None:
             self.subgoal_obs_prob = 0.50 if ((mode == "train") and (self.patch_channels >= 4)) else 0.0
@@ -547,7 +559,12 @@ class VectorDisasterEnv:
                 rth = float(r.uniform(-0.20, 0.20))
                 corner_x = float(r.uniform(1.25, 1.75))
                 wp1 = (corner_x, 0.0)
-                boxes[0] = [0.5 * (-0.8 + (corner_x - half_c)), 0.5 * (half_c + 2.8), 0.5 * ((corner_x - half_c) - (-0.8)), 0.5 * (2.8 - half_c)]
+                boxes[0] = [
+                    0.5 * (-0.8 + (corner_x - half_c)),
+                    0.5 * (half_c + 2.8),
+                    0.5 * ((corner_x - half_c) - (-0.8)),
+                    0.5 * (2.8 - half_c),
+                ]
                 box_act[0] = True
                 far_x = corner_x + half_c
                 boxes[1] = [0.5 * (far_x + 2.8), 0.5 * (-half_c + 2.8), 0.5 * (2.8 - far_x), 0.5 * (2.8 + half_c)]
@@ -556,14 +573,21 @@ class VectorDisasterEnv:
                 gy = float(r.uniform(1.5, 2.25))
                 if r.rand() < 0.75:
                     rad = float(r.uniform(0.14, 0.18))
-                    cyls[0] = [float(r.uniform(0.50, corner_x - 0.3)), float(r.uniform(0.05, half_c - rad)) * (1 if r.rand() < 0.5 else -1), rad, 0.0, 0.0]
+                    cyls[0] = [
+                        float(r.uniform(0.50, corner_x - 0.3)),
+                        float(r.uniform(0.05, half_c - rad)) * (1 if r.rand() < 0.5 else -1),
+                        rad,
+                        0.0,
+                        0.0,
+                    ]
                     if corr_w - 2.0 * rad >= 0.34:
                         cyl_act[0] = True
 
         elif regime == 2:
             # Regime 2: Generalized 3-way high-speed dynamic curriculum (continuous DR, zero world hardcoding)
             #   - 20% (or 100% if sinusoidal disabled): linear moving obstacles (v=0.10..0.20 m/s) in maze partitions
-            #   - 40%: narrow gate (0.85..1.50 m) orthogonal reciprocating crossing (+-0.35 m, r=0.15..0.23, vy=0.20..0.45, w=0.7..1.2)
+            # - 40%: narrow gate (0.85..1.50 m) orthogonal reciprocating crossing (+-0.35 m, r=0.15..0.23,
+            # vy=0.20..0.45, w=0.7..1.2)
             #   - 40%: baffle/corridor axial head-on reciprocating (r=0.15..0.23, amp_x=0.70..1.30, vx=0.25..0.45)
             u_dyn = float(r.rand()) if self.enable_sinusoidal_dynamic else 0.0
             if u_dyn < 0.20:
@@ -589,7 +613,10 @@ class VectorDisasterEnv:
                     for _ in range(20):
                         cx_c = float(r.uniform(0.75, gx - 0.35))
                         cy_c = float(r.uniform(-half_w * 0.65, half_w * 0.65))
-                        if math.hypot(cx_c - rx, cy_c - ry) >= rad + 0.68 and math.hypot(cx_c - gx, cy_c - gy) >= rad + 0.42:
+                        if (
+                            math.hypot(cx_c - rx, cy_c - ry) >= rad + 0.68
+                            and math.hypot(cx_c - gx, cy_c - gy) >= rad + 0.42
+                        ):
                             cx, cy = cx_c, cy_c
                             break
                     if abs(cy) < 0.45:
@@ -599,7 +626,8 @@ class VectorDisasterEnv:
                     cyls[k] = [cx, cy, rad, speed * math.cos(vang), speed * math.sin(vang)]
                     cyl_act[k] = True
             elif u_dyn < 0.60:
-                # 40%: Narrow gate orthogonal reciprocating crossing (calibrated for Ch3 observability & physical passability)
+                # 40%: Narrow gate orthogonal reciprocating crossing (calibrated for Ch3 observability & physical
+                # passability)
                 half_w = float(r.uniform(1.35, 1.85))
                 gate_w = float(r.uniform(1.05, 1.50))
                 gate_x = float(r.uniform(1.10, 1.55))
@@ -631,7 +659,8 @@ class VectorDisasterEnv:
                         off_x = float(r.uniform(min_off, 0.36))
                         x0 = gate_x - off_x
                     else:
-                        # Place 2nd crossing obstacle downstream with staging pocket so it enters +-0.90m Ch3 cleanly after gate
+                        # Place 2nd crossing obstacle downstream with staging pocket so it enters +-0.90m Ch3 cleanly
+                        # after gate
                         off_x = float(r.uniform(0.80, 1.05))
                         x0 = gate_x + off_x
                     y0 = gate_y
@@ -869,7 +898,10 @@ class VectorDisasterEnv:
                     cy = float(r.uniform(-half_w + rad + 0.16, half_w - rad - 0.16))
                     if math.hypot(cx - rx, cy - ry) < rad + 0.36 or math.hypot(cx - gx, cy - gy) < rad + 0.36:
                         continue
-                    if math.hypot(cx - wp1[0], cy - wp1[1]) < rad + 0.28 or math.hypot(cx - wp2[0], cy - wp2[1]) < rad + 0.28:
+                    if (
+                        math.hypot(cx - wp1[0], cy - wp1[1]) < rad + 0.28
+                        or math.hypot(cx - wp2[0], cy - wp2[1]) < rad + 0.28
+                    ):
                         continue
                     if all(math.hypot(cx - px, cy - py) >= rad + pr + 0.36 for px, py, pr in placed_low):
                         placed_low.append((cx, cy, rad))
@@ -884,7 +916,10 @@ class VectorDisasterEnv:
                     cx = float(r.uniform(0.55, gx - 0.38))
                     flank_side = 1.0 if (k % 2 == 0) else -1.0
                     cy = flank_side * float(r.uniform(half_w * 0.55, half_w - rad - 0.12))
-                    if math.hypot(cx - wp1[0], cy - wp1[1]) < rad + 0.32 or math.hypot(cx - wp2[0], cy - wp2[1]) < rad + 0.32:
+                    if (
+                        math.hypot(cx - wp1[0], cy - wp1[1]) < rad + 0.32
+                        or math.hypot(cx - wp2[0], cy - wp2[1]) < rad + 0.32
+                    ):
                         continue
                     if all(math.hypot(cx - px, cy - py) >= rad + pr + 0.32 for px, py, pr in placed_low):
                         cyls[k] = [cx, cy, rad, 0.0, 0.0]
@@ -992,7 +1027,7 @@ class VectorDisasterEnv:
                     continue
                 rad_t = float(r.uniform(0.02, 0.06))
                 cx_t = float(r.uniform(0.6, max(0.7, gx - 0.5)))
-                cy_t = float(r.uniform(-half_arena_w + 0.30, half_arena_w - 0.30))
+                cy_t = float(r.uniform(bounds[2] + 0.30, bounds[3] - 0.30))
                 if math.hypot(cx_t - gx, cy_t - gy) < 0.5:
                     continue
                 if math.hypot(cx_t - rx, cy_t - ry) < 0.5:
@@ -1000,6 +1035,13 @@ class VectorDisasterEnv:
                 if wp1 is not None and math.hypot(cx_t - wp1[0], cy_t - wp1[1]) < rad_t + 0.28:
                     continue
                 if wp2 is not None and math.hypot(cx_t - wp2[0], cy_t - wp2[1]) < rad_t + 0.28:
+                    continue
+                dx = np.maximum(np.abs(cx_t - boxes[:, 0]) - boxes[:, 2], 0.0)
+                dy = np.maximum(np.abs(cy_t - boxes[:, 1]) - boxes[:, 3], 0.0)
+                if np.any(box_act & (np.hypot(dx, dy) <= rad_t)):
+                    continue
+                cyl_dist = np.hypot(cx_t - cyls[:, 0], cy_t - cyls[:, 1])
+                if np.any(cyl_act & (cyl_dist <= rad_t + cyls[:, 2])):
                     continue
                 blocked = False
                 for j in range(self.MAX_LOW_OBS):
@@ -1256,8 +1298,12 @@ class VectorDisasterEnv:
             self.hazard_bias[idx_t] = 0.0
 
         if self.enable_semantic_noise and self.semantic_reg_delay_steps > 0:
-            low_d = self.sem_rng.randint(1, self.semantic_reg_delay_steps + 1, size=(n_res, n_low_slots)).astype(np.int64)
-            haz_d = self.sem_rng.randint(1, self.semantic_reg_delay_steps + 1, size=(n_res, self.MAX_HAZARDS)).astype(np.int64)
+            low_d = self.sem_rng.randint(1, self.semantic_reg_delay_steps + 1, size=(n_res, n_low_slots)).astype(
+                np.int64
+            )
+            haz_d = self.sem_rng.randint(1, self.semantic_reg_delay_steps + 1, size=(n_res, self.MAX_HAZARDS)).astype(
+                np.int64
+            )
             self.low_obs_reg_delay[idx_t] = torch.from_numpy(low_d).to(self.device)
             self.hazard_reg_delay[idx_t] = torch.from_numpy(haz_d).to(self.device)
         else:
@@ -1431,7 +1477,10 @@ class VectorDisasterEnv:
         t_cyl = torch.where(hit_c, t_cyl, MAX_RANGE_M)
         ranges = torch.minimum(ranges, t_cyl.min(dim=1).values)
 
-        dist_cyls = torch.hypot(self.rx[:, None] - self.cyls[:, :, 0], self.ry[:, None] - self.cyls[:, :, 1]) - self.cyls[:, :, 2]
+        dist_cyls = (
+            torch.hypot(self.rx[:, None] - self.cyls[:, :, 0], self.ry[:, None] - self.cyls[:, :, 1])
+            - self.cyls[:, :, 2]
+        )
         dist_cyls = torch.where(self.cyl_active, dist_cyls, 10.0).min(dim=1).values
 
         min_clear = torch.minimum(wall_clear, torch.minimum(dist_boxes, dist_cyls))
@@ -1462,6 +1511,11 @@ class VectorDisasterEnv:
             noisy = torch.where(glare_mask, glare_val, noisy)
 
         return noisy, min_clear
+
+    def _marker_radii(self, physical_radii: torch.Tensor, onboard_radius: float) -> torch.Tensor:
+        if self.track_cfg.name == "real_tb3":
+            return torch.where(physical_radii > 0, onboard_radius, physical_radii)
+        return physical_radii
 
     def set_ch2_clean_frac(self, frac: float) -> None:
         """Mix a fraction of parallel training envs with clean (zero dropout/miss) Ch2 visibility for CBF alignment."""
@@ -1565,7 +1619,8 @@ class VectorDisasterEnv:
         dy_low = low_wy - self.ry[:, None]
         ego_low_x = c * dx_low + s * dy_low
         ego_low_y = -s * dx_low + c * dy_low
-        low_r = all_low[:, :, 2]
+        # Onboard YOLO reports the configured class radius independently of the contact geometry.
+        low_r = self._marker_radii(all_low[:, :, 2], ONBOARD_LOW_RADIUS_M)
 
         dist_low_grid = torch.hypot(
             self.ego_grid_x - ego_low_x[:, :, None, None],
@@ -1581,7 +1636,7 @@ class VectorDisasterEnv:
         dy_haz = haz_wy - self.ry[:, None]
         ego_haz_x = c * dx_haz + s * dy_haz
         ego_haz_y = -s * dx_haz + c * dy_haz
-        haz_r = torch.clamp(self.hazard_zones[:, :, 2], min=0.15)
+        haz_r = self._marker_radii(self.hazard_zones[:, :, 2], ONBOARD_HAZARD_RADIUS_M).clamp_min(0.15)
 
         dist_haz_grid = torch.hypot(
             self.ego_grid_x - ego_haz_x[:, :, None, None],
@@ -1714,8 +1769,18 @@ class VectorDisasterEnv:
         if self.enable_ch3_dr:
             v_std = self.ch3_vel_noise_std[:, None]
             if bool((v_std > 0.0).any()):
-                dvx = torch.randn((self.B, self.MAX_CYLS), dtype=torch.float32, device=self.device, generator=self.p4_torch_gen) * v_std
-                dvy = torch.randn((self.B, self.MAX_CYLS), dtype=torch.float32, device=self.device, generator=self.p4_torch_gen) * v_std
+                dvx = (
+                    torch.randn(
+                        (self.B, self.MAX_CYLS), dtype=torch.float32, device=self.device, generator=self.p4_torch_gen
+                    )
+                    * v_std
+                )
+                dvy = (
+                    torch.randn(
+                        (self.B, self.MAX_CYLS), dtype=torch.float32, device=self.device, generator=self.p4_torch_gen
+                    )
+                    * v_std
+                )
                 new_vn = torch.stack([dvx, dvy], dim=-1)
                 if upd_mask is None:
                     self._obs_ch3_vnoise.copy_(new_vn)
@@ -1732,7 +1797,9 @@ class VectorDisasterEnv:
                     )
             drop_p = self.ch3_drop_prob[:, None]
             if bool((drop_p > 0.0).any()):
-                u_keep = torch.rand((self.B, self.MAX_CYLS), dtype=torch.float32, device=self.device, generator=self.p4_torch_gen)
+                u_keep = torch.rand(
+                    (self.B, self.MAX_CYLS), dtype=torch.float32, device=self.device, generator=self.p4_torch_gen
+                )
                 keep_m = u_keep >= drop_p
                 if upd_mask is None:
                     self._obs_ch3_keep = keep_m
@@ -1852,7 +1919,8 @@ class VectorDisasterEnv:
             patch = torch.cat([ch0, ch1, ch2, ch3], dim=1)
 
         # Target polar in ESTIMATED (odom-drifted) robot frame!
-        # Optionally supply nav_wp / 0.45..1.50 m lookahead subgoal during 4-Ch training to align dist_norm with A* subgoals.
+        # Optionally supply nav_wp / 0.45..1.50 m lookahead subgoal during 4-Ch training to align dist_norm with A*
+        # subgoals.
         dx_est = self.goal_x - self.odom_x
         dy_est = self.goal_y - self.odom_y
         if bool(self.use_subgoal_obs.any()):
@@ -1921,7 +1989,7 @@ class VectorDisasterEnv:
         """
         self.steps += 1
 
-        clean_act = torch.nan_to_num(action, nan=0.0, posinf=TB3_MAX_V, neginf=self.v_min)
+        clean_act = torch.nan_to_num(action, nan=0.0)
         raw_v = torch.clamp(clean_act[:, 0], self.v_min, TB3_MAX_V)
         raw_w = torch.clamp(clean_act[:, 1], -TB3_MAX_W, TB3_MAX_W)
         cmd = torch.stack([raw_v, raw_w], dim=-1)
@@ -1992,6 +2060,9 @@ class VectorDisasterEnv:
             use_cand_ref = d_lo_ref < 1e-4
             ux_lo = torch.where(use_cand_ref, (cand_x - near_cx) / near_d, dx_lo_ref / torch.clamp(d_lo_ref, min=1e-4))
             uy_lo = torch.where(use_cand_ref, (cand_y - near_cy) / near_d, dy_lo_ref / torch.clamp(d_lo_ref, min=1e-4))
+            at_center = use_cand_ref & (d_lo[batch_arange, min_idx] < 1e-4)
+            ux_lo = torch.where(at_center, -torch.cos(prev_rth), ux_lo)
+            uy_lo = torch.where(at_center, -torch.sin(prev_rth), uy_lo)
             cand_x = torch.where(hit_low_now, near_cx + ux_lo * push_lo_r, cand_x)
             cand_y = torch.where(hit_low_now, near_cy + uy_lo * push_lo_r, cand_y)
             new_low_hit = hit_low_now & (~self.hit_low_obs)
@@ -2014,8 +2085,14 @@ class VectorDisasterEnv:
         if self.enable_plicp_vel_noise_dr:
             # Stage 3 PLICP 5 Hz sample-hold velocity noise DR
             upd_mask = ((self.steps + self.plicp_phase) % self.plicp_hold_ticks == 0) | (self.steps == 1)
-            n_v = torch.randn(self.B, dtype=torch.float32, device=self.device, generator=self.p4_torch_gen) * self.plicp_v_std
-            n_w = torch.randn(self.B, dtype=torch.float32, device=self.device, generator=self.p4_torch_gen) * self.plicp_w_std
+            n_v = (
+                torch.randn(self.B, dtype=torch.float32, device=self.device, generator=self.p4_torch_gen)
+                * self.plicp_v_std
+            )
+            n_w = (
+                torch.randn(self.B, dtype=torch.float32, device=self.device, generator=self.p4_torch_gen)
+                * self.plicp_w_std
+            )
             new_vw = torch.stack([v_meas + n_v, w_meas + n_w], dim=-1)
             self.plicp_held_vw = torch.where(upd_mask[:, None], new_vw, self.plicp_held_vw)
             self.actual_vw = self.plicp_held_vw.clone()
@@ -2132,7 +2209,12 @@ class VectorDisasterEnv:
         self.min_dist_seen = torch.minimum(self.min_dist_seen, nav_dist)
 
         # Positive reward for safely threading narrow passages (<0.34m clearance without crashing)
-        tight_safe = (min_clear >= COLLISION_DIST + 0.015) & (min_clear < 0.34) & (actual_ds > 0.008) & (~self.bypass_bonus_given)
+        tight_safe = (
+            (min_clear >= COLLISION_DIST + 0.015)
+            & (min_clear < 0.34)
+            & (actual_ds > 0.008)
+            & (~self.bypass_bonus_given)
+        )
         bypass_bonus = torch.where(tight_safe, 3.5, 0.0)
         self.bypass_bonus_given |= tight_safe
 
@@ -2144,11 +2226,22 @@ class VectorDisasterEnv:
         self.gate2_done |= g2_pass
 
         # Tactile feedback + unpin/escape rewards on invisible sub-LiDAR plinth
-        unpin_now = self.hit_plinth & (~hit_plinth_now) & (d_p > self.plinth[:, 2] + TB3_RADIUS + 0.05) & (~self.plinth_unpin_bonus_given)
+        unpin_now = (
+            self.hit_plinth
+            & (~hit_plinth_now)
+            & (d_p > self.plinth[:, 2] + TB3_RADIUS + 0.05)
+            & (~self.plinth_unpin_bonus_given)
+        )
         unpin_bonus = torch.where(unpin_now, 2.0, 0.0)
         self.plinth_unpin_bonus_given |= unpin_now
 
-        cleared_plinth = self.hit_plinth & (~hit_plinth_now) & (d_p > self.plinth[:, 2] + TB3_RADIUS + 0.08) & (~self.plinth_escape_bonus_given) & (self.rx > self.plinth[:, 0] + 0.05)
+        cleared_plinth = (
+            self.hit_plinth
+            & (~hit_plinth_now)
+            & (d_p > self.plinth[:, 2] + TB3_RADIUS + 0.08)
+            & (~self.plinth_escape_bonus_given)
+            & (self.rx > self.plinth[:, 0] + 0.05)
+        )
         plinth_bonus = torch.where(cleared_plinth, 6.0, 0.0)
         self.plinth_escape_bonus_given |= cleared_plinth
 
@@ -2220,7 +2313,8 @@ class VectorDisasterEnv:
             min_dyn_dist = d_dyn_masked.min(dim=1).values
 
             # General physical yield condition (zero scenario/regime hardcoding):
-            # Front nearby dynamic obstacle (surface dist <= 0.90 m) actively approaching or crossing robot's forward corridor
+            # Front nearby dynamic obstacle (surface dist <= 0.90 m) actively approaching or crossing robot's forward
+            # corridor
             cos_th_d = torch.cos(self.rth)[:, None]
             sin_th_d = torch.sin(self.rth)[:, None]
             ego_x_dyn = dx_dyn * cos_th_d + dy_dyn * sin_th_d
@@ -2650,7 +2744,8 @@ class BatchSoftCBFShield:
         lid_deep_r = torch.zeros_like(lid_x)
         lid_max_range = torch.full_like(lid_x, 1.20)
 
-        # 2) Dynamic cylinders in ego frame (delayed/confirmed tracker estimate under Ch3 DR when use_observed_state=True)
+        # 2) Dynamic cylinders in ego frame (delayed/confirmed tracker estimate under Ch3 DR when
+        # use_observed_state=True)
         if eff_use_obs and env.enable_ch3_dr:
             batch_arange = torch.arange(b, device=dev)
             delay_idx = torch.clamp(env.ch3_delay_ticks, 0, 4)
@@ -2684,7 +2779,8 @@ class BatchSoftCBFShield:
         dyn_deep_r = torch.zeros_like(dyn_x)
         dyn_max_range = torch.full_like(dyn_x, 2.20)
 
-        # 3) Ch1 Low obstacles in ego frame (delayed/noisy detections when use_observed_state=True & enable_semantic_noise)
+        # 3) Ch1 Low obstacles in ego frame (delayed/noisy detections when use_observed_state=True &
+        # enable_semantic_noise)
         if eff_use_obs and env.enable_semantic_noise and env.use_semantic_channels:
             l_wx = env._obs_low_state[:, :, 0]
             l_wy = env._obs_low_state[:, :, 1]
@@ -2694,6 +2790,8 @@ class BatchSoftCBFShield:
             l_wx = env.low_obs[:, :, 0]
             l_wy = env.low_obs[:, :, 1]
             l_rc = env.low_obs[:, :, 2]
+            if eff_use_obs:
+                l_rc = env._marker_radii(l_rc, ONBOARD_LOW_RADIUS_M)
             low_vis_mask = env.low_obs_active & (~env.modality_dropped[:, None])
         dx_l = l_wx - env.rx[:, None]
         dy_l = l_wy - env.ry[:, None]
@@ -2709,7 +2807,8 @@ class BatchSoftCBFShield:
         low_deep_r = torch.zeros_like(low_x)
         low_max_range = torch.full_like(low_x, 1.50)
 
-        # 4) Ch2 Gas / Survivor hazards in ego frame (delayed/noisy detections when use_observed_state=True & enable_semantic_noise)
+        # 4) Ch2 Gas / Survivor hazards in ego frame (delayed/noisy detections when use_observed_state=True &
+        # enable_semantic_noise)
         if eff_use_obs and env.enable_semantic_noise and env.use_semantic_channels:
             h_wx = env._obs_haz_state[:, :, 0]
             h_wy = env._obs_haz_state[:, :, 1]
@@ -2719,6 +2818,8 @@ class BatchSoftCBFShield:
             h_wx = env.hazard_zones[:, :, 0]
             h_wy = env.hazard_zones[:, :, 1]
             h_rc = torch.clamp(env.hazard_zones[:, :, 2], min=0.0)
+            if eff_use_obs:
+                h_rc = env._marker_radii(h_rc, ONBOARD_HAZARD_RADIUS_M).clamp_min(0.15)
             if env.ch2_clean_env_frac > 0.0:
                 haz_not_dropped = (~(env.modality_dropped & (~env._clean_ch2_env_mask)))[:, None]
             else:
