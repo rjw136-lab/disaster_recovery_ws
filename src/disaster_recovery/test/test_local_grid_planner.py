@@ -1264,7 +1264,9 @@ def test_step_prunes_buried_stack_top():
     """
     planner = ProposedRecoveryPlanner()
     stack = collections.deque([Waypoint(-2.0, 0.0, 0.0), Waypoint(0.5, 0.0, 0.0)])
-    result = _tick(planner, stack, 10.0, scan=np.array([[0.5, 0.0]], dtype=np.float32), start_pose=stack[0])
+    # The rear ray confirms the route to the retained breadcrumb.
+    scan = np.array([[0.5, 0.0], [-3.0, 0.0]], dtype=np.float32)
+    result = _tick(planner, stack, 10.0, scan=scan, start_pose=stack[0])
     assert planner._last_chosen_idx == 0  # precondition
     assert len(stack) == 1
     _check_tick(result, "ROTATE_ALIGN", 0.0, 0.65, (-0.46, 0.02))

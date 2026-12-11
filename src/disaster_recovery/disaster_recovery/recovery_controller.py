@@ -1105,6 +1105,16 @@ class RecoveryController(Node):
             if delta_dist >= self.log_dist_th or (
                 delta_angle >= self.log_angle_th and delta_dist >= min_angle_log_dist
             ):
+                # Keep the last safe anchor during short contact maneuvers. Bound the
+                # gap so sustained travel along a wall still records the route.
+                scan_pose = getattr(self, "latest_scan_pose", None)
+                if (scan_pose is not None and self.latest_scan_pts is not None and len(self.latest_scan_pts)
+                        and delta_dist <= 1.5 * self.log_dist_th
+                        and math.hypot(self.current_x - scan_pose[0], self.current_y - scan_pose[1]) < 0.05
+                        and abs(normalize_angle(self.current_theta - scan_pose[2])) < 0.25
+                        and np.min(np.hypot(self.latest_scan_pts[:, 0], self.latest_scan_pts[:, 1])) < 0.15
+                        and self._is_record_los_clear(self.last_logged_x, self.last_logged_y)):
+                    return
                 # Conservative record-time loop-closure pruning: preserve waypoint_stack[0] (start_pose)
                 # and never prune across walls/obstacles.
                 pruned_to_idx = self._prune_teleop_loop_closure(self.current_x, self.current_y)
@@ -1154,10 +1164,9 @@ class RecoveryController(Node):
         # Fail-closed when neither occupancy grid nor LiDAR scan evidence is available
         if not has_grid and not has_scan:
             return False
-        if dist <= 0.05:
-            return True
 
         # 1. Local occupancy grid check: reject if segment exits bounds or any cell/8-neighbor has occ >= 0.35
+        grid_observed = has_grid
         if has_grid:
             grid = lp.grid
             steps = max(3, int(math.ceil(dist / max(0.02, 0.5 * grid.res))))
@@ -1166,6 +1175,7 @@ class RecoveryController(Node):
                 ix, iy = grid.world_to_grid(self.current_x + t * dx, self.current_y + t * dy)
                 if not grid.in_bounds(ix, iy):
                     return False
+                grid_observed = grid_observed and grid.observed_free[ix, iy] > 0.25
                 for di in (-1, 0, 1):
                     for dj in (-1, 0, 1):
                         nx, ny = ix + di, iy + dj
@@ -1185,8 +1195,8 @@ class RecoveryController(Node):
                 r_cone = np.hypot(pts[in_cone, 0], pts[in_cone, 1])
                 if float(np.min(r_cone)) < (dist - 0.02):
                     return False
-            elif not has_grid:
-                # No hit inside +/-12 deg cone and no initialized grid: allow only if raw_ranges confirms open rays
+            elif not grid_observed:
+                # Neither mapped free space nor a hit in the cone: require an open raw ray.
                 raw_ranges = getattr(self, "latest_raw_ranges", None)
                 if raw_ranges is None or len(raw_ranges) == 0:
                     return False
@@ -1209,7 +1219,7 @@ class RecoveryController(Node):
                 if np.any(close_hit) or not np.any(open_ray):
                     return False
 
-        return True
+        return bool(has_scan or grid_observed)
 
     def _prune_teleop_loop_closure(
         self,
@@ -1220,6 +1230,12 @@ class RecoveryController(Node):
     ) -> Optional[int]:
         """Prune tangled teleop loops when returning near an earlier visible waypoint; never pops index 0."""
         n_stack = len(self.waypoint_stack)
+        # An immediate out-and-back may have only one intervening breadcrumb.
+        if n_stack >= 2:
+            previous = self.waypoint_stack[-2]
+            if previous.distance_to(rx, ry) < 0.10 and self._is_record_los_clear(previous.x, previous.y):
+                self.waypoint_stack.pop()
+                return n_stack - 2
         if n_stack <= min_loop_len:
             return None
         search_end = n_stack - min_loop_len

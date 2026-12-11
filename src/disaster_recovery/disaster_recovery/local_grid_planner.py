@@ -850,6 +850,8 @@ class ProposedRecoveryPlanner:
             phase2b_mode=self.phase2b_mode,
             enable_spatiotemporal_dynamic_control=self.enable_spatiotemporal_dynamic_control,
         )
+        self._visibility_scan: Optional[np.ndarray] = None
+        self._visibility_heading = 0.0
         self.lookahead_m = float(lookahead_m)
         self.shortcut_rejoin_dist_m = float(shortcut_rejoin_dist_m)
         self.unstuck_window_sec = float(unstuck_window_sec)
@@ -923,6 +925,7 @@ class ProposedRecoveryPlanner:
 
     def reset(self) -> None:
         self.grid.reset()
+        self._visibility_scan = None
         self._anchor_time = None
         self._anchor_x = 0.0
         self._anchor_y = 0.0
@@ -1281,8 +1284,17 @@ class ProposedRecoveryPlanner:
     ) -> List[int]:
         """Breadcrumb indices to try: the last four, newest first, without shortcuts; else nearby ones, oldest first."""
         if not allow_shortcuts:
-            # Cooldown active: strictly follow immediate trailing breadcrumbs in reverse
+            # Stay within the trailing four during cooldown.
             candidates = sorted({max(0, m - 1 - k) for k in range(min(4, m))}, reverse=True)
+            tail = waypoint_list[-1]
+            if tail.distance_to(rx, ry) < 0.75 and not self._breadcrumb_visible(rx, ry, tail):
+                for idx in reversed(candidates[1:]):
+                    wp = waypoint_list[idx]
+                    if (wp.distance_to(tail.x, tail.y) < 0.35
+                            and wp.distance_to(rx, ry) < 0.75 and self._breadcrumb_visible(rx, ry, wp)):
+                        candidates.remove(idx)
+                        candidates.insert(0, idx)
+                        break
         else:
             # Sample candidate indices preferring earliest breadcrumbs in local box
             in_box_indices: List[int] = []
@@ -1312,6 +1324,14 @@ class ProposedRecoveryPlanner:
                 candidates = sorted(set(sampled))
             else:
                 candidates = in_box_indices
+        # After a local shortcut only home and the selected breadcrumb may remain.
+        # Finish that short leg before reversing direction toward a distant home.
+        if allow_shortcuts and candidates == [0, 1] and m == 2 and not self.grid._last_axial_band_active:
+            home, tail = waypoint_list
+            opposing = (home.x - rx) * (tail.x - rx) + (home.y - ry) * (tail.y - ry) < 0.0
+            if (opposing and tail.distance_to(rx, ry) < min(1.35, home.distance_to(rx, ry))
+                    and self._breadcrumb_visible(rx, ry, tail)):
+                candidates.reverse()
         return candidates
 
     def _astar_pass_a(
@@ -1602,6 +1622,8 @@ class ProposedRecoveryPlanner:
           - status_tag == "ASTAR_TRACK": tracking A* subgoal smoothly.
           - status_tag == "ROTATE_ALIGN": large heading alignment turn in place.
         """
+        self._visibility_scan = scan_pts
+        self._visibility_heading = rth
         self.grid.update_scan(rx, ry, rth, scan_pts, raw_ranges=raw_ranges)
         front_min, left_min, right_min, rear_min = self._scan_sector_clearances(scan_pts)
         side_left_min, side_right_min, min_lidar_dist = self._scan_lateral_and_min_clearances(
@@ -1674,6 +1696,38 @@ class ProposedRecoveryPlanner:
             eff_left=eff_left, eff_right=eff_right
         )
 
+    def _breadcrumb_visible(self, rx: float, ry: float, wp: Any) -> bool:
+        """Require observed free space along the chord and an obstacle-free footprint."""
+        grid = self.grid
+        if not grid.initialized:
+            return False
+        dx, dy = wp.x - rx, wp.y - ry
+        steps = max(1, math.ceil(math.hypot(dx, dy) / (0.5 * grid.res)))
+        observed = True
+        for k in range(steps + 1):
+            ix, iy = grid.world_to_grid(rx + dx * k / steps, ry + dy * k / steps)
+            if not grid.in_bounds(ix, iy):
+                return False
+            observed = observed and grid.observed_free[ix, iy] > 0.25
+            for di, dj, _ in grid._hard_offsets:
+                x, y = ix + di, iy + dj
+                if not grid.in_bounds(x, y) or grid.occ[x, y] >= 0.35:
+                    return False
+        if observed:
+            return True
+        # Ray carving starts at 6% of range and uses discrete samples. A current
+        # scan ray through the target cell can confirm the gaps between samples.
+        pts = self._visibility_scan
+        if pts is None or not len(pts):
+            return False
+        bearing = math.atan2(dy, dx) - self._visibility_heading
+        c, s = math.cos(bearing), math.sin(bearing)
+        along = pts[:, 0] * c + pts[:, 1] * s
+        across = np.abs(pts[:, 1] * c - pts[:, 0] * s)
+        distance = math.hypot(dx, dy)
+        rays = (along > 0) & (across * distance <= 0.5 * grid.res * along)
+        return bool(np.any(rays) and np.min(along[rays]) >= distance)
+
     def _step_prune_reached(
         self,
         rx: float,
@@ -1689,19 +1743,22 @@ class ProposedRecoveryPlanner:
             # Check if we physically arrived within 0.55m of any earlier waypoint
             best_reached_idx = None
             for idx in range(len(waypoint_stack) - 1):
-                if waypoint_stack[idx].distance_to(rx, ry) < 0.55:
+                wp = waypoint_stack[idx]
+                if wp.distance_to(rx, ry) < 0.55 and self._breadcrumb_visible(rx, ry, wp):
                     best_reached_idx = idx
                     break
             if best_reached_idx is not None:
                 while len(waypoint_stack) - 1 > best_reached_idx:
                     waypoint_stack.pop()
                 self.shortcut_count += 1
-        while len(waypoint_stack) > 1 and waypoint_stack[-1].distance_to(rx, ry) < reach_prune:
+        while (len(waypoint_stack) > 1 and waypoint_stack[-1].distance_to(rx, ry) < reach_prune
+               and self._breadcrumb_visible(rx, ry, waypoint_stack[-1])):
             waypoint_stack.pop()
 
         if start_pose is not None:
             dist_home = start_pose.distance_to(rx, ry)
-            if (len(waypoint_stack) <= 2 and dist_home <= max(docking_dist_th, wp_reach_radius)) or dist_home <= 0.28:
+            near_home = (len(waypoint_stack) <= 2 and dist_home <= max(docking_dist_th, wp_reach_radius))
+            if (near_home or dist_home <= 0.28) and self._breadcrumb_visible(rx, ry, start_pose):
                 self.planner_mode = "NORMAL"
                 self.last_stuck_reason = "NONE"
                 self._osc_hist.clear()
@@ -2000,7 +2057,9 @@ class ProposedRecoveryPlanner:
         self.planner_mode = "ESCAPE"
         elapsed = now_sec - self._escape_start
         in_narrow_deadend = ((eff_left + eff_right) < 0.44 and max(eff_left, eff_right) < 0.30)
-        rev_thresh = 0.14 if (self.phase2b_mode and self._repeat_escape_count >= 2) else (0.18 if in_narrow_deadend else 0.22)
+        rev_thresh = 0.18 if in_narrow_deadend else 0.22
+        if self.phase2b_mode and self._repeat_escape_count >= 2:
+            rev_thresh = 0.14
         rear_blocked = rear_min <= rev_thresh
 
         # Detect zero-motion / CBF-clamped deadlock during ESCAPE and escalate cleanly
@@ -2040,6 +2099,7 @@ class ProposedRecoveryPlanner:
                     self._escape_escalation_level >= 2
                     and len(waypoint_stack) > 1
                     and waypoint_stack[-1].distance_to(rx, ry) < 0.85
+                    and self._breadcrumb_visible(rx, ry, waypoint_stack[-1])
                 ):
                     # #53: one breadcrumb per escalation, not one on every tick after escalation 2
                     waypoint_stack.pop()
@@ -2223,13 +2283,16 @@ class ProposedRecoveryPlanner:
         if chosen_idx is not None and chosen_idx < len(waypoint_stack) - 1:
             skipped = (len(waypoint_stack) - 1) - chosen_idx
             dist_chosen = waypoint_stack[chosen_idx].distance_to(rx, ry)
-            if (skipped <= 3 and dist_chosen < 1.35) or dist_chosen < 0.75:
+            near = (skipped <= 3 and dist_chosen < 1.35) or dist_chosen < 0.75
+            if near and self._breadcrumb_visible(rx, ry, waypoint_stack[chosen_idx]):
                 for _ in range(skipped):
                     if len(waypoint_stack) > 1:
                         waypoint_stack.pop()
                 self.shortcut_count += 1
                 return
-        if len(waypoint_stack) > 1 and waypoint_stack[-1].distance_to(rx, ry) < 0.70:
+        if (chosen_idx is not None and chosen_idx < len(waypoint_stack) - 1
+                and waypoint_stack[-1].distance_to(rx, ry) < 0.70
+                and self._breadcrumb_visible(rx, ry, waypoint_stack[-2])):
             tix, tiy = self.grid.world_to_grid(waypoint_stack[-1].x, waypoint_stack[-1].y)
             if self.grid.in_bounds(tix, tiy) and hard_blocked[tix, tiy]:
                 waypoint_stack.pop()

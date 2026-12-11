@@ -211,6 +211,7 @@ def test_cb_odometry_loop_closure_prunes_open_loop_and_preserves_start_pose():
     """Returning near an earlier open-space waypoint prunes the loop while preserving waypoint_stack[0]."""
     ctrl = _make_bare_controller()
     ctrl.local_planner.grid.update_scan(0.0, 0.0, 0.0, None)
+    ctrl.local_planner.grid.observed_free.fill(1.0)
     poses = [
         (0.0, 0.0, 0.0),
         (0.4, 0.0, 0.0),
@@ -745,3 +746,115 @@ def test_shield_reset_clears_qp_cache_and_episode_stats():
     assert shield._last_rear_min_m == math.inf
     assert shield._rev_hyst_ticks == 0
     assert shield.total_steps == 0
+
+
+@pytest.mark.parametrize("rub_wall", [True, False], ids=["wall-rubbing", "44cm-corridor"])
+def test_teleop_breadcrumb_return(rub_wall):
+    ctrl = _make_bare_controller()
+    walls = [(-2.0, 0.22, 3.0, 0.22)]
+    if not rub_wall:
+        walls.append((-2.0, -0.22, 3.0, -0.22))
+
+    def record(x, y, th):
+        ang, rng = _raycast(x, y, th, walls)
+        ctrl.latest_scan_pts = _ranges_to_pts(ang, rng)
+        ctrl.latest_raw_ranges = rng
+        ctrl.latest_scan_pose = (x, y, th)
+        ctrl.cb_odometry(_odom_msg(x, y, th))
+
+    for x in (0.0, 0.32, 0.64):
+        record(x, 0.0, 0.0)
+    if rub_wall:
+        for _ in range(8):
+            record(0.77, 0.10, 0.9)
+            record(0.60, 0.08, -0.9)
+            assert len(ctrl.waypoint_stack) == 3
+    for x in (0.96, 1.28, 1.60):
+        record(x, 0.0, 0.0)
+    assert [wp.x for wp in ctrl.waypoint_stack] == [0.0, 0.32, 0.64, 0.96, 1.28, 1.60]
+
+    # Replay legacy wall-side breadcrumbs as well as the newly recorded corridor.
+    if rub_wall:
+        ctrl.waypoint_stack.insert(4, Waypoint(0.85, 0.10, 0.0))
+        ctrl.waypoint_stack.insert(4, Waypoint(0.99, 0.12, 0.0))
+    planner = ctrl.local_planner
+    shield = DiscreteSoftCBFShield(v_min=-0.10, v_max=0.12, w_max=0.45, dt_default=0.1)
+    total_yaw_change = 0.0
+    x, y, th = 1.6, 0.0, math.pi
+    for k in range(200):
+        ang, rng = _raycast(x, y, th, walls)
+        tag, v, w, _ = planner.step(
+            x, y, th, ctrl.waypoint_stack, ctrl.start_pose, _ranges_to_pts(ang, rng),
+            0.12, 0.45, k * 0.1, 0.08, 0.28, raw_ranges=rng,
+        )
+        if tag == "ARRIVED":
+            break
+        cmd = shield.filter(v_nom=v, w_nom=w, rx=x, ry=y, rth=th, dt=0.1, scan_ranges=rng,
+                            angle_min=0.0, angle_increment=2 * math.pi / len(rng),
+                            lifo_waypoints=ctrl.waypoint_stack, now_sec=k * 0.1)
+        dx = cmd.v * math.cos(th) * 0.1
+        assert dx <= 1e-6
+        x += dx
+        y += cmd.v * math.sin(th) * 0.1
+        total_yaw_change += abs(cmd.w) * 0.1
+        th = normalize_angle(th + cmd.w * 0.1)
+        assert abs(y) < 0.08
+    assert total_yaw_change < math.pi / 2
+    assert tag == "ARRIVED" and math.hypot(x, y) <= 0.28
+    assert ctrl.waypoint_stack[0] is ctrl.start_pose
+
+
+@pytest.mark.parametrize("wall", [True, False], ids=["thin-wall", "unobserved"])
+def test_recovery_requires_visible_breadcrumb(wall):
+    planner = ProposedRecoveryPlanner()
+    home = Waypoint(0.24, 0.0, 0.0)
+    route = [home, Waypoint(0.32, 0.1, 0.0), Waypoint(0.28, 0.0, 0.0)]
+    stack = collections.deque(route)
+    planner.grid.update_scan(0.0, 0.0, 0.0, None)
+    if wall:
+        planner.grid.observed_free.fill(1.0)
+        ix, _ = planner.grid.world_to_grid(0.12, 0.0)
+        planner.grid.occ[ix, :] = 1.0
+    assert planner._step_prune_reached(0.0, 0.0, stack, home, 0.08, 0.3) is None
+    assert list(stack) == route
+    planner._step_prune_buried(0.0, 0.0, stack, 0, planner.grid.occ > 0.35)
+    assert list(stack) == route
+
+
+def test_cooldown_tracks_visible_clear_waypoint_past_wall_side_cluster():
+    planner = ProposedRecoveryPlanner()
+    grid = planner.grid
+    grid.update_scan(0.0, 0.0, 0.0, None)
+    grid.observed_free.fill(1.0)
+    _, iy = grid.world_to_grid(0.0, 0.20)
+    grid.occ[:, iy] = 1.0
+    route = [Waypoint(-2.0, 0.0, 0.0), Waypoint(0.62, 0.0, 0.0), Waypoint(0.57, 0.16, 0.0)]
+    assert planner._astar_candidates(0.0, 0.0, route, False, len(route))[0] == 1
+
+
+def test_short_teleop_reversal_keeps_only_visible_anchor():
+    ctrl = _make_bare_controller()
+    for x in (0.0, 0.4):
+        ctrl.cb_odometry(_odom_msg(x, 0.0, 0.0))
+    for _ in range(8):
+        for x in (0.72, 0.4):
+            ctrl.latest_scan_pose = (x, 0.0, 0.0)
+            ctrl.latest_scan_pts = np.array([[2.0, 0.0], [-2.0, 0.0]], dtype=np.float32)
+            ctrl.cb_odometry(_odom_msg(x, 0.0, 0.0))
+        assert [wp.x for wp in ctrl.waypoint_stack] == [0.0, 0.4]
+
+
+def test_record_los_rejects_initialized_unobserved_grid():
+    ctrl = _make_bare_controller()
+    ctrl.current_x = ctrl.current_y = ctrl.current_theta = 0.0
+    ctrl.local_planner.grid.update_scan(0.0, 0.0, 0.0, None)
+    assert not ctrl._is_record_los_clear(0.04, 0.0)
+
+
+def test_buried_waypoint_kept_without_observed_alternative():
+    planner = ProposedRecoveryPlanner()
+    route = [Waypoint(-2.0, 0.0, 0.0), Waypoint(0.5, 0.0, 0.0)]
+    stack = collections.deque(route)
+    planner.step(0.0, 0.0, 0.0, stack, route[0], np.array([[0.5, 0.0]], dtype=np.float32),
+                 0.20, 0.65, 10.0, 0.10, 0.45)
+    assert list(stack) == route
