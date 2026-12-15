@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-Lightweight Zero-Dependency Web Telemetry, YOLO26n MJPEG & Teleop Bridge Node for ROS 2 Humble.
+ROS 2 Humble Web Telemetry, MJPEG and Teleop Bridge.
 
 Subscribes to:
   - /odom (nav_msgs/Odometry)
   - /scan (sensor_msgs/LaserScan)
   - /cmd_vel (geometry_msgs/Twist)
-  - /gas/level (std_msgs/Float32)
+  - /heartbeat (std_msgs/Header)
+  - /gas/level, /gas/voltage, /gas/rs_ro (std_msgs/Float32), /gas/sensor_ok (std_msgs/Bool)
   - /recovery/status (std_msgs/String)
+  - /blackbox/trigger, /aruco/dock_trigger, /aruco/dock_complete (std_msgs/Bool)
+  - /map (nav_msgs/OccupancyGrid), /robot_description (std_msgs/String)
   - /detection/image (sensor_msgs/Image)
   - /detection/objects (std_msgs/String)
   - /disaster/victim_alert (std_msgs/String)
@@ -17,13 +20,17 @@ Subscribes to:
   - /semantic_map/cached_objects (std_msgs/String)
 
 Publishes:
-  - /cmd_vel_remote (geometry_msgs/Twist) via POST /api/teleop with 0.5s dead-man safety stop.
+  - /cmd_vel_remote (geometry_msgs/Twist) via POST /api/teleop with a 0.20 s default timeout.
+  - /host/enable_heartbeat (std_msgs/Bool) via POST /api/heartbeat.
 
-Serves on http://0.0.0.0:<port> (Windows Chrome via http://localhost:8080 under WSL2):
+Serves on http://127.0.0.1:8080 by default:
   - GET  /            -> phase4_telemetry_hud.html
+  - GET  /hud.css     -> offline styles
+  - GET  /api/map.png -> latest occupancy grid image
   - GET  /api/events  -> 10 Hz Server-Sent Events (SSE) JSON stream
   - GET  /video/yolo  -> MJPEG stream of /detection/image (up to 15 FPS)
-  - POST /api/teleop  -> {"v": float, "w": float} clamped to TB3 Burger safe limits
+  - POST /api/teleop  -> {"v": float, "w": float} clamped to the web command limits
+  - POST /api/heartbeat -> {"enable": bool}
 """
 
 import hmac
@@ -48,17 +55,33 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, LaserScan
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Float32, Header, String
 
 from disaster_recovery.recovery_math import (
     quaternion_to_yaw,
     scan_angles_finite_f32,
     scan_range_limits,
 )
+from disaster_recovery.recovery_types import _POSE_ABS_LIMIT_M
 
 ONBOARD_MARKER_ID_MIN = 90000
 _LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '::1')
 HUD_HTML_FILENAME = 'phase4_telemetry_hud.html'
+
+# Host receive-age limits for the display only. Gate and onboard status are sent at 1 Hz.
+TOPIC_TIMEOUTS_S = {
+    '/recovery/status': 3.0, '/odom': 3.0, '/cmd_vel': 3.0, '/scan': 3.0, '/heartbeat': 3.0,
+    '/gas/level': 2.0, '/gas/sensor_ok': 2.0, '/gas/voltage': 2.0, '/gas/rs_ro': 2.0,
+    '/detection/image': 3.0, '/detection/objects': 3.0,
+    '/stream_gate/status': 3.5, '/onboard_yolo/status': 3.5,
+}
+# Wire order in RecoveryController._publish_status. Older messages omit mq2_escape_steps.
+CBF_FIELDS = (
+    'total_steps', 'intervention_steps', 'v_sign_reversals', 'v_stall_toggles', 'reverse_steps',
+    'max_slack_seen', 'mean_solve_ms', 'max_solve_ms', 'mq2_escape_steps',
+)
+LATENCY_STAGES = ('decode', 'infer', 'post', 'total')
+DROP_REASONS = ('stale_frame', 'tf', 'decode', 'horizon', 'range', 'error')
 
 
 def resolve_html_path() -> str:
@@ -89,19 +112,29 @@ def _finite_float(val: Any) -> Optional[float]:
         return None
     try:
         num = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return num if math.isfinite(num) else None
 
 
-def _nonneg_int(val: Any) -> int:
+def _optional_count(val: Any) -> Optional[int]:
     if isinstance(val, bool) or val is None:
-        return 0
+        return None
     try:
         num = int(val)
-    except (TypeError, ValueError):
-        return 0
-    return num if num > 0 else 0
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(val, float) and val != num:
+        return None
+    return num if 0 <= num <= 2**53 - 1 else None  # JavaScript safe integer
+
+
+def _nonneg_int(val: Any) -> int:
+    return _optional_count(val) or 0
+
+
+def _usable_pose(x: float, y: float, yaw: float) -> bool:
+    return abs(x) <= _POSE_ABS_LIMIT_M and abs(y) <= _POSE_ABS_LIMIT_M and math.isfinite(yaw)
 
 
 def parse_recovery_status(raw: str) -> Dict[str, Any]:
@@ -115,37 +148,36 @@ def parse_recovery_status(raw: str) -> Dict[str, Any]:
         key, val = part.split(':', 1)
         key = key.strip().upper()
         val = val.strip()
-        if key == 'STATE':
+        if key == 'STATE' and val:
             out['state'] = val
         elif key == 'FAULTS':
             out['fault'] = val
-        elif key == 'STACK':
-            try:
-                out['stack'] = int(val)
-            except ValueError:
-                pass
+        elif key in ('STACK', 'DYN'):
+            count = _optional_count(val)
+            if count is not None:
+                out['stack' if key == 'STACK' else 'dyn_tracks'] = count
         elif key == 'POSE':
             try:
                 coords = [float(x) for x in val.split(',')[:3]]
-                if len(coords) == 3 and all(math.isfinite(c) for c in coords):
+                if len(coords) == 3 and _usable_pose(*coords):
                     out['pose'] = (coords[0], coords[1], coords[2])
             except ValueError:
                 pass
         elif key == 'CBF':
             fields = val.split(',')
             if len(fields) >= 8:
-                try:
-                    out['cbf_intv'] = int(fields[1])
-                except ValueError:
-                    pass
-                cbf_ms = _finite_float(fields[6])
-                if cbf_ms is not None and cbf_ms >= 0.0:
-                    out['cbf_ms'] = cbf_ms
-        elif key == 'DYN':
-            try:
-                out['dyn_tracks'] = int(val)
-            except ValueError:
-                pass
+                stats = {}
+                for name, field in zip(CBF_FIELDS, fields):
+                    value = (_finite_float(field) if name in ('max_slack_seen', 'mean_solve_ms', 'max_solve_ms')
+                             else _optional_count(field))
+                    if value is not None and value >= 0:
+                        stats[name] = value
+                if stats:
+                    out['cbf'] = stats
+                if 'intervention_steps' in stats:
+                    out['cbf_intv'] = stats['intervention_steps']
+                if 'mean_solve_ms' in stats:
+                    out['cbf_ms'] = stats['mean_solve_ms']
         elif key == 'CROSS':
             out['cross_mode'] = val
     return out
@@ -208,19 +240,34 @@ def parse_onboard_yolo_status(raw: str) -> Optional[Dict[str, Any]]:
     hb_age = _finite_float(data.get('heartbeat_age_s'))
 
     lat = data.get('latency_ms')
-    avg = lat.get('avg') if isinstance(lat, dict) else None
-    total_ms = _finite_float(avg.get('total')) if isinstance(avg, dict) else None
+    latency: Dict[str, Dict[str, float]] = {'last': {}, 'avg': {}}
+    for kind, values in latency.items():
+        group = lat.get(kind) if isinstance(lat, dict) else None
+        if isinstance(group, dict):
+            for stage in LATENCY_STAGES:
+                ms = _finite_float(group.get(stage))
+                if ms is not None and ms >= 0.0:
+                    values[stage] = round(ms, 2)
+    raw_drops = data.get('drops')
+    drops = {}
+    if isinstance(raw_drops, dict):
+        for reason_key in DROP_REASONS:
+            count = _optional_count(raw_drops.get(reason_key))
+            if count is not None:
+                drops[reason_key] = count
 
     return {
         'state': state,
         'reason': reason,
         'rate_hz': round(max(0.0, rate_hz), 2) if rate_hz is not None else 0.0,
         'temp_c': None if temp_c is None else round(temp_c, 2),
-        'throttled': bool(data.get('throttled', False)),
+        'throttled': data.get('throttled') is True,
         'frames': _nonneg_int(data.get('frames')),
         'tracks': _nonneg_int(data.get('tracks')),
         'published': _nonneg_int(data.get('published')),
-        'total_ms_avg': None if total_ms is None else round(max(0.0, total_ms), 2),
+        'total_ms_avg': latency['avg'].get('total'),
+        'latency_ms': latency,
+        'drops': drops,
         'heartbeat_age_s': None if hb_age is None else round(hb_age, 3),
     }
 
@@ -268,7 +315,7 @@ def parse_semantic_cached_objects(
         raw_mid = obj.get('marker_id')
         try:
             marker_id = int(raw_mid) if raw_mid is not None and not isinstance(raw_mid, bool) else (idx + 1)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             marker_id = idx + 1
         out.append({
             'marker_id': marker_id,
@@ -362,13 +409,13 @@ def extract_scan_points(
                 wy = ry + r * math.sin(ang)
                 if math.isfinite(wx) and math.isfinite(wy):
                     pts.append({'x': round(wx, 3), 'y': round(wy, 3)})
-    return pts, round(min_d, 3)
+    return pts, min_d
 
 
 def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
     """Extract basic top-down footprint dimensions from /robot_description URDF XML."""
     info: Dict[str, object] = {
-        'loaded': True,
+        'loaded': False,
         'name': 'turtlebot3_burger',
         'length': 0.138,
         'width': 0.178,
@@ -377,6 +424,8 @@ def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
     }
     try:
         root = ET.fromstring(urdf_xml)
+        if root.tag != 'robot':
+            return info
         if root.attrib.get('name'):
             info['name'] = root.attrib['name']
         for joint in root.findall('joint'):
@@ -386,12 +435,12 @@ def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
                 continue
             xyz_raw = origin.attrib['xyz'].split()[:3]
             if 'scan' in jname and xyz_raw:
-                scan_x = _parse_positive_finite(xyz_raw[0])
+                scan_x = _finite_float(xyz_raw[0])
                 if scan_x is not None:
                     info['scan_x'] = scan_x
             elif 'wheel_left' in jname and len(xyz_raw) >= 2:
                 wheel_y = _parse_positive_finite(xyz_raw[1])
-                if wheel_y is not None:
+                if wheel_y is not None and math.isfinite(wheel_y * 2.0):
                     info['wheel_sep'] = round(wheel_y * 2.0, 4)
         for link in root.findall('link'):
             if 'base_link' in link.attrib.get('name', '').lower():
@@ -407,7 +456,8 @@ def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
                             info['length'] = length
                         if width is not None:
                             info['width'] = width
-    except Exception:
+        info['loaded'] = True
+    except (ET.ParseError, ValueError, LookupError):
         pass
     return info
 
@@ -453,19 +503,25 @@ class WebTelemetryNode(Node):
             self.html_path = resolve_html_path()
 
         self._lock = threading.Lock()
+        self._http_stop = threading.Event()
         self._start_time = time.monotonic()
         self._state: Dict[str, Any] = {
-            'state': 'TELEOP',
+            'state': 'UNKNOWN',
             'fault': 'NONE',
             'stack': 0,
             'cbf_intv': 0,
             'cbf_ms': 0.0,
+            'cbf': None,
             'loop_hz': self.publish_hz,
             'robot': {'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'v': 0.0, 'w': 0.0},
             'trail': [],
             'scan_pts': [],
             'min_lidar': 3.5,
+            'scan_has_return': False,
             'gas': 0.0,
+            'gas_sensor_ok': None,
+            'gas_voltage': None,
+            'gas_rs_ro': None,
             'dyn_tracks': 0,
             'cross_mode': 'NONE',
             'yolo_count': 0,
@@ -504,6 +560,8 @@ class WebTelemetryNode(Node):
                 'tracks': 0,
                 'published': 0,
                 'total_ms_avg': None,
+                'latency_ms': {'last': {}, 'avg': {}},
+                'drops': {},
                 'heartbeat_age_s': None,
             },
             'semantic_objects': [],
@@ -514,7 +572,8 @@ class WebTelemetryNode(Node):
         self._event_queue: Deque[Tuple[int, Dict[str, str]]] = deque(maxlen=64)
         self._event_seq: int = 0
         self._trail_seq: int = 0
-        self._latest_jpeg: Optional[bytes] = self._make_placeholder_jpeg()
+        self._placeholder_jpeg = self._make_placeholder_jpeg()
+        self._latest_jpeg = self._placeholder_jpeg
         self._latest_map_png: Optional[bytes] = None
         self._map_rev: int = 0
         self._frame_times: List[float] = []
@@ -524,10 +583,8 @@ class WebTelemetryNode(Node):
         self._heartbeat_enabled = True
         self._heartbeat_seq = 0
         self._managed_procs: List[subprocess.Popen] = []
-        self._last_robot_rx = 0.0
-        self._last_yolo_rx = 0.0
-        self._last_stream_gate_rx = 0.0
-        self._last_onboard_yolo_rx = 0.0
+        self._last_rx: Dict[str, float] = {}
+        self._last_pose_rx: Optional[float] = None
 
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -547,8 +604,15 @@ class WebTelemetryNode(Node):
         self.create_subscription(Odometry, '/odom', self._cb_odom, qos_sensor)
         self.create_subscription(LaserScan, '/scan', self._cb_scan, qos_sensor)
         self.create_subscription(Twist, '/cmd_vel', self._cb_cmd_vel, 10)
+        self.create_subscription(Header, '/heartbeat', self._cb_heartbeat, qos_reliable)
         self.create_subscription(Float32, '/gas/level', self._cb_gas, 10)
+        self.create_subscription(Bool, '/gas/sensor_ok', self._cb_gas_sensor_ok, 10)
+        self.create_subscription(Float32, '/gas/voltage', self._cb_gas_voltage, 10)
+        self.create_subscription(Float32, '/gas/rs_ro', self._cb_gas_rs_ro, 10)
         self.create_subscription(String, '/recovery/status', self._cb_status, 10)
+        self.create_subscription(Bool, '/blackbox/trigger', self._cb_blackbox_trigger, 10)
+        self.create_subscription(Bool, '/aruco/dock_trigger', self._cb_dock_trigger, 10)
+        self.create_subscription(Bool, '/aruco/dock_complete', self._cb_dock_complete, 10)
         self.create_subscription(Image, '/detection/image', self._cb_detection_image, qos_sensor)
         self.create_subscription(String, '/detection/objects', self._cb_detection_objects, 10)
         self.create_subscription(String, '/disaster/victim_alert', self._cb_victim_alert, 10)
@@ -599,8 +663,7 @@ class WebTelemetryNode(Node):
 
     def _auto_launch_companion_nodes(self):
         """Start host_ai_pipeline, semantic_map_node, and Cartographer if not already running."""
-        time.sleep(0.8)  # allow ROS graph discovery to settle
-        if not rclpy.ok():
+        if self._http_stop.wait(0.8) or not rclpy.ok():  # allow ROS graph discovery to settle
             return
         try:
             active_nodes = set(self.get_node_names())
@@ -659,7 +722,7 @@ class WebTelemetryNode(Node):
             return [(seq, ev) for seq, ev in self._event_queue if seq > last_sent_seq]
 
     def set_heartbeat_enabled(self, enable: bool):
-        """Toggle /host/enable_heartbeat (False triggers COMM_LOST blackout on robot)."""
+        """Request host heartbeat publication. Actual Header reception is tracked separately."""
         flag = bool(enable)
         msg = Bool()
         msg.data = flag
@@ -667,8 +730,8 @@ class WebTelemetryNode(Node):
         with self._lock:
             self._heartbeat_enabled = flag
             self._heartbeat_seq += 1
-            event_msg = ('통신 단절 발동 (/host/enable_heartbeat=False)' if not flag
-                         else '하트비트 복구 (/host/enable_heartbeat=True)')
+            event_msg = ('하트비트 차단 요청 (/host/enable_heartbeat=False)' if not flag
+                         else '하트비트 재개 요청 (/host/enable_heartbeat=True)')
             self._append_event_locked({
                 'msg': event_msg,
                 'tone': 'rose' if not flag else 'emerald',
@@ -703,10 +766,11 @@ class WebTelemetryNode(Node):
         py = float(msg.pose.pose.position.y)
         q = msg.pose.pose.orientation
         yaw = quaternion_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w))
-        if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(yaw)):
+        if not _usable_pose(px, py, yaw):
             return
         with self._lock:
-            self._last_robot_rx = time.monotonic()
+            self._last_rx['/odom'] = time.monotonic()
+            self._last_pose_rx = self._last_rx['/odom']
             robot = self._state['robot']
             robot['x'] = px
             robot['y'] = py
@@ -724,15 +788,58 @@ class WebTelemetryNode(Node):
         if not (math.isfinite(v) and math.isfinite(w)):
             return
         with self._lock:
+            self._last_rx['/cmd_vel'] = time.monotonic()
             self._state['robot']['v'] = v
             self._state['robot']['w'] = w
 
-    def _cb_gas(self, msg: Float32):
-        g = float(msg.data)
-        if not math.isfinite(g):
+    def _cb_heartbeat(self, _msg: Header):
+        # The browser's last enable request is not proof that a Header has arrived.
+        with self._lock:
+            self._last_rx['/heartbeat'] = time.monotonic()
+
+    def _cb_gas_sensor_ok(self, msg: Bool):
+        with self._lock:
+            self._last_rx['/gas/sensor_ok'] = time.monotonic()
+            self._state['gas_sensor_ok'] = msg.data
+            if not msg.data:
+                # A later successful I2C read must not resurrect a pre-fault measurement.
+                for topic in ('/gas/level', '/gas/voltage', '/gas/rs_ro'):
+                    self._last_rx.pop(topic, None)
+
+    def _store_gas_sample(self, topic: str, key: str, msg: Float32):
+        val = float(msg.data)
+        if not math.isfinite(val) or val < 0.0 or (topic == '/gas/level' and val > 1.0):
             return
         with self._lock:
-            self._state['gas'] = max(0.0, g)
+            self._last_rx[topic] = time.monotonic()
+            self._state[key] = val
+
+    def _cb_gas(self, msg: Float32):
+        self._store_gas_sample('/gas/level', 'gas', msg)
+
+    def _cb_gas_voltage(self, msg: Float32):
+        self._store_gas_sample('/gas/voltage', 'gas_voltage', msg)
+
+    def _cb_gas_rs_ro(self, msg: Float32):
+        self._store_gas_sample('/gas/rs_ro', 'gas_rs_ro', msg)
+
+    def _cb_blackbox_trigger(self, msg: Bool):
+        with self._lock:
+            self._append_event_locked({
+                'msg': '블랙박스 기록 요청' if msg.data else '블랙박스 중지 요청', 'tone': 'sky',
+            })
+
+    def _cb_dock_trigger(self, msg: Bool):
+        with self._lock:
+            self._append_event_locked({
+                'msg': 'ArUco 도킹 시작 요청' if msg.data else 'ArUco 도킹 취소 요청', 'tone': 'sky',
+            })
+
+    def _cb_dock_complete(self, msg: Bool):
+        # Both visual alignment and search timeout can emit true. Only the controller owns STATE.
+        if msg.data:
+            with self._lock:
+                self._append_event_locked({'msg': 'ArUco 도킹 완료 신호 수신', 'tone': 'sky'})
 
     def _cb_scan(self, msg: LaserScan):
         with self._lock:
@@ -749,38 +856,46 @@ class WebTelemetryNode(Node):
             max_range_m=3.5,
         )
         with self._lock:
+            self._last_rx['/scan'] = time.monotonic()
             self._state['scan_pts'] = pts
-            self._state['min_lidar'] = min_d
+            self._state['scan_has_return'] = min_d < 3.5
+            self._state['min_lidar'] = round(min_d, 3)
 
     def _cb_status(self, msg: String):
         parsed = parse_recovery_status(msg.data)
-        if not parsed:
+        if 'state' not in parsed:
             return
         with self._lock:
-            self._last_robot_rx = time.monotonic()
+            self._last_rx['/recovery/status'] = time.monotonic()
             prev_state = self._state.get('state')
-            for k in ('state', 'fault', 'stack', 'cbf_intv', 'cbf_ms', 'dyn_tracks', 'cross_mode'):
-                if k in parsed:
-                    self._state[k] = parsed[k]
-            if 'pose' in parsed:
-                px, py, pth = parsed['pose']
+            # Each status is a complete snapshot. In particular, CBF is optional.
+            pose = parsed.pop('pose', None)
+            self._state.update(fault='', stack=0, cbf=None, cbf_intv=0, cbf_ms=0.0, dyn_tracks=0, cross_mode='NONE')
+            self._state.update(parsed)
+            if pose is not None:
+                px, py, pth = pose
+                self._last_pose_rx = self._last_rx['/recovery/status']
                 self._state['robot']['x'] = px
                 self._state['robot']['y'] = py
                 self._state['robot']['yaw'] = pth
-            if 'state' in parsed and parsed['state'] != prev_state:
+            if parsed['state'] != prev_state:
                 self._append_event_locked({
-                    'msg': f"상태 전환 → {parsed['state']} ({self._state.get('fault', 'NONE')})",
-                    'tone': 'amber' if 'GAS' in str(parsed['state']) else 'sky',
+                    'msg': f"상태 전환 → {parsed['state']} ({self._state['fault'] or 'NONE'})",
+                    'tone': 'amber' if self._state['fault'] not in ('', 'NONE') else 'sky',
                 })
 
     def _cb_detection_objects(self, msg: String):
         try:
             data = json.loads(msg.data)
-            dets = data.get('detections', [])
-            with self._lock:
-                self._state['yolo_count'] = len(dets)
-        except Exception:
-            pass
+        except (ValueError, TypeError):
+            return
+        if not isinstance(data, dict) or not isinstance(data.get('detections'), list):
+            return
+        with self._lock:
+            now = time.monotonic()
+            if not self._gate_blocked_locked(now):
+                self._last_rx['/detection/objects'] = now
+                self._state['yolo_count'] = len(data['detections'])
 
     def _cb_victim_alert(self, msg: String):
         now = time.monotonic()
@@ -798,15 +913,20 @@ class WebTelemetryNode(Node):
 
     def _cb_stream_gate_status(self, msg: String):
         parsed = parse_stream_gate_status(msg.data)
-        if parsed is None:
+        if parsed is None or parsed['state'] == 'UNKNOWN':
             return
         now = time.monotonic()
         with self._lock:
             prev_sg = self._state.get('stream_gate')
             prev_state = prev_sg.get('state') if isinstance(prev_sg, dict) else None
             self._state['stream_gate'] = parsed
-            self._last_stream_gate_rx = now
+            self._last_rx['/stream_gate/status'] = now
             new_state = parsed['state']
+            if new_state == 'BLOCKED':
+                self._last_rx.pop('/detection/image', None)
+                self._last_rx.pop('/detection/objects', None)
+                self._frame_times.clear()
+                self._latest_jpeg = self._placeholder_jpeg
             if prev_state in ('OPEN', 'BLOCKED') and new_state != prev_state:
                 self._append_event_locked({
                     'msg': (
@@ -819,7 +939,7 @@ class WebTelemetryNode(Node):
 
     def _cb_onboard_yolo_status(self, msg: String):
         parsed = parse_onboard_yolo_status(msg.data)
-        if parsed is None:
+        if parsed is None or parsed['state'] == 'UNKNOWN':
             return
         now = time.monotonic()
         with self._lock:
@@ -827,7 +947,7 @@ class WebTelemetryNode(Node):
             prev_state = prev_ob.get('state') if isinstance(prev_ob, dict) else None
             prev_throt = bool(prev_ob.get('throttled', False)) if isinstance(prev_ob, dict) else False
             self._state['onboard_yolo'] = parsed
-            self._last_onboard_yolo_rx = now
+            self._last_rx['/onboard_yolo/status'] = now
             new_state = parsed['state']
             if prev_state in ('DISABLED', 'IDLE', 'ACTIVE') and new_state != prev_state:
                 tone = 'amber' if new_state == 'ACTIVE' else ('rose' if new_state == 'DISABLED' else 'sky')
@@ -851,15 +971,17 @@ class WebTelemetryNode(Node):
 
     def _cb_detection_image(self, msg: Image):
         try:
-            channels = 3 if msg.encoding in ('bgr8', 'rgb8') else 1
-            arr = np.frombuffer(msg.data, dtype=np.uint8)
-            expected = msg.height * msg.width * channels
-            if arr.size < expected:
+            if msg.encoding not in ('bgr8', 'rgb8', 'mono8') or not msg.width or not msg.height:
                 return
+            channels = 1 if msg.encoding == 'mono8' else 3
+            row_bytes = msg.width * channels
+            stride = msg.step or row_bytes
+            if stride < row_bytes or len(msg.data) < msg.height * stride:
+                return
+            arr = np.frombuffer(msg.data, dtype=np.uint8, count=msg.height * stride)
+            frame = arr.reshape(msg.height, stride)[:, :row_bytes]
             if channels == 3:
-                frame = arr[:expected].reshape((msg.height, msg.width, channels))
-            else:
-                frame = arr[:expected].reshape((msg.height, msg.width))
+                frame = frame.reshape(msg.height, msg.width, channels)
             if msg.encoding == 'rgb8':
                 frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             ok, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
@@ -867,7 +989,9 @@ class WebTelemetryNode(Node):
                 return
             now = time.monotonic()
             with self._lock:
-                self._last_yolo_rx = now
+                if self._gate_blocked_locked(now):
+                    return
+                self._last_rx['/detection/image'] = now
                 self._latest_jpeg = buf.tobytes()
                 self._frame_times.append(now)
                 cutoff = now - 2.0
@@ -875,41 +999,62 @@ class WebTelemetryNode(Node):
                 if len(self._frame_times) >= 2:
                     dt = self._frame_times[-1] - self._frame_times[0]
                     self._state['yolo_fps'] = round((len(self._frame_times) - 1) / max(0.05, dt), 1)
+                else:
+                    self._state['yolo_fps'] = 0.0
         except Exception as exc:
             self.get_logger().debug(f'Image encode error: {exc}')
 
+    def _fresh_locked(self, topic: str, now: float) -> bool:
+        stamp = self._last_rx.get(topic)
+        return stamp is not None and now - stamp < TOPIC_TIMEOUTS_S[topic]
+
+    def _gate_blocked_locked(self, now: float) -> bool:
+        return self._state['stream_gate']['state'] == 'BLOCKED' and self._fresh_locked('/stream_gate/status', now)
+
     def snapshot_json(self) -> str:
-        now = time.monotonic()
         # Graph queries run before lock acquisition so discovery storms cannot block ROS callbacks.
         whisper_online = self.count_publishers('/disaster/audio_alert') > 0
         yolo_pub_online = self.count_publishers('/detection/image') > 0
         with self._lock:
+            now = time.monotonic()
             if now > self._victim_alert_until:
                 self._state['victim_alert'] = ''
             if now > self._audio_alert_until:
                 self._state['audio_alert'] = ''
-            robot_ever_seen = self._last_robot_rx > 0.0
-            rx_age = round(now - self._last_robot_rx, 1) if robot_ever_seen else -1.0
-            robot_online = robot_ever_seen and (rx_age < 3.0)
-            yolo_online = yolo_pub_online or (
-                self._last_yolo_rx > 0.0 and (now - self._last_yolo_rx) < 3.0
-            )
-            stream_gate_online = (
-                self._last_stream_gate_rx > 0.0 and (now - self._last_stream_gate_rx) < 3.5
-            )
-            onboard_yolo_online = (
-                self._last_onboard_yolo_rx > 0.0 and (now - self._last_onboard_yolo_rx) < 3.5
-            )
+            topics = {
+                name: {
+                    'age_s': round(now - self._last_rx[name], 3) if name in self._last_rx else None,
+                    'online': self._fresh_locked(name, now),
+                } for name in TOPIC_TIMEOUTS_S
+            }
             payload = dict(self._state)
+            payload['topics'] = topics
             payload['semantic_objects'] = self._semantic_buf.snapshot(now)
             payload['uptime_s'] = round(now - self._start_time, 1)
-            payload['robot_online'] = robot_online
-            payload['robot_ever_seen'] = robot_ever_seen
-            payload['last_rx_age_s'] = rx_age
+            status_online = topics['/recovery/status']['online']
+            payload['robot_online'] = status_online or topics['/odom']['online']
+            last_robot_rx = max((self._last_rx[k] for k in ('/odom', '/recovery/status') if k in self._last_rx),
+                                default=None)
+            payload['robot_ever_seen'] = last_robot_rx is not None
+            payload['last_rx_age_s'] = round(now - last_robot_rx, 1) if last_robot_rx is not None else -1.0
+            payload['pose_online'] = (
+                self._last_pose_rx is not None and now - self._last_pose_rx < TOPIC_TIMEOUTS_S['/odom']
+            )
+            if not status_online:
+                payload.update(cbf=None, cbf_intv=0, cbf_ms=0.0)
+            for name, key in (('/gas/sensor_ok', 'gas_sensor_ok'), ('/gas/voltage', 'gas_voltage'),
+                              ('/gas/rs_ro', 'gas_rs_ro')):
+                if not topics[name]['online']:
+                    payload[key] = None
             payload['whisper_online'] = whisper_online
-            payload['yolo_online'] = yolo_online
-            payload['stream_gate_online'] = stream_gate_online
-            payload['onboard_yolo_online'] = onboard_yolo_online
+            payload['yolo_publisher_online'] = yolo_pub_online
+            payload['yolo_online'] = topics['/detection/image']['online']
+            if not payload['yolo_online']:
+                payload['yolo_fps'] = 0.0
+            if not topics['/detection/objects']['online']:
+                payload['yolo_count'] = 0
+            payload['stream_gate_online'] = topics['/stream_gate/status']['online']
+            payload['onboard_yolo_online'] = topics['/onboard_yolo/status']['online']
             payload['heartbeat_enabled'] = self._heartbeat_enabled
             payload['heartbeat_seq'] = self._heartbeat_seq
             return json.dumps(payload, separators=(',', ':'), allow_nan=False)
@@ -955,6 +1100,8 @@ class WebTelemetryNode(Node):
         if not msg.data:
             return
         parsed = parse_urdf_dimensions(msg.data)
+        if not parsed['loaded']:
+            return
         length_raw = parsed.get('length')
         width_raw = parsed.get('width')
         length_mm = length_raw * 1000 if isinstance(length_raw, (int, float)) else 0.0
@@ -972,7 +1119,9 @@ class WebTelemetryNode(Node):
 
     def get_latest_jpeg(self) -> bytes:
         with self._lock:
-            return self._latest_jpeg or b''
+            if not self._fresh_locked('/detection/image', time.monotonic()):
+                return self._placeholder_jpeg
+            return self._latest_jpeg
 
     def _start_http_server(self) -> ThreadingHTTPServer:
         node = self
@@ -1062,26 +1211,32 @@ class WebTelemetryNode(Node):
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/event-stream')
                     self.send_header('Cache-Control', 'no-cache')
-                    self.send_header('Connection', 'keep-alive')
+                    # The response lasts for the stream's lifetime. Do not await another request on shutdown.
+                    self.send_header('Connection', 'close')
                     self.end_headers()
                     period = 1.0 / node.publish_hz
                     # Cursor starts at the queue head so reconnects do not replay stale events.
                     last_event_seq = node.current_event_seq()
                     try:
-                        while rclpy.ok():
+                        while not node._http_stop.is_set() and rclpy.ok():
                             try:
                                 data = node.snapshot_json()
                             except (ValueError, TypeError) as exc:
                                 node.get_logger().warning(f'SSE snapshot serialization skipped: {exc}')
-                                time.sleep(period)
+                                node._http_stop.wait(period)
                                 continue
+                            except RuntimeError:
+                                # Context shutdown can race a ROS graph query already in progress.
+                                if node._http_stop.is_set() or not rclpy.ok():
+                                    break
+                                raise
                             self.wfile.write(f'data: {data}\n\n'.encode('utf-8'))
                             for seq, ev in node.pending_events_after(last_event_seq):
                                 ev_line = json.dumps({'new_event': ev}, separators=(',', ':'))
                                 self.wfile.write(f'data: {ev_line}\n\n'.encode('utf-8'))
                                 last_event_seq = seq
                             self.wfile.flush()
-                            time.sleep(period)
+                            node._http_stop.wait(period)
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                     return
@@ -1107,7 +1262,7 @@ class WebTelemetryNode(Node):
                     self.send_header('Cache-Control', 'no-cache')
                     self.end_headers()
                     try:
-                        while rclpy.ok():
+                        while not node._http_stop.is_set() and rclpy.ok():
                             jpg = node.get_latest_jpeg()
                             if jpg:
                                 header = (
@@ -1117,7 +1272,7 @@ class WebTelemetryNode(Node):
                                 )
                                 self.wfile.write(header + jpg + b'\r\n')
                                 self.wfile.flush()
-                            time.sleep(0.067)
+                            node._http_stop.wait(0.067)
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                     return
@@ -1125,12 +1280,14 @@ class WebTelemetryNode(Node):
                 self.send_error(404, 'Not Found')
 
         server = ThreadingHTTPServer((self.bind_host, self.bind_port), TelemetryHandler)
+        self.bind_port = server.server_port  # port:=0 asks the OS for a free port
         server.daemon_threads = True
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         return server
 
     def destroy_node(self):
+        self._http_stop.set()
         for p in getattr(self, '_managed_procs', []):
             try:
                 if p.poll() is None:
@@ -1138,13 +1295,13 @@ class WebTelemetryNode(Node):
             except Exception:
                 pass
         try:
-            self.pub_teleop.publish(Twist())
+            if rclpy.ok():
+                self.pub_teleop.publish(Twist())
+        finally:
             if self._http_server is not None:
                 self._http_server.shutdown()
                 self._http_server.server_close()
-        except Exception:
-            pass
-        super().destroy_node()
+            super().destroy_node()
 
 
 def main(args=None):

@@ -225,6 +225,240 @@ def test_parse_recovery_status_rejects_nonfinite_fields():
     assert 'cbf_ms' not in parsed
 
 
+def test_recovery_status_preserves_controller_stats_and_legacy_fields():
+    raw = ('STATE:OBSTACLE_HOLD|FAULTS:HEARTBEAT_TIMEOUT (3.10s > 3.0s)|STACK:7|POSE:1.25,-0.2,0.3'
+           '|CBF:128,16,2,5,9,0.0123,0.234,1.567,3|DYN:2|CROSS:YIELD')
+    parsed = wtn.parse_recovery_status(raw)
+    assert parsed['cbf'] == {
+        'total_steps': 128, 'intervention_steps': 16, 'v_sign_reversals': 2, 'v_stall_toggles': 5,
+        'reverse_steps': 9, 'max_slack_seen': 0.0123, 'mean_solve_ms': 0.234,
+        'max_solve_ms': 1.567, 'mq2_escape_steps': 3,
+    }
+    assert (parsed['cbf_intv'], parsed['cbf_ms']) == (16, 0.234)
+    assert (parsed['dyn_tracks'], parsed['cross_mode']) == (2, 'YIELD')
+    old = wtn.parse_recovery_status('CBF:25,1,0,0,2,0.0000,0.120,0.200')
+    assert old['cbf']['max_solve_ms'] == 0.2
+    assert old['cbf'].get('mq2_escape_steps') is None
+    bad = wtn.parse_recovery_status('CBF:3,-1,0,0,0,nan,inf,-2,0')
+    assert bad['cbf'] == {'total_steps': 3, 'v_sign_reversals': 0, 'v_stall_toggles': 0,
+                          'reverse_steps': 0, 'mq2_escape_steps': 0}
+    assert 'cbf_intv' not in bad and 'cbf_ms' not in bad
+
+
+def test_onboard_yolo_preserves_stage_latencies_and_distinct_drop_reasons():
+    drops = {'stale_frame': 7, 'tf': 4, 'decode': 3, 'horizon': 8, 'range': 2, 'error': 0}
+    latency = {'last': {'decode': 1.2, 'infer': 89.43, 'post': 1.1, 'total': 91.73},
+               'avg': {'decode': 1.1, 'infer': 90.3, 'post': 1.2, 'total': 92.6}}
+    parsed = wtn.parse_onboard_yolo_status(json.dumps({
+        'state': 'ACTIVE', 'drops': drops, 'latency_ms': latency,
+    }))
+    assert parsed['drops'] == drops
+    assert parsed['latency_ms'] == latency
+    assert parsed['total_ms_avg'] == 92.6
+    noisy = wtn.parse_onboard_yolo_status(
+        '{"state":"ACTIVE","frames":1e999,"drops":{"tf":-1,"error":Infinity,"unknown":1},'
+        '"latency_ms":{"last":{"infer":NaN,"total":-1},"avg":null}}'
+    )
+    assert noisy['frames'] == 0
+    assert noisy['drops'].get('tf') in (0, None)
+    assert 'unknown' not in noisy['drops']
+    assert not noisy['latency_ms']['last'] and noisy['total_ms_avg'] is None
+    json.dumps(noisy, allow_nan=False)
+
+
+@pytest.fixture
+def telemetry_clock(monkeypatch):
+    """Use real ROS messages and a local clock without delaying the HTTP threads."""
+    import rclpy
+
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(wtn, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(wtn.WebTelemetryNode, '_start_http_server', lambda self: None)
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    try:
+        node = _make_node_with_http(0)
+        yield node, clock
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_status_expires_even_when_odom_continues_and_cbf_can_disappear(telemetry_clock):
+    from nav_msgs.msg import Odometry
+    from std_msgs.msg import Header, String
+
+    node, clock = telemetry_clock
+    snap = json.loads(node.snapshot_json())
+    assert snap['topics']['/recovery/status'] == {'age_s': None, 'online': False}
+    assert snap['topics']['/heartbeat']['age_s'] is None
+    assert snap['cbf'] is None
+    node._cb_status(String(data='STATE:EMERGENCY_STOP|FAULTS:GAS_SENSOR_STALE (2.1s)|STACK:8'
+                                '|POSE:2.3,0,0|CBF:21,2,1,2,3,0.1,0.23,0.4,0|DYN:2|CROSS:YIELD'))
+    node._cb_heartbeat(Header())
+    clock.now += 2.99
+    snap = json.loads(node.snapshot_json())
+    assert snap['topics']['/recovery/status']['online']
+    assert snap['topics']['/heartbeat'] == {'age_s': 2.99, 'online': True}
+    assert snap['cbf']['max_solve_ms'] == 0.4 and snap['cbf_ms'] == 0.23
+    assert snap['robot']['x'] == 2.3
+    clock.now = 103.0
+    node._cb_odom(Odometry())
+    node._cb_status(String(data='STATE:|STACK:0'))
+    snap = json.loads(node.snapshot_json())
+    assert snap['robot_online'] and snap['topics']['/odom']['online']
+    assert not snap['topics']['/recovery/status']['online']
+    assert not snap['topics']['/heartbeat']['online']
+    assert snap['cbf'] is None
+    node._cb_status(String(data='STATE:NORMAL_TELEOP|FAULTS:NONE|STACK:0|POSE:0,0,0|DYN:0|CROSS:NONE'))
+    snap = json.loads(node.snapshot_json())
+    assert snap['topics']['/recovery/status']['online'] and snap['state'] == 'NORMAL_TELEOP'
+    assert snap['cbf'] is None and snap['cbf_intv'] == 0 and snap['cbf_ms'] == 0.0
+
+
+def test_gas_readiness_error_and_zero_do_not_reuse_old_reading(telemetry_clock):
+    from std_msgs.msg import Bool, Float32
+
+    node, clock = telemetry_clock
+    node._cb_gas_sensor_ok(Bool(data=True))
+    node._cb_gas_voltage(Float32(data=1.5))
+    snap = json.loads(node.snapshot_json())
+    assert snap['gas_sensor_ok'] is True and snap['gas_voltage'] == 1.5
+    assert not snap['topics']['/gas/level']['online'] and snap['gas_rs_ro'] is None
+    node._cb_gas_rs_ro(Float32(data=9.25))
+    node._cb_gas(Float32(data=0.0))
+    snap = json.loads(node.snapshot_json())
+    assert snap['gas'] == 0.0 and snap['topics']['/gas/level']['online']
+    assert snap['gas_rs_ro'] == 9.25
+    node._cb_gas_sensor_ok(Bool(data=False))
+    snap = json.loads(node.snapshot_json())
+    assert snap['gas_sensor_ok'] is False and not snap['topics']['/gas/level']['online']
+    assert snap['gas_voltage'] is None and snap['gas_rs_ro'] is None
+    node._cb_gas_sensor_ok(Bool(data=True))
+    assert not json.loads(node.snapshot_json())['topics']['/gas/level']['online']
+    node._cb_gas(Float32(data=0.5))
+    assert json.loads(node.snapshot_json())['topics']['/gas/level']['online']
+    clock.now += 2.1
+    node._cb_gas(Float32(data=float('nan')))
+    snap = json.loads(node.snapshot_json(), parse_constant=_reject_nonfinite)
+    assert snap['topics']['/gas/level'] == {'age_s': 2.1, 'online': False}
+    assert snap['gas_sensor_ok'] is None
+
+
+def test_camera_needs_a_recent_frame_even_with_publisher_and_gate(telemetry_clock, monkeypatch):
+    from sensor_msgs.msg import Image
+    from std_msgs.msg import String
+
+    node, clock = telemetry_clock
+    monkeypatch.setattr(node, 'count_publishers', lambda topic: 1)
+    placeholder = node.get_latest_jpeg()
+    snap = json.loads(node.snapshot_json())
+    assert snap['yolo_publisher_online'] and not snap['yolo_online']
+    msg = Image(width=2, height=2, step=6, encoding='bgr8', data=[255] * 12)
+    node._cb_detection_image(msg)
+    node._cb_detection_objects(String(data='{"detections":[{"class_name":"person"}]}'))
+    assert json.loads(node.snapshot_json())['yolo_online']
+    assert node.get_latest_jpeg() != placeholder
+    node._cb_stream_gate_status(String(data='{"state":"BLOCKED"}'))
+    assert not json.loads(node.snapshot_json())['yolo_online']
+    assert node.get_latest_jpeg() == placeholder
+    node._cb_stream_gate_status(String(data='{"state":"OPEN"}'))
+    assert not json.loads(node.snapshot_json())['yolo_online']
+    node._cb_detection_image(msg)
+    assert json.loads(node.snapshot_json())['yolo_online']
+    clock.now += 3.1
+    node._cb_detection_objects(String(data='{"detections":"invalid"}'))
+    snap = json.loads(node.snapshot_json())
+    assert not snap['yolo_online'] and not snap['topics']['/detection/objects']['online']
+    assert snap['yolo_fps'] == 0.0 and snap['yolo_count'] == 0
+    assert node.get_latest_jpeg() == placeholder
+    node._cb_detection_image(msg)
+    assert json.loads(node.snapshot_json())['yolo_online']
+
+
+def test_docking_and_blackbox_signals_are_events_not_controller_state(telemetry_clock):
+    from std_msgs.msg import Bool, String
+
+    node, _ = telemetry_clock
+    node._cb_status(String(data='STATE:ARUCO_DOCKING|FAULTS:NONE|STACK:0'))
+    cursor = node.current_event_seq()
+    node._cb_dock_trigger(Bool(data=True))
+    node._cb_dock_trigger(Bool(data=False))
+    node._cb_dock_complete(Bool(data=True))
+    node._cb_blackbox_trigger(Bool(data=True))
+    node._cb_blackbox_trigger(Bool(data=False))
+    events = [payload['msg'] for _, payload in node.pending_events_after(cursor)]
+    assert len(events) == 5
+    assert '시작' in events[0] and '취소' in events[1] and '완료 신호' in events[2]
+    assert '기록 요청' in events[3] and '중지 요청' in events[4]
+    assert json.loads(node.snapshot_json())['state'] == 'ARUCO_DOCKING'
+
+
+def test_stale_sensor_topics_and_bad_gate_message(telemetry_clock):
+    from geometry_msgs.msg import Twist
+    from sensor_msgs.msg import LaserScan
+    from std_msgs.msg import String
+
+    node, clock = telemetry_clock
+    node._cb_cmd_vel(Twist())
+    node._cb_scan(LaserScan(angle_increment=0.2, ranges=[float('nan'), 1.1]))
+    node._cb_stream_gate_status(String(data='{"state":"BLOCKED"}'))
+    node._cb_onboard_yolo_status(String(data='{"state":"ACTIVE"}'))
+    snap = json.loads(node.snapshot_json())
+    assert snap['topics']['/cmd_vel']['online'] and snap['topics']['/scan']['online']
+    assert snap['scan_has_return'] and snap['min_lidar'] == 1.1
+    # A valid distance can round to the display limit, even on a downsampled-out ray.
+    node._cb_scan(LaserScan(angle_increment=0.2, ranges=[float('inf'), 3.4999]))
+    assert json.loads(node.snapshot_json())['scan_has_return']
+    node._cb_scan(LaserScan(angle_increment=0.2, ranges=[float('inf'), float('nan')]))
+    assert not json.loads(node.snapshot_json())['scan_has_return']
+    cursor = node.current_event_seq()
+    clock.now += 3.1
+    node._cb_stream_gate_status(String(data='{}'))
+    node._cb_onboard_yolo_status(String(data='{"state":"invalid"}'))
+    snap = json.loads(node.snapshot_json())
+    assert not snap['topics']['/cmd_vel']['online'] and not snap['topics']['/scan']['online']
+    assert snap['stream_gate']['state'] == 'BLOCKED' and snap['onboard_yolo']['state'] == 'ACTIVE'
+    assert node.pending_events_after(cursor) == []
+    clock.now += 0.5
+    snap = json.loads(node.snapshot_json())
+    assert not snap['onboard_yolo_online'] and not snap['stream_gate_online']
+
+
+def test_pose_limit_and_invalid_samples_do_not_create_live_readings(telemetry_clock):
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import Image
+    from std_msgs.msg import Float32, String
+
+    node, _ = telemetry_clock
+    odom = Odometry()
+    odom.pose.pose.position.x = 1e20
+    node._cb_odom(odom)
+    node._cb_status(String(data='STATE:INIT|POSE:0,1e20,0|FAULTS:|STACK:0'))
+    node._cb_gas(Float32(data=1.5))
+    node._cb_detection_image(Image(width=2, height=2, step=2, encoding='invalid', data=[0] * 4))
+    snap = json.loads(node.snapshot_json())
+    assert snap['state'] == 'INIT' and not snap['pose_online'] and not snap['trail']
+    assert not snap['topics']['/gas/level']['online'] and not snap['yolo_online']
+
+
+def test_camera_honors_image_row_padding(telemetry_clock):
+    import cv2
+    import numpy as np
+    from sensor_msgs.msg import Image
+
+    node, _ = telemetry_clock
+    # The last 8 bytes in each row are padding, not pixels.
+    msg = Image(width=8, height=8, step=16, encoding='mono8', data=([255] * 8 + [0] * 8) * 8)
+    node._cb_detection_image(msg)
+    image = cv2.imdecode(np.frombuffer(node.get_latest_jpeg(), np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert image.shape == (8, 8) and image.min() > 245
+
+
 def test_web_telemetry_node_callbacks_strict_json(monkeypatch):
     import rclpy
     from geometry_msgs.msg import Twist
@@ -643,6 +877,55 @@ def test_sse_event_queue_two_clients_and_tick_burst():
             node.destroy_node()
         if not was_ok and rclpy.ok():
             rclpy.shutdown()
+
+
+def test_node_shutdown_ends_active_streams_before_ros_context_shutdown(capfd):
+    import rclpy
+
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = _make_node_with_http(0)
+    try:
+        port = node.bind_port
+        assert port == node._http_server.server_port > 0
+        with _sse_connect(port) as sse, socket.create_connection(('127.0.0.1', port), timeout=2) as video:
+            assert _sse_find_snapshot(_SSEClient(sse), '"robot_online"')
+            video.sendall(b'GET /video/yolo HTTP/1.0\r\nHost: localhost\r\n\r\n')
+            assert b'200 OK' in video.recv(4096)
+            node.destroy_node()
+            node = None
+            for sock in (sse, video):
+                sock.settimeout(1.0)
+                deadline = time.monotonic() + 1.0
+                while sock.recv(65536):
+                    assert time.monotonic() < deadline, 'HTTP stream survived node destruction'
+            assert 'InvalidHandle' not in capfd.readouterr().err
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_urdf_requires_a_robot_and_preserves_signed_scan_offset(telemetry_clock):
+    from std_msgs.msg import String
+
+    node, _ = telemetry_clock
+    cursor = node.current_event_seq()
+    for xml in ('<robot', '<world name="test"/>'):
+        node._cb_robot_description(String(data=xml))
+        assert not json.loads(node.snapshot_json())['robot_model']['loaded']
+        assert node.pending_events_after(cursor) == []
+    node._cb_robot_description(String(data=(
+        '<robot name="turtlebot3_burger"><link name="base_link"/>'
+        '<joint name="scan_joint"><origin xyz="-0.045 0 0"/></joint></robot>'
+    )))
+    info = json.loads(node.snapshot_json())['robot_model']
+    assert info['loaded'] and info['scan_x'] == -0.045
+    node._cb_robot_description(String(data='invalid'))
+    assert json.loads(node.snapshot_json())['robot_model'] == info
+    assert len(node.pending_events_after(cursor)) == 1
 
 
 def test_parse_urdf_dimensions_rejects_nonfinite():

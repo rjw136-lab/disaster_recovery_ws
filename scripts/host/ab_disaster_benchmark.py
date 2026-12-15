@@ -20,12 +20,14 @@ import json
 import math
 import os
 import random
+import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass, asdict
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 os.environ.setdefault("ROS_LOCALHOST_ONLY", "1")
@@ -59,6 +61,9 @@ from debris_utils import (  # noqa: E402
     spawn_random_debris_cluster,
 )
 from disaster_recovery.local_grid_planner import RollingLocalGrid, astar_2d  # noqa: E402
+from contact_evaluation import (  # noqa: E402
+    ContactRun, LEGACY_VERSION, ScanFrames, summarize_contacts,
+)
 
 
 def normalize_angle(a: float) -> float:
@@ -570,6 +575,7 @@ class SimHarnessNode(Node):
         self.scan_angles: Optional[np.ndarray] = None
         self.scan_pts_robot: Optional[np.ndarray] = None
         self.scan_seq = 0
+        self.evaluation_scan_frames = None
         self.last_grid_scan_seq = -1
         self.outbound_grid = RollingLocalGrid(
             size_m=7.2,
@@ -672,6 +678,12 @@ class SimHarnessNode(Node):
         self.scan_right_min = float(np.min(ranges[right])) if np.any(right) else 10.0
         phys_valid = (ranges >= 0.120) & (ranges <= 3.5) & np.isfinite(ranges)
         self.scan_all_min = float(np.min(ranges[phys_valid])) if np.any(phys_valid) else 10.0
+        if self.evaluation_scan_frames is not None:
+            stamp = msg.header.stamp
+            self.evaluation_scan_frames.add(
+                msg.header.frame_id, stamp.sec * 1_000_000_000 + stamp.nanosec,
+                self.scan_all_min if np.any(phys_valid) else None,
+            )
         self.scan_ranges = clean
         self.scan_angles = angles
         pts_mask = (ranges >= 0.13) & (ranges <= 3.5) & np.isfinite(ranges)
@@ -953,6 +965,7 @@ def launch_stack(
     context_rl_onnx_path: str = "",
     disable_phase2b_envelope: bool = False,
     extra_controller_params: Optional[Sequence[str]] = None,
+    contact_run: Optional[ContactRun] = None,
 ):
     gz_master_uri = f"http://127.0.0.1:{gz_port}"
     if kill_stale:
@@ -964,9 +977,15 @@ def launch_stack(
         _kill_matching_gazebo_procs(gz_master_uri)
     time.sleep(1.0)
 
-    os.makedirs("/tmp/disaster_recovery", exist_ok=True)
-    log_gz = open(f"/tmp/disaster_recovery/ab_gz_{cfg.name}_{strategy}_{gz_port}.log", "w")
-    log_ctrl = open(f"/tmp/disaster_recovery/ab_ctrl_{cfg.name}_{strategy}_{gz_port}.log", "w")
+    world_file = cfg.world_file
+    if contact_run is None:
+        os.makedirs("/tmp/disaster_recovery", exist_ok=True)
+        log_gz = open(f"/tmp/disaster_recovery/ab_gz_{cfg.name}_{strategy}_{gz_port}.log", "w")
+        log_ctrl = open(f"/tmp/disaster_recovery/ab_ctrl_{cfg.name}_{strategy}_{gz_port}.log", "w")
+    else:
+        world_file, log_dir = contact_run.prepare_world(world_file)
+        log_gz = open(f"{log_dir}/ab_gz_{cfg.name}_{strategy}_{gz_port}.log", "w")
+        log_ctrl = open(f"{log_dir}/ab_ctrl_{cfg.name}_{strategy}_{gz_port}.log", "w")
 
     rx, ry, ryaw = cfg.reset_pose
     gazebo_models = os.path.expanduser("~/.gazebo/models")
@@ -985,7 +1004,7 @@ def launch_stack(
     gz_cmd = (
         env_prefix
         + f"ros2 launch disaster_recovery disaster_world.launch.py "
-        f"x_pose:={rx} y_pose:={ry} yaw_pose:={ryaw} world:={cfg.world_file} gui:=false"
+        f"x_pose:={rx} y_pose:={ry} yaw_pose:={ryaw} world:={shlex.quote(world_file)} gui:=false"
     )
     p_gz = subprocess.Popen(
         ["bash", "-c", gz_cmd],
@@ -1132,6 +1151,8 @@ def _summarize_results(cfg: ScenarioConfig, strategy: str, results: List[dict]) 
         "mean_ret_path_m_pass": round(float(np.mean([r["return_path_len_m"] for r in passes])), 2) if passes else None,
         "mean_explored_m": round(float(np.mean([r["explored_path_m"] for r in ordered])), 2),
     }
+    if any("contact_evaluation" in row for row in ordered):
+        summary["contact_evaluation"] = summarize_contacts(ordered)
     return {"summary": summary, "trials": ordered}
 
 
@@ -1151,6 +1172,7 @@ def run_strategy_suite(
     strict_collision_free: bool = True,
     max_arrival_error_m: float = 0.25,
     extra_controller_params: Optional[Sequence[str]] = None,
+    contact_run: Optional[ContactRun] = None,
 ) -> dict:
     results: List[dict] = list(initial_results) if initial_results else []
     done_trials = {int(r["trial"]) for r in results}
@@ -1183,6 +1205,7 @@ def run_strategy_suite(
             context_rl_onnx_path=context_rl_onnx_path,
             disable_phase2b_envelope=disable_phase2b_envelope,
             extra_controller_params=extra_controller_params,
+            contact_run=contact_run,
         )
         new_node = SimHarnessNode()
         new_node.crossfire_dynamic = cfg.crossfire_dynamic
@@ -1509,8 +1532,14 @@ def run_strategy_suite(
             node.crossfire_t0 = node.sim_now()
             node.return_trajectory = [[round(turnoff_x, 3), round(turnoff_y, 3)]]
             node.recording_return_path = True
+            evaluation_offset = contact_run.mark() if contact_run is not None else None
+            if contact_run is not None:
+                node.evaluation_scan_frames = ScanFrames()
             node.set_heartbeat(False)
             t_blackout = node.sim_now()
+            if contact_run is not None:
+                evaluation_start_ns = node.get_clock().now().nanoseconds
+                evaluation_start_wall_ns = time.monotonic_ns()
             prev_sim_clock = t_blackout
             sim_elapsed_s = 0.0
 
@@ -1621,6 +1650,15 @@ def run_strategy_suite(
                 stop_tp_poll.set()
                 tp_thread.join(timeout=1.0)
 
+            contact_arrival_state = success or (
+                node.ctrl_state in ("MISSION_COMPLETE", "ARUCO_DOCKING")
+                and (saw_recovery or "EMERGENCY_STOP" in states_visited)
+            )
+            if contact_run is not None:
+                evaluation_end_ns = node.get_clock().now().nanoseconds
+                evaluation_end_wall_ns = time.monotonic_ns()
+            evaluation_scan_frames = node.evaluation_scan_frames
+            node.evaluation_scan_frames = None
             node.recording_return_path = False
             node.recording_cmd_telemetry = False
             raw_return_duration = node.sim_now() - t_blackout
@@ -1756,6 +1794,21 @@ def run_strategy_suite(
                 "outbound_path": outbound_path,
                 "return_path": return_trajectory,
             }
+            if contact_run is not None:
+                contact = contact_run.finish(
+                    evaluation_start_ns, evaluation_end_ns, (base_x, base_y),
+                    contact_arrival_state, max_arrival_error_m,
+                )
+                contact["source"] = str(contact_run.path.relative_to(contact_run.root.parents[2]))
+                contact["legacy_proxy_version"] = LEGACY_VERSION
+                contact["clock_window_ns"] = [evaluation_start_ns, evaluation_end_ns]
+                contact["wall_monotonic_window_ns"] = [evaluation_start_wall_ns, evaluation_end_wall_ns]
+                contact["physics_epoch"] = contact_run.epoch
+                contact["trace_file_offset_bytes"] = evaluation_offset
+                contact["scan_frames"] = evaluation_scan_frames.report(
+                    evaluation_start_ns, evaluation_end_ns,
+                )
+                rec["contact_evaluation"] = contact
             results.append(rec)
             if on_trial_done is not None:
                 on_trial_done(rec, results)
@@ -1871,7 +1924,20 @@ def main():
         action="store_true",
         help="Pass enable_spatiotemporal_dynamic_control:=false to recovery_controller for Step B~B-4 ablation control",
     )
+    parser.add_argument(
+        "--contact-plugin", type=Path, metavar="SHARED_LIBRARY",
+        help="Record optional Gazebo 11 physics contacts in a new, empty --out-dir",
+    )
     args = parser.parse_args()
+    if args.contact_plugin is not None:
+        if not args.contact_plugin.is_file():
+            parser.error("--contact-plugin must point to a compiled shared library")
+        if args.out_dir == os.path.join(WS_ROOT, "benchmark_results", "ab_comparison"):
+            parser.error("--contact-plugin requires a dedicated --out-dir")
+        if args.resume or args.kill_stale:
+            parser.error("--contact-plugin requires a fresh run without --resume or --kill-stale")
+        if os.path.exists(args.out_dir) and any(os.scandir(args.out_dir)):
+            parser.error("--contact-plugin requires a new or empty --out-dir")
 
     os.environ["ROS_LOCALHOST_ONLY"] = "1"
     os.environ["GAZEBO_MASTER_URI"] = f"http://127.0.0.1:{args.gz_port}"
@@ -1982,6 +2048,8 @@ def main():
                 kill_stale=args.kill_stale,
                 strict_collision_free=(not args.allow_collision_pass),
                 max_arrival_error_m=args.max_arrival_error_m,
+                contact_run=(ContactRun(Path(args.out_dir) / "contacts" / s_name / "baseline",
+                                        args.contact_plugin) if args.contact_plugin else None),
             )
             base_trials_init = list(base_res["trials"])
             _save_checkpoint({}, base_trials_init, phase="baseline")
@@ -2016,6 +2084,8 @@ def main():
             strict_collision_free=(not args.allow_collision_pass),
             max_arrival_error_m=args.max_arrival_error_m,
             extra_controller_params=prop_extra_params,
+            contact_run=(ContactRun(Path(args.out_dir) / "contacts" / s_name / "proposed",
+                                    args.contact_plugin) if args.contact_plugin else None),
         )
 
         # Save fixed specs and A/B comparison JSON
