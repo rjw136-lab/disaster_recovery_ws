@@ -15,7 +15,7 @@ Key Algorithmic Steps:
   2. Receives /camera/image_raw and reads intrinsic camera matrix (K) and distortion (D)
      from /camera/camera_info or local YAML configuration.
   3. Detects ArUco marker (DICT_4X4_50, Marker ID 0, length = 0.10 m).
-  4. Computes 6-DoF pose (tvec: [tx, ty, tz], rvec: [rx, ry, rz]) using solvePnP with IPPE_SQUARE.
+  4. Computes 6-DoF pose (tvec: [tx, ty, tz], rvec: [rx, ry, rz]) using solvePnP.
   5. Implements coupled P-Control:
      - Angular velocity (w): Steers to eliminate lateral offset (tx) and orientation error (yaw).
      - Linear velocity (v): Drives forward to achieve target stopping distance (tz = 0.20 m).
@@ -305,13 +305,14 @@ class ArUcoDockingNode(Node):
             corner = corners[target_idx][0]  # Shape: (4, 2)
 
             # SolvePnP for Marker Pose Estimation
-            # Note: Using SOLVEPNP_IPPE_SQUARE designed specifically for planar markers
+            # Not IPPE_SQUARE: for an exactly head-on marker it returns an upside-down pose, 106 px off (OpenCV 4.5.4
+            # and 4.9.0). Whole-pixel corners make that case common just where the robot should end up (#115).
             success, rvec, tvec = cv2.solvePnP(
                 self.obj_points,
                 corner.astype(np.float32),
                 cam_mat,
                 dist_coeff,
-                flags=cv2.SOLVEPNP_IPPE_SQUARE
+                flags=cv2.SOLVEPNP_ITERATIVE
             )
 
             if success and np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec)) and float(tvec[2]) > 0.0:
@@ -323,8 +324,9 @@ class ArUcoDockingNode(Node):
                 # Compute Euler angles from rotation vector
                 rot_sensor, _ = cv2.Rodrigues(rvec)
                 rot_matrix = self.R_sensor_to_upright @ rot_sensor
-                # Yaw around camera Y-axis: atan2(-R[0,2], R[2,2]) or asin(R[0,2])
-                yaw = math.atan2(rot_matrix[0, 2], rot_matrix[2, 2])
+                # How far the camera is turned to the left of the marker normal. The marker's z axis points back at the
+                # camera, so the direction into the wall is minus the third column; 0 is head-on (#115).
+                yaw = math.atan2(-rot_matrix[0, 2], -rot_matrix[2, 2])
 
                 if math.isfinite(tx) and math.isfinite(tz) and math.isfinite(yaw):
                     self.execute_docking_control(tx, tz, yaw)

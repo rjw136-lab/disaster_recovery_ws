@@ -420,7 +420,7 @@ $v$는 선속도(m/s), $\omega$는 각속도(rad/s), $d$는 목표까지 거리,
 - **2D LiDAR ICP 스캔 매칭**　일반 경유지 `45 cm`(`scan_match_max_dist_m: 0.45`) 이내에서 저장·현재 스캔을 정합한다. 출발 스캔을 쓰는 기본 설정에서는 0.80 m까지 허용한다.
   - SVD[^arun1987] ICP[^besl1992] 결과를 `/odom`에서 보정 좌표계로 가는 SE(2) 오프셋에 상보필터($`\alpha = 0.40`$)로 반영한다.
   - 출발점(`is_start_match`)에서 단일 위치 변화와 누적 편차의 한계는 고품질 정합 시 `0.38 m / 0.42 m`, 나머지는 `0.12 m / 0.16 m`다. 관측 품질과 방향별 제약을 따로 판정한다. 오염이나 y축 판별 제한이 있으면 `corr_y`와 회전 보정값을 바꾸지 않는다.
-- **ArUco[^garrido2014]와 `solvePnP`[^collins2014] 도킹**　시뮬레이션과 실차 모두 0.10 m(10.0 cm) 표지 ID 0을 설정했다. `use_aruco_docking`은 Sim YAML에서 `false`, `sim.py --yolo`와 실차 프로파일에서 `true`다.
+- **ArUco[^garrido2014]와 `solvePnP`[^collins2014] 도킹**　시뮬레이션과 실차 모두 0.10 m(10.0 cm) 표지 ID 0을 설정했다. `use_aruco_docking`은 Sim YAML과 실차 프로파일에서 `false`, `sim.py --yolo`에서 `true`다. 실차에는 표지를 두지 않기로 해 2026-12-23에 껐다(#115).
   - [도킹 노드][r30]는 거리 $`\lvert Z - 0.20\rvert \le 0.02\,\text{m}`$, 좌우 $`\lvert X\rvert \le 0.02\,\text{m}`$, 방향 $`\lvert\text{yaw}\rvert \le 0.05\,\text{rad}`$를 함께 검사한다.
   - 유효 자세에서 세 조건을 모두 만족하면 정렬 카운터를 1 올리고, 벗어나면 0을 하한으로 1 내린다. 탐색 회전에서는 0으로 초기화한다. 카운터가 10에 이르면 정지한다. 중간에 오차가 큰 영상이 끼어도 도달할 수 있어 10프레임 연속 조건보다 느슨하다.
   - **시간 초과도 완료로 보고한다.** 표지를 찾지 못한 영상에서 도킹 요청 후 10.0 s 이상 지났으면 정지하고 `/aruco/dock_complete=True`를 발행한다. 별도로 제어기에서 12.0 s를 초과하면 요청을 취소하고 `MISSION_COMPLETE`로 전환한다. 두 경우 모두 정렬 성공으로 집계할 근거가 없다.
@@ -1938,7 +1938,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`cbf_lidar_voxel_m`/`cbf_lidar_max_points`/`cbf_enable_mq2_lifo_escape`|`0.10`/`16`/`true`|`0.10`/`16`/`true`|`0.10`/`16`/`true`|LiDAR 대표점을 고르는 복셀 크기(m)와 최대 점 수, 가스 구역 내부 LIFO 탈출 허용 여부다.|
 |`dynamic_graze_buffer_m`|`0.06`|`0.06`|`0.06`|동적 제약의 여유 거리 하한에 더하는 항(m)이다.|
 |`alpha_max_step_base`/`alpha_max_step_sem_gain`/`alpha_valve_deadband`|`0.15`/`0.10`/`0.02`|`0.15`/`0.10`/`0.02`|`0.15`/`0.10`/`0.02`|주기당 RL 비중의 기본 변화 한도와 시맨틱 가산 항, 문턱 보정 폭(m)이다.|
-|`use_aruco_docking`/`docking_start_distance_m`/`aruco_docking_timeout_sec`|`false`/`0.50`/`12.0`|`true`/`0.50`/`12.0`|`true`/`0.50`/`12.0`|도킹 전환 여부, 전환 거리(m), 제어기 쪽 2차 시간 한도(s)다.|
+|`use_aruco_docking`/`docking_start_distance_m`/`aruco_docking_timeout_sec`|`false`/`0.50`/`12.0`|`false`/`0.50`/`12.0`|`true`/`0.50`/`12.0`|도킹 전환 여부, 전환 거리(m), 제어기 쪽 2차 시간 한도(s)다.|
 
 **마커 인식과 정렬** (`aruco_docking`)
 
@@ -3586,7 +3586,7 @@ disaster_recovery_ws/
 |10|[US 8,122,982 B2](https://patents.google.com/patent/US8122982B2/en) (iRobot, 2012)|두 차량을 연결하는 이동 로봇 시스템과 명세서의 역추적(Retrotraverse) 언급|한 대가 탐사 후 새로 생긴 낙석에 대응하도록 로컬 격자 `A*`와 RL 명령을 혼합한다.|
 |11|[KR 10-2242653 B1](https://patents.google.com/patent/KR102242653B1/ko) (KAIST, 2021)|지상 로봇의 움직임을 고려한 레이저 스캐너 정합|2D SVD ICP를 경유지와 출발점에서 사용한다. 과거 자료의 Pi 3.5 ms 이내 수렴은 해당 시간열을 확인하지 못했다.|
 |12|[US 10,304,237 B2](https://patents.google.com/patent/US10304237B2/en) (Euratom, 2019)|이동식 레이저 스캐너로 3D 참조 지도를 구축하고 실시간 위치와 변화를 추정한다.|복귀 중에는 전역 지도가 없어도 저장한 경유지의 2D 스캔을 대조할 수 있다.|
-|13|[US 2017/0105592 A1](https://patents.google.com/patent/US20170105592A1/en) (iRobot, 2017)|복수 표지로 도킹 스테이션 자세 추정|단일 ArUco(4×4), `solvePnP`(`IPPE_SQUARE`), 270° 장착 보정, 결합 비례 제어(Coupled P-Control)를 쓴다. ±2 cm는 영상으로 판단한 거리·좌우 오차의 설정값이다.|
+|13|[US 2017/0105592 A1](https://patents.google.com/patent/US20170105592A1/en) (iRobot, 2017)|복수 표지로 도킹 스테이션 자세 추정|단일 ArUco(4×4), `solvePnP`(`ITERATIVE`), 270° 장착 보정, 결합 비례 제어(Coupled P-Control)를 쓴다. ±2 cm는 영상으로 판단한 거리·좌우 오차의 설정값이다.|
 |14|[KR 10-2602743 B1](https://patents.google.com/patent/KR102602743B1/ko) (KETI, 2023)|영상을 이용한 전기차 충전단자 도킹|로봇의 표지 탐색에 10초 제한을 둔다. 충전단자의 물리 결합을 확인하는 기능은 없다.|
 
 </details>
@@ -3699,7 +3699,7 @@ disaster_recovery_ws/
 
 [^collins2014]: Collins, T., & Bartoli, A. (2014), *Infinitesimal plane-based pose estimation*, International Journal of Computer Vision, 109(3), 252-286.
     평면 표적의 호모그래피에서 6자유도(위치 3개, 회전 3개, 6-DoF) 자세를 추정하는 IPPE 기법이다.
-    `aruco_docking.py`는 `cv2.SOLVEPNP_IPPE_SQUARE`로 정사각형 표지의 거리($`Z`$), 횡오차($`X`$)와 요각을 추정한다.
+    `aruco_docking.py`는 이 기법(`cv2.SOLVEPNP_IPPE_SQUARE`)을 쓰다가, 정면 표지에서 뒤집힌 자세가 나와 `cv2.SOLVEPNP_ITERATIVE`로 바꿨다(#115).
 
 [^schulman2017]: Schulman, J., Wolski, F., Dhariwal, P., Radford, A., & Klimov, O. (2017), *Proximal policy optimization algorithms*, arXiv:1707.06347.
     PPO는 현재 정책으로 모은 자료에서 클리핑한 대리 목적함수로 과도한 정책 변경을 억제한다.

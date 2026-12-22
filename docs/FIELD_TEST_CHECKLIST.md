@@ -107,6 +107,8 @@ ros2 launch turtlebot3_cartographer cartographer.launch.py
    - [ ] 장애물을 치우는 즉시 `[LIDAR SAFETY] Obstacle cleared` 로그와 함께 백트래킹 주행이 안전하게 재개되는가?
 
 ### 2.5 [테스트 5] 베이스캠프 도달 및 ArUco 마커 15cm 정밀 도킹 검증
+> 2026-12-23부터 실차에 마커를 두지 않는다. 실차 설정의 `use_aruco_docking`은 `false`이고, 이 시험은 건너뛴다. 마커를 다시 쓰려면 총정리 #115의 남은 문제부터 해결한다.
+
 1. 로봇이 출발 원점 기준 반경 $0.50\,\text{m}$ 이내에 도달하거나 스택이 모두 소진되었을 때, `HANDOVER_TO_ARUCO` 신호가 발행되는지 확인한다.
 2. 베이스캠프 벽면에 부착된 ArUco 마커(ID: 0, $10 \times 10\,\text{cm}$)를 카메라가 포착한다.
 3. **동작 검증 항목**:

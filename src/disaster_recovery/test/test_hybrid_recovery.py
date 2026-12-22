@@ -25,7 +25,6 @@ from disaster_recovery.td3_policy import (
     TD3LocalAvoidancePolicy,
     extract_state_vector,
     check_line_of_sight_clear,
-    compute_expert_avoidance_action,
 )
 
 
@@ -121,7 +120,6 @@ def test_hybrid_pure_pursuit_curvature_and_blending():
     """Verify Pure Pursuit curvature calculation, speed regulation, and TD3 action blending."""
     lookahead_dist = 0.45
     v_max = 0.20
-    w_max = 0.65
 
     # Case 1: Straight line target directly ahead (alpha = 0)
     alpha = 0.0
@@ -140,7 +138,6 @@ def test_hybrid_pure_pursuit_curvature_and_blending():
     assert v_reg < 0.20  # Automatic regulation slows down on curves
 
     # Case 3: Blend with TD3 obstacle avoidance output
-    v_td3 = 0.10
     w_td3 = 0.40
     # In obstacle zone: RL dominance
     w_blend_obs = 0.85 * w_td3 + 0.15 * w_pp
@@ -263,7 +260,7 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     assert rc["angular_speed_max"] <= 0.60
     assert rc["min_effective_linear_vel"] > 0.0
     assert rc["min_effective_angular_vel"] > 0.0
-    assert rc["use_aruco_docking"] is True
+    assert rc["use_aruco_docking"] is False     # no marker at the base camp (#115)
 
     aruco = data["aruco_docking"]["ros__parameters"]
     assert aruco["marker_id"] == 0
@@ -282,7 +279,7 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     lds_ranges = np.full(360, 2.2, dtype=np.float32)
     lds_ranges[::9] = 0.0  # Real LDS-01 no-return / out-of-range beams
     lds_ranges[0] = 0.45
-    v, w = policy.predict(lds_ranges, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0, 0.06, 0.0, step_norm=0.2)
+    v, w = policy.predict(lds_ranges.tolist(), 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0, 0.06, 0.0, step_norm=0.2)
     assert math.isfinite(v) and math.isfinite(w)
     assert -0.10 <= v <= 0.20 and -0.65 <= w <= 0.65
 

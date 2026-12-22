@@ -78,7 +78,7 @@ recovery_controller:
     enable_scan_matching: true
     scan_match_weight: 0.40
     scan_match_max_dist_m: 0.45
-    use_aruco_docking: true           # Physical base camp uses printed ArUco ID 0 marker
+    use_aruco_docking: false          # No marker at the base camp; on without one, the robot stops up to 0.5 m short (#115)
     aruco_docking_timeout_sec: 12.0   # Safety guard timeout if marker stays occluded
 
     # Fallback Layers (when ONNX unavailable)
