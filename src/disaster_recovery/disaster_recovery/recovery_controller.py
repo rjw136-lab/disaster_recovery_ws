@@ -76,7 +76,11 @@ from disaster_recovery.recovery_math import (
 )
 from disaster_recovery.asset_paths import resolve_config_asset, resolve_semantic_rl_asset
 from disaster_recovery.semantic_object_cache import SemanticObjectCache
-from disaster_recovery.scan_matching import icp_match_2d, estimate_scan_velocity_icp
+from disaster_recovery.scan_matching import (
+    KeyframeScanOdometryCorrector,
+    estimate_scan_velocity_icp,
+    icp_match_2d,
+)
 from disaster_recovery.crossing_lane_scheduler import CrossingDecision, CrossingLaneScheduler
 
 # Other code imports these from here (pinned by test_recovery_controller_api.py), wherever they are defined.
@@ -130,6 +134,7 @@ class RecoveryController(Node):
         self.declare_parameter('lidar_fov_half_deg', 20.0)
         self.declare_parameter('docking_start_distance_m', 0.50)
         self.declare_parameter('enable_scan_matching', True)
+        self.declare_parameter('enable_pre_disconnect_scan_matching', False)
         self.declare_parameter('scan_match_weight', 0.40)
         self.declare_parameter('scan_match_max_dist_m', 0.40)
         self.declare_parameter('use_aruco_docking', True)
@@ -204,6 +209,9 @@ class RecoveryController(Node):
         self.lidar_fov = math.radians(self.get_parameter('lidar_fov_half_deg').value)
         self.docking_dist_th = self.get_parameter('docking_start_distance_m').value
         self.enable_scan_matching = self.get_parameter('enable_scan_matching').value
+        self.enable_pre_disconnect_scan_matching = bool(
+            self.get_parameter('enable_pre_disconnect_scan_matching').value
+        )
         self.scan_match_weight = self.get_parameter('scan_match_weight').value
         self.scan_match_max_dist = self.get_parameter('scan_match_max_dist_m').value
         self.use_aruco_docking = self.get_parameter('use_aruco_docking').value
@@ -506,6 +514,7 @@ class RecoveryController(Node):
         self.start_scan_pts = None
         self.scan_match_count = 0
         self.aruco_start_time = None
+        self._pre_disconnect_corrector = KeyframeScanOdometryCorrector()
 
         # Waypoint Logging Stack (LIFO: Last-In, First-Out)
         self.waypoint_stack: Deque[Waypoint] = collections.deque()
@@ -959,6 +968,9 @@ class RecoveryController(Node):
             self.current_x = self.raw_odom_x
             self.current_y = self.raw_odom_y
             self.current_theta = self.raw_odom_theta
+            pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+            if pre_corr is not None:
+                pre_corr.reset()
 
         if clear_sensors:
             self.current_gas_level = 0.0
@@ -1464,6 +1476,46 @@ class RecoveryController(Node):
             self._prev_slip_scan_pts = cur_pts.copy()
             self._prev_slip_scan_stamp = self.latest_scan_stamp_sec
             self.latest_scan_pts = cur_pts
+
+            if (
+                getattr(self, "enable_pre_disconnect_scan_matching", False)
+                and self.state == SystemState.NORMAL_TELEOP
+                and self.odom_initialized
+                and self._pose_usable()
+            ):
+                pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+                if pre_corr is None:
+                    pre_corr = KeyframeScanOdometryCorrector()
+                    self._pre_disconnect_corrector = pre_corr
+                old_corr = (self.corr_x, self.corr_y, self.corr_th)
+                ex, ey, eth, updated = pre_corr.update(
+                    self.raw_odom_x,
+                    self.raw_odom_y,
+                    self.raw_odom_theta,
+                    cur_pts,
+                    spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
+                )
+                if updated:
+                    self.corr_x = pre_corr.corr_x
+                    self.corr_y = pre_corr.corr_y
+                    self.corr_th = pre_corr.corr_th
+                    self.current_x = ex
+                    self.current_y = ey
+                    self.current_theta = eth
+                    self.latest_scan_pose = (ex, ey, eth)
+                    new_corr = (self.corr_x, self.corr_y, self.corr_th)
+                    if getattr(self, "dynamic_tracker", None) is not None:
+                        self.dynamic_tracker.sync_icp_correction(old_corr, new_corr)
+                    sem_cache = getattr(self, "semantic_cache", None)
+                    if sem_cache is not None:
+                        sem_cache.sync_icp_correction(old_corr, new_corr)
+                    lp = getattr(self, "local_planner", None)
+                    if lp is not None and hasattr(lp, "sync_icp_correction"):
+                        lp.sync_icp_correction(old_corr, new_corr)
+                    cross_sched = getattr(self, "crossing_scheduler", None)
+                    if cross_sched is not None and hasattr(cross_sched, "sync_icp_correction"):
+                        cross_sched.sync_icp_correction(old_corr, new_corr)
+                    self.scan_match_count = getattr(self, "scan_match_count", 0) + 1
 
             if self.start_scan_pts is None and self.odom_initialized:
                 self.start_scan_pts = self.latest_scan_pts.copy()
@@ -2942,6 +2994,9 @@ class RecoveryController(Node):
                 self.corr_x = new_corr_x
                 self.corr_y = new_corr_y
                 self.corr_th = new_corr_th
+                pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+                if pre_corr is not None:
+                    pre_corr.sync_external_correction(self.corr_x, self.corr_y, self.corr_th)
                 new_corr = (self.corr_x, self.corr_y, self.corr_th)
                 if self.dynamic_tracker is not None:
                     self.dynamic_tracker.sync_icp_correction(old_corr, new_corr)
