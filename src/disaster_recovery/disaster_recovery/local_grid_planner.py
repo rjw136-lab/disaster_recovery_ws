@@ -15,10 +15,12 @@ import collections
 import heapq
 import math
 import time
-from typing import Any, Deque, List, Optional, Sequence, Tuple, cast
+from array import array
+from functools import lru_cache
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 
-from disaster_recovery.dynamic_tracker import predict_track_centers, predict_track_sweep
+from disaster_recovery.dynamic_tracker import predict_track_centers, predict_track_sweep, take_cells_or_zero
 # Normalize angle to [-pi, pi] in O(1); NaN for non-finite input.
 from disaster_recovery.recovery_math import normalize_angle as _normalize_angle
 
@@ -74,6 +76,7 @@ class RollingLocalGrid:
             for (di, dj, d_cell) in _build_disk_offsets(hard_cells)
             if (d_cell * self.res) <= self.inflation_radius_m + 1e-6
         ] or [(0, 0, 0.0)]
+        self.hard_footprint = np.array([(di, dj) for di, dj, _ in self._hard_offsets], dtype=np.int64)
         tight_radius_m = min(self.inflation_radius_m, 0.058)
         tight_cells = max(1, int(math.ceil(tight_radius_m / self.res)))
         self._tight_offsets = [
@@ -126,11 +129,7 @@ class RollingLocalGrid:
         wy_old = -np.float32(s_d) * dx + np.float32(c_d) * dy
         old_ix = np.floor(wx_old / np.float32(self.res)).astype(np.int32) - self.origin_ix
         old_iy = np.floor(wy_old / np.float32(self.res)).astype(np.int32) - self.origin_iy
-        inb = (old_ix >= 0) & (old_ix < self.n) & (old_iy >= 0) & (old_iy < self.n)
-        ix_c = np.clip(old_ix, 0, self.n - 1)
-        iy_c = np.clip(old_iy, 0, self.n - 1)
-        self.occ = np.where(inb, self.occ[ix_c, iy_c], np.float32(0.0))
-        self.observed_free = np.where(inb, self.observed_free[ix_c, iy_c], np.float32(0.0))
+        self.occ, self.observed_free = take_cells_or_zero(old_ix, old_iy, self.occ, self.observed_free)
 
     def world_to_grid(self, wx: float, wy: float) -> Tuple[int, int]:
         ix = int(math.floor(wx / self.res)) - self.origin_ix
@@ -678,16 +677,18 @@ class RollingLocalGrid:
         hard_blocked[sx, sy] = False
 
 
-_NEIGHBORS_8 = (
-    (1, 0, 1.0),
-    (-1, 0, 1.0),
-    (0, 1, 1.0),
-    (0, -1, 1.0),
-    (1, 1, 1.41421356),
-    (1, -1, 1.41421356),
-    (-1, 1, 1.41421356),
-    (-1, -1, 1.41421356),
-)
+@lru_cache(maxsize=8)
+def _octile_heuristic_table(n_x: int, n_y: int, w_h: float) -> List[List[float]]:
+    """table[dx][dy] = w_h * octile distance for |dx| < n_x, |dy| < n_y. Negative offsets work as list indices from the
+    end, so the search needs neither abs() nor the formula for each cell it touches."""
+    ax = np.abs(np.arange(2 * n_x) - 2 * n_x * (np.arange(2 * n_x) >= n_x))[:, None]
+    ay = np.abs(np.arange(2 * n_y) - 2 * n_y * (np.arange(2 * n_y) >= n_y))[None, :]
+    return cast(List[List[float]], (w_h * (np.maximum(ax, ay) + 0.41421356 * np.minimum(ax, ay))).tolist())
+
+
+def _flat_costs(soft_cost: np.ndarray) -> Sequence[float]:
+    """The cost map as a flat sequence of Python floats made when read; making all of them takes 3 ms on a Pi 4."""
+    return array("d", soft_cost.astype(np.float64).tobytes())
 
 
 def _astar_2d_counted(
@@ -698,8 +699,8 @@ def _astar_2d_counted(
     max_expansions: int = 3500,
     deadline: Optional[float] = None,
     heuristic_weight: float = 1.0,
-    hard_flat: Optional[list] = None,
-    soft_flat: Optional[list] = None,
+    hard_flat: Optional[Sequence[int]] = None,
+    soft_flat: Optional[Sequence[float]] = None,
     expansion_counter: Optional[List[int]] = None,
 ) -> Tuple[Optional[List[Tuple[int, int]]], float]:
     """8-connected 2D A* planner avoiding corners and soft obstacle halos."""
@@ -715,25 +716,23 @@ def _astar_2d_counted(
         return [(sx, sy)], 0.0
 
     if hard_flat is None:
-        hard_flat = hard_blocked.ravel().tolist()
+        hard_flat = np.asarray(hard_blocked, dtype=bool).tobytes()
     if soft_flat is None:
-        soft_flat = soft_cost.ravel().tolist()
-    total = n_x * n_y
+        soft_flat = _flat_costs(soft_cost)
     inf_val = float("inf")
-    g_score = [inf_val] * total
-    closed = bytearray(total)
-    parent = [-1] * total
+    g_score: Dict[int, float] = {}      # touched cells only: a tick makes a dozen searches, most of them short
+    g_known = g_score.get
+    closed = bytearray(hard_flat)       # a hard cell is never entered, just like one that is done
+    parent: Dict[int, int] = {}
 
     s_idx = sx * n_y + sy
     g_idx = gx * n_y + gy
+    closed[s_idx] = 0                   # the robot's own cell is expanded whatever is on it
     g_score[s_idx] = 0.0
-    dx0 = abs(sx - gx)
-    dy0 = abs(sy - gy)
-    w_h = float(heuristic_weight) * 1.0001
-    h0 = w_h * ((dx0 if dx0 >= dy0 else dy0) + 0.41421356 * (dy0 if dx0 >= dy0 else dx0))
+    heuristic = _octile_heuristic_table(n_x, n_y, float(heuristic_weight) * 1.0001)
     # Break f-ties in favor of larger g (closer to goal) to prevent O(d^2) open-grid BFS flooding
     # Compact 3-tuple heap (f, -g, cell_idx) minimizes tuple allocation/comparison overhead on RPi 4
-    heap: List[Tuple[float, float, int]] = [(h0, 0.0, s_idx)]
+    heap: List[Tuple[float, float, int]] = [(heuristic[sx - gx][sy - gy], 0.0, s_idx)]
     heappop = heapq.heappop
     heappush = heapq.heappush
     perf_counter = time.perf_counter
@@ -741,6 +740,11 @@ def _astar_2d_counted(
     pop_count = 0
     n_x_m1 = n_x - 1
     n_y_m1 = n_y - 1
+    # (index offset, dx, dy) of each neighbour, diagonals with the two edge cells they pass. Ties go to the lower index.
+    straight = ((n_y, 1, 0), (-n_y, -1, 0), (1, 0, 1), (-1, 0, -1))
+    diagonal = (
+        (n_y + 1, 1, 1, n_y, 1), (n_y - 1, 1, -1, n_y, -1), (1 - n_y, -1, 1, -n_y, 1), (-n_y - 1, -1, -1, -n_y, -1)
+    )
 
     while heap and expansions < max_expansions:
         if deadline is not None and (pop_count & 31) == 0 and perf_counter() > deadline:
@@ -755,7 +759,7 @@ def _astar_2d_counted(
             cur = g_idx
             while cur != -1:
                 path.append((cur // n_y, cur % n_y))
-                cur = parent[cur]
+                cur = parent.get(cur, -1)
             path.reverse()
             if expansion_counter is not None:
                 expansion_counter[0] += expansions
@@ -765,34 +769,36 @@ def _astar_2d_counted(
         expansions += 1
         cx = c_idx // n_y
         cy = c_idx - cx * n_y
+        inside = 0 < cx < n_x_m1 and 0 < cy < n_y_m1
+        gdx = cx - gx
+        gdy = cy - gy
 
-        for di, dj, step_cost in _NEIGHBORS_8:
-            nx = cx + di
-            if nx < 0 or nx > n_x_m1:
+        base_g = cur_g + 1.0
+        for off, di, dj in straight:
+            if not (inside or (0 <= cx + di <= n_x_m1 and 0 <= cy + dj <= n_y_m1)):
                 continue
-            ny = cy + dj
-            if ny < 0 or ny > n_y_m1:
+            n_idx = c_idx + off
+            if closed[n_idx]:
                 continue
-            n_idx = nx * n_y + ny
-            if closed[n_idx] or hard_flat[n_idx]:
-                continue
-            # Prevent diagonal corner clipping across blocked edges
-            if di != 0 and dj != 0:
-                if hard_flat[n_idx - dj] or hard_flat[c_idx + dj]:
-                    continue
-
-            tentative_g = cur_g + step_cost + soft_flat[n_idx]
-            if tentative_g < g_score[n_idx]:
+            tentative_g = base_g + soft_flat[n_idx]
+            if tentative_g < g_known(n_idx, inf_val):
                 g_score[n_idx] = tentative_g
                 parent[n_idx] = c_idx
-                dx = gx - nx
-                if dx < 0:
-                    dx = -dx
-                dy = gy - ny
-                if dy < 0:
-                    dy = -dy
-                h_val = w_h * ((dx if dx >= dy else dy) + 0.41421356 * (dy if dx >= dy else dx))
-                heappush(heap, (tentative_g + h_val, -tentative_g, n_idx))
+                heappush(heap, (tentative_g + heuristic[gdx + di][gdy + dj], -tentative_g, n_idx))
+
+        base_g = cur_g + 1.41421356
+        for off, di, dj, edge_x, edge_y in diagonal:
+            if not (inside or (0 <= cx + di <= n_x_m1 and 0 <= cy + dj <= n_y_m1)):
+                continue
+            n_idx = c_idx + off
+            # Prevent diagonal corner clipping across blocked edges
+            if closed[n_idx] or hard_flat[c_idx + edge_x] or hard_flat[c_idx + edge_y]:
+                continue
+            tentative_g = base_g + soft_flat[n_idx]
+            if tentative_g < g_known(n_idx, inf_val):
+                g_score[n_idx] = tentative_g
+                parent[n_idx] = c_idx
+                heappush(heap, (tentative_g + heuristic[gdx + di][gdy + dj], -tentative_g, n_idx))
 
     if expansion_counter is not None:
         expansion_counter[0] += expansions
@@ -807,8 +813,8 @@ def astar_2d(
     max_expansions: int = 3500,
     deadline: Optional[float] = None,
     heuristic_weight: float = 1.0,
-    hard_flat: Optional[list] = None,
-    soft_flat: Optional[list] = None,
+    hard_flat: Optional[Sequence[int]] = None,
+    soft_flat: Optional[Sequence[float]] = None,
 ) -> Tuple[Optional[List[Tuple[int, int]]], float]:
     """8-connected 2D A* planner avoiding corners and soft obstacle halos."""
     return _astar_2d_counted(
@@ -1258,8 +1264,8 @@ class ProposedRecoveryPlanner:
             return None, None
         start_ij = self.grid.world_to_grid(rx, ry)
         m = len(waypoint_list)
-        hard_flat = hard_blocked.ravel().tolist()
-        soft_flat = soft_cost.ravel().tolist()
+        hard_flat = np.asarray(hard_blocked, dtype=bool).tobytes()
+        soft_flat = _flat_costs(soft_cost)
         candidates = self._astar_candidates(rx, ry, waypoint_list, allow_shortcuts, m)
 
         astar_budget = self.deterministic_max_expansions_per_candidate
@@ -1343,8 +1349,8 @@ class ProposedRecoveryPlanner:
 
         start_ij = self.grid.world_to_grid(rx, ry)
         m = len(waypoint_list)
-        hard_flat = hard_blocked.ravel().tolist()
-        soft_flat = soft_cost.ravel().tolist()
+        hard_flat = np.asarray(hard_blocked, dtype=bool).tobytes()
+        soft_flat = _flat_costs(soft_cost)
 
         candidates = self._astar_candidates(rx, ry, waypoint_list, allow_shortcuts, m)
 
@@ -1415,8 +1421,8 @@ class ProposedRecoveryPlanner:
         soft_cost: np.ndarray,
         start_ij: Tuple[int, int],
         m: int,
-        hard_flat: List[Any],
-        soft_flat: List[Any],
+        hard_flat: Sequence[int],
+        soft_flat: Sequence[float],
         astar_budget: int,
         axial_core_mask: Optional[Any],
         astar_hw: float,
@@ -1484,8 +1490,8 @@ class ProposedRecoveryPlanner:
         hard_blocked: np.ndarray,
         soft_cost: np.ndarray,
         start_ij: Tuple[int, int],
-        hard_flat: List[Any],
-        soft_flat: List[Any],
+        hard_flat: Sequence[int],
+        soft_flat: Sequence[float],
         astar_budget: int,
         astar_hw: float,
         blocked_top_candidates: List[int],
@@ -1524,8 +1530,8 @@ class ProposedRecoveryPlanner:
         soft_cost: np.ndarray,
         start_ij: Tuple[int, int],
         m: int,
-        hard_flat: List[Any],
-        soft_flat: List[Any],
+        hard_flat: Sequence[int],
+        soft_flat: Sequence[float],
         astar_budget: int,
         astar_hw: float,
         free_search_r: int,
@@ -1630,8 +1636,8 @@ class ProposedRecoveryPlanner:
         soft_cost: np.ndarray,
         start_ij: Tuple[int, int],
         m: int,
-        hard_flat: List[Any],
-        soft_flat: List[Any],
+        hard_flat: Sequence[int],
+        soft_flat: Sequence[float],
         astar_budget: int,
         axial_core_mask: Optional[Any],
         astar_hw: float,
@@ -1700,8 +1706,8 @@ class ProposedRecoveryPlanner:
         hard_blocked: np.ndarray,
         soft_cost: np.ndarray,
         start_ij: Tuple[int, int],
-        hard_flat: List[Any],
-        soft_flat: List[Any],
+        hard_flat: Sequence[int],
+        soft_flat: Sequence[float],
         astar_budget: int,
         astar_hw: float,
         plan_deadline: float,
@@ -1740,8 +1746,8 @@ class ProposedRecoveryPlanner:
         fallback_budget_sec: float,
         start_ij: Tuple[int, int],
         m: int,
-        hard_flat: List[Any],
-        soft_flat: List[Any],
+        hard_flat: Sequence[int],
+        soft_flat: Sequence[float],
         astar_budget: int,
         astar_hw: float,
         free_search_r: int,
@@ -1990,17 +1996,19 @@ class ProposedRecoveryPlanner:
             return False
         dx, dy = wp.x - rx, wp.y - ry
         steps = max(1, math.ceil(math.hypot(dx, dy) / (0.5 * grid.res)))
-        observed = True
-        for k in range(steps + 1):
-            ix, iy = grid.world_to_grid(rx + dx * k / steps, ry + dy * k / steps)
-            if not grid.in_bounds(ix, iy):
-                return False
-            observed = observed and grid.observed_free[ix, iy] > 0.25
-            for di, dj, _ in grid._hard_offsets:
-                x, y = ix + di, iy + dj
-                if not grid.in_bounds(x, y) or grid.occ[x, y] >= 0.35:
-                    return False
-        if observed:
+        k = np.arange(steps + 1)
+        ix = np.floor((rx + dx * k / steps) / grid.res).astype(np.int64) - grid.origin_ix
+        iy = np.floor((ry + dy * k / steps) / grid.res).astype(np.int64) - grid.origin_iy
+        foot = grid.hard_footprint          # (cells, 2), the robot's own cell included
+        lo_x, lo_y = foot.min(axis=0)
+        hi_x, hi_y = foot.max(axis=0)
+        if ix.min() + lo_x < 0 or ix.max() + hi_x >= grid.n or iy.min() + lo_y < 0 or iy.max() + hi_y >= grid.n:
+            return False
+        line = np.unique(ix * grid.n + iy)
+        # occ >= 0.35, exact: float32(0.35) lies just below 0.35, and numpy 1 would round the limit to it in an array.
+        if (grid.occ.reshape(-1)[line[:, None] + (foot[:, 0] * grid.n + foot[:, 1])] > np.float32(0.35)).any():
+            return False
+        if (grid.observed_free.reshape(-1)[line] > 0.25).all():
             return True
         # Ray carving starts at 6% of range and uses discrete samples. A current
         # scan ray through the target cell can confirm the gaps between samples.

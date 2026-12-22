@@ -39,6 +39,18 @@ CH3_MAX_R_INFL = 0.28
 _MAX_PLACEABLE_POSE_ABS_M = 1.0e5
 
 
+def take_cells_or_zero(ix: np.ndarray, iy: np.ndarray, *grids: np.ndarray) -> Tuple[np.ndarray, ...]:
+    """grid[ix, iy] for each grid, 0 where (ix, iy) lies outside. All grids have the same shape."""
+    n_x, n_y = grids[0].shape
+    outside = (ix < 0) | (ix >= n_x) | (iy < 0) | (iy >= n_y)
+    cells = ix * n_y + iy
+    cells[outside] = 0
+    taken = tuple(grid.reshape(-1)[cells] for grid in grids)    # one flat index serves every grid
+    for cell_values in taken:
+        cell_values[outside] = 0.0
+    return taken
+
+
 def _build_ego_grid_xy() -> Tuple[np.ndarray, np.ndarray]:
     """Precompute 12x12 ego patch cell centers (+x forward, +y left)."""
     cell_res = PATCH_SPAN_M / PATCH_SIZE
@@ -2369,11 +2381,9 @@ class DynamicObstacleTracker:
             wy_old = -np.float32(s) * dx + np.float32(c) * dy
             old_ix = np.floor(wx_old / np.float32(self.res)).astype(np.int32) - self.origin_ix
             old_iy = np.floor(wy_old / np.float32(self.res)).astype(np.int32) - self.origin_iy
-            inb = (old_ix >= 0) & (old_ix < self.n) & (old_iy >= 0) & (old_iy < self.n)
-            ix_c = np.clip(old_ix, 0, self.n - 1)
-            iy_c = np.clip(old_iy, 0, self.n - 1)
-            self.static_occ = np.where(inb, self.static_occ[ix_c, iy_c], np.float32(0.0))
-            self.observed_free = np.where(inb, self.observed_free[ix_c, iy_c], np.float32(0.0))
+            self.static_occ, self.observed_free = take_cells_or_zero(
+                old_ix, old_iy, self.static_occ, self.observed_free
+            )
 
     def sync_icp_correction(
         self,

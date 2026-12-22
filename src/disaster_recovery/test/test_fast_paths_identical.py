@@ -1,0 +1,144 @@
+"""The faster search, matching, visibility check and grid shift give exactly what the plain versions give (#116)."""
+import heapq
+import math
+from types import SimpleNamespace
+from typing import Any, List, Optional, Tuple
+
+import numpy as np
+import pytest
+
+from disaster_recovery.dynamic_tracker import take_cells_or_zero
+from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner, _astar_2d_counted
+from disaster_recovery.scan_matching import _nearest_points
+
+_STEPS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+
+
+def plain_astar(
+    hard: np.ndarray, soft: np.ndarray, start: Tuple[int, int], goal: Tuple[int, int], budget: int, weight: float
+) -> Tuple[Optional[List[Tuple[int, int]]], float, int]:
+    """The search as it was before #116: (path, cost, expansions)."""
+    n_x, n_y = hard.shape
+    w_h = float(weight) * 1.0001
+
+    def h(ix: int, iy: int) -> float:
+        dx, dy = abs(goal[0] - ix), abs(goal[1] - iy)
+        return w_h * (max(dx, dy) + 0.41421356 * min(dx, dy))
+
+    g = {start: 0.0}
+    parent = {start: start}
+    closed = set()
+    heap = [(h(*start), 0.0, start[0] * n_y + start[1])]
+    expansions = 0
+    while heap and expansions < budget:
+        _, neg_g, idx = heapq.heappop(heap)
+        cell = divmod(idx, n_y)
+        if cell in closed:
+            continue
+        if cell == goal:
+            path = [cell]
+            while path[-1] != start:
+                path.append(parent[path[-1]])
+            return path[::-1], -neg_g, expansions
+        closed.add(cell)
+        expansions += 1
+        for di, dj in _STEPS:
+            nxt = (cell[0] + di, cell[1] + dj)
+            if not (0 <= nxt[0] < n_x and 0 <= nxt[1] < n_y) or nxt in closed or hard[nxt]:
+                continue
+            if di and dj and (hard[nxt[0], cell[1]] or hard[cell[0], nxt[1]]):
+                continue
+            cost = -neg_g + (1.41421356 if di and dj else 1.0) + float(soft[nxt])
+            if cost < g.get(nxt, math.inf):
+                g[nxt] = cost
+                parent[nxt] = cell
+                heapq.heappush(heap, (cost + h(*nxt), -cost, nxt[0] * n_y + nxt[1]))
+    return None, math.inf, expansions
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_search_is_the_plain_search(seed: int) -> None:
+    """Same path, cost and expansions: walls, soft halos, starts on the rim or inside a wall, small budgets."""
+    rng = np.random.default_rng(seed)
+    shape = (int(rng.integers(5, 45)), int(rng.integers(5, 45)))
+    hard = rng.random(shape) < rng.choice([0.0, 0.1, 0.3])
+    soft = np.where(rng.random(shape) < 0.4, rng.random(shape) * 5.5, 0.0).astype(np.float32)
+    if seed % 2:
+        soft[:] = 0.0                               # equal costs everywhere: many ties
+    for budget in (1, 15, 5000):
+        for weight in (1.0, 1.25, 1.75):
+            start, goal = (tuple(int(v) for v in rng.integers(0, shape)) for _ in range(2))
+            if hard[goal] or start == goal:
+                continue
+            count = [0]
+            path, cost = _astar_2d_counted(
+                hard, soft, (start[0], start[1]), (goal[0], goal[1]), max_expansions=budget, heuristic_weight=weight,
+                expansion_counter=count,
+            )
+            assert (path, cost, count[0]) == plain_astar(
+                hard, soft, (start[0], start[1]), (goal[0], goal[1]), budget, weight
+            )
+
+
+def plain_visible(grid: Any, rx: float, ry: float, wp: Any) -> bool:
+    """Chord and footprint check as it was before #116, without a scan to confirm gaps."""
+    dx, dy = wp.x - rx, wp.y - ry
+    steps = max(1, math.ceil(math.hypot(dx, dy) / (0.5 * grid.res)))
+    observed = True
+    for k in range(steps + 1):
+        ix, iy = grid.world_to_grid(rx + dx * k / steps, ry + dy * k / steps)
+        if not grid.in_bounds(ix, iy):
+            return False
+        observed = observed and float(grid.observed_free[ix, iy]) > 0.25
+        for di, dj, _ in grid._hard_offsets:
+            x, y = ix + di, iy + dj
+            if not grid.in_bounds(x, y) or float(grid.occ[x, y]) >= 0.35:
+                return False
+    return observed
+
+
+def test_breadcrumb_visible_is_the_plain_check() -> None:
+    """Same answer for free, blocked, unseen and out-of-grid chords; float32(0.35) is below the limit of 0.35."""
+    rng = np.random.default_rng(3)
+    planner = ProposedRecoveryPlanner()
+    grid = planner.grid
+    grid._recenter(0.3, -0.2)
+    grid.initialized = True
+    planner._visibility_scan = None
+    answers = []
+    for trial in range(600):
+        grid.occ[:] = np.where(rng.random(grid.occ.shape) < 0.002, rng.choice([0.34, 0.36, 1.0]), 0.35)
+        grid.observed_free[:] = np.where(rng.random(grid.occ.shape) < 0.01 * (trial % 2), 0.25, 0.26)
+        reach = 3.4 if trial % 3 == 0 else 0.6
+        rx, ry, x, y = (float(v) for v in rng.uniform(-reach, reach, 4))
+        wp = SimpleNamespace(x=x, y=y)
+        expected = plain_visible(grid, rx, ry, wp)
+        assert planner._breadcrumb_visible(rx, ry, wp) == expected
+        answers.append(expected)
+    assert 60 < sum(answers) < 540
+
+
+def test_nearest_points_is_the_plain_formula() -> None:
+    """Same index (the first of equal ones) and distance, and old content of the work arrays does not matter."""
+    rng = np.random.default_rng(4)
+    work_x, work_y = np.full((170, 180), np.nan), np.full((170, 180), np.nan)
+    for digits in (1, 1, 12, 12):                   # one decimal: many equal distances
+        q, ref = np.round(rng.uniform(-3, 3, (170, 2)), digits), np.round(rng.uniform(-3, 3, (180, 2)), digits)
+        ddx = q[:, 0][:, None] - ref[None, :, 0]
+        ddy = q[:, 1][:, None] - ref[None, :, 1]
+        d2 = ddx * ddx + ddy * ddy
+        idx, dist = _nearest_points(q[:, 0], q[:, 1], ref[:, 0], ref[:, 1], work_x, work_y)
+        assert np.array_equal(idx, np.argmin(d2, axis=1))
+        assert np.array_equal(dist, np.sqrt(d2.min(axis=1)))
+
+
+def test_take_cells_or_zero_is_the_plain_lookup() -> None:
+    """Same values and type as a clipped lookup with zero outside, for a grid that is not square."""
+    rng = np.random.default_rng(5)
+    grids = [rng.random((30, 41)).astype(np.float32) for _ in range(2)]
+    ix, iy = rng.integers(-6, 40, (30, 41)), rng.integers(-6, 50, (30, 41))
+    inside = (ix >= 0) & (ix < 30) & (iy >= 0) & (iy < 41)
+    for grid, got in zip(grids, take_cells_or_zero(ix, iy, *grids)):
+        plain = np.where(inside, grid[np.clip(ix, 0, 29), np.clip(iy, 0, 40)], np.float32(0.0))
+        assert got.dtype == np.float32
+        assert np.array_equal(got, plain)
