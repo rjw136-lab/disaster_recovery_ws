@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import sys
 import types
+from typing import Any, List
 import numpy as np
 import pytest
 
@@ -138,7 +139,8 @@ def test_deadend_reverse_then_turn_in_widening_corridor():
     wp_stack = collections.deque([start_pose, Waypoint(-1.0, 0.0, 0.0), Waypoint(-0.5, 0.0, 0.0)])
     saw_reverse = False
     saw_turn = False
-    last_v, last_w, prev_cbf = 0.0, 0.0, None
+    last_v, last_w = 0.0, 0.0
+    prev_cbf: Any = None
 
     for k in range(120):
         now_sec = k * dt
@@ -266,7 +268,8 @@ def test_deadend_asymmetric_offset_centers_instead_of_crashing():
     init_abs_ry = abs(ry)
     start_pose = Waypoint(-1.5, 0.0, math.pi)
     wp_stack = collections.deque([start_pose, Waypoint(-1.0, 0.0, 0.0), Waypoint(-0.5, 0.0, 0.0)])
-    last_v, last_w, prev_cbf = 0.0, 0.0, None
+    last_v, last_w = 0.0, 0.0
+    prev_cbf: Any = None
     max_slack_seen = 0.0
 
     for k in range(80):
@@ -430,14 +433,15 @@ def _silent_logger():
     )
 
 
-def _stop_spy():
+def _stop_spy() -> Any:
     box = {"calls": 0}
 
     def _call():
         box["calls"] += 1
 
-    _call.box = box
-    return _call
+    spy: Any = _call
+    spy.box = box
+    return spy
 
 
 def _make_watchdog_ctrl(stamp_sec):
@@ -546,9 +550,24 @@ def test_scan_stale_proposed_path_halts_on_frozen_scan_and_drives_on_fresh():
     assert c._planner_steps["n"] == 1
 
 
-def test_scan_stale_inert_on_missing_or_nonfinite_stamp():
-    """A None/NaN/Inf scan stamp must stay inert (fail-open) on the proposed path, exactly as today."""
-    for stamp in (None, math.nan, math.inf):
+def test_no_scan_ever_halts_the_return_until_the_first_scan():
+    """A LiDAR that never sent a scan must not let the robot return blind, on either path (#119)."""
+    c = _make_watchdog_ctrl(None)
+    assert c._tick_proposed_recovery(_FakeTime(_WATCHDOG_NOW_SEC)) is True
+    assert c._tick_method_a_input_guard() is True
+    assert c.stop_robot.box["calls"] == 2
+    assert c.published == []
+    assert c._planner_steps["n"] == 0
+
+    c.latest_scan_stamp_sec = _WATCHDOG_NOW_SEC
+    assert c._tick_method_a_input_guard() is False
+    assert c._tick_proposed_recovery(_FakeTime(_WATCHDOG_NOW_SEC)) is True
+    assert c._planner_steps["n"] == 1
+
+
+def test_scan_stale_inert_on_nonfinite_stamp():
+    """A NaN/Inf scan stamp must stay inert (fail-open) on the proposed path, exactly as today."""
+    for stamp in (math.nan, math.inf):
         c = _make_watchdog_ctrl(stamp)
         result = c._tick_proposed_recovery(_FakeTime(_WATCHDOG_NOW_SEC))
         assert result is True, stamp
@@ -567,7 +586,7 @@ def test_scan_stale_method_a_guard_halts_on_frozen_scan_and_passes_fresh():
         assert c._tick_method_a_input_guard() is False, age
         assert c.stop_robot.box["calls"] == 0, age
 
-    for stamp in (None, math.nan, math.inf):
+    for stamp in (math.nan, math.inf):
         c = _make_watchdog_ctrl(stamp)
         assert c._tick_method_a_input_guard() is False, stamp
         assert c.stop_robot.box["calls"] == 0, stamp
@@ -591,8 +610,8 @@ def test_wasd_cruise_refreshes_remote_command_until_link_loss(monkeypatch):
     cls = runpy.run_path(str(script))["WASDTeleopNode"]
     node = cls.__new__(cls)
     ctrl = _make_teleop_watchdog_ctrl(nonzero=False, rx_sec=None)
-    forwarded = []
-    direct = []
+    forwarded: List[Any] = []
+    direct: List[Any] = []
     ctrl.pub_cmd_vel = types.SimpleNamespace(publish=forwarded.append)
     node.pub_remote = types.SimpleNamespace(publish=ctrl.cb_remote_teleop)
     node.pub_direct = types.SimpleNamespace(publish=direct.append)

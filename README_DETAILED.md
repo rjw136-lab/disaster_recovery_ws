@@ -1747,8 +1747,8 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_start_all_script.py`|**`2/2 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
-|`test_pre_demo_fixes.py`|**`45/45 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
-|`test_recovery_safety_watchdogs.py`|**`15/15 PASS`**|복귀 스캔 정체와 원격 명령 단절|
+|`test_pre_demo_fixes.py`|**`46/46 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
+|`test_recovery_safety_watchdogs.py`|**`17/17 PASS`**|복귀 중 스캔이 한 번도 없거나 끊길 때의 정지, 원격 명령 단절|
 |`test_survivor_alert_gate.py`|**`7/7 PASS`**|조난자 재알림 간격|
 |`test_web_telemetry.py`|**`26/26 PASS`**|HUD 정적 파일·HTTP 응답·텔레메트리|
 
@@ -1921,6 +1921,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`use_semantic_rl_policy`/`semantic_rl_onnx_path`|`false`/`""`|`false`/`""`|`false`/`""`|다채널 정책 선택 여부와 3-Ch 경로다.|
 |`phase4_rl_onnx_path`|`sim_policy_student_phase4.onnx`|`real_tb3_policy_student_phase4.onnx`|`""`|4-Ch CPPO 모델이다. Sim은 574.2 KiB, Real TB3는 403.8 KB로 표기했다.|
 |`enable_semantic_astar_cost`|`false`|`false`|`false`|시맨틱 A\* 비용을 켠다. Phase 4 시맨틱 시험기에서 별도 인자로 켰다.|
+|`astar_deterministic_budget`/`astar_max_expansions_per_tick`|—|`true`/`2000`|`false`/`0`|A\* 탐색을 시간 대신 칸 수로 제한한다. 켜면 한 주기에 찾는 칸 수의 상한을 쓰고, `0`은 이 상한이 없다는 뜻이다. 끄면 시간으로 제한한다(#119).|
 |`enable_dynamic_headon_hold`|`false`|`false`|`false`|정면 급접근 대기를 선택한다. §4.3의 구형 보호 분기는 이 값과 별도로 작동한다.|
 |`enable_teleop_rl_warmup`/`enable_lidar_slip_residual`|`false`/`false`|`false`/`false`|`false`/`false`|원격 조종 중 RL 이력 갱신과 스캔 기반 속도 사용 여부다.|
 

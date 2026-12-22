@@ -293,6 +293,8 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     assert rc["min_effective_linear_vel"] > 0.0
     assert rc["min_effective_angular_vel"] > 0.0
     assert rc["use_aruco_docking"] is False     # no marker at the base camp (#115)
+    assert rc["astar_deterministic_budget"] is True         # with the C search the 65 ms clock is no limit (#117)
+    assert rc["astar_max_expansions_per_tick"] == 2000
 
     aruco = data["aruco_docking"]["ros__parameters"]
     assert aruco["marker_id"] == 0

@@ -1944,6 +1944,25 @@ class RecoveryController(Node):
             return True
         return False
 
+    def _halt_without_fresh_scan(self, now_sec: float) -> bool:
+        """
+        H-1: stop, and return True, while the last /scan is too old or none has come at all.
+
+        The planner would carve frozen ranges into the rolling grid and drive on them. A LiDAR that never sent a scan
+        left the robot to return blind at up to 0.15 m/s (#119). The return goes on with the next scan.
+        """
+        scan_stamp = self.latest_scan_stamp_sec
+        if scan_stamp is None:
+            problem = "no /scan has arrived yet; halting backtracking without a LiDAR."
+        elif math.isfinite(scan_stamp) and now_sec - scan_stamp > SCAN_STALE_TIMEOUT_S:
+            problem = (f"/scan is {now_sec - scan_stamp:.2f}s old (> {SCAN_STALE_TIMEOUT_S}s); "
+                       "halting backtracking on frozen ranges.")
+        else:
+            return False
+        self.get_logger().warn(f"SCAN_STALE: {problem}", throttle_duration_sec=1.0)
+        self.stop_robot()
+        return True
+
     def _tick_proposed_recovery(self, now: Any) -> bool:
         if (
             self.recovery_strategy in ('proposed', 'proposed_rl')
@@ -1966,19 +1985,8 @@ class RecoveryController(Node):
                     self._apply_cbf_safety_shield(0.0, 0.0, now_sec)
                 self.stop_robot()
                 return True
-            # H-1: a frozen /scan must not keep backtracking on stale ranges (the planner would carve them into
-            # the rolling grid and drive on them). Stop instead; the throttle keeps the warning bounded.
-            scan_stamp = getattr(self, "latest_scan_stamp_sec", None)
-            if scan_stamp is not None and math.isfinite(scan_stamp):
-                scan_age = now_sec - scan_stamp
-                if scan_age > SCAN_STALE_TIMEOUT_S:
-                    self.get_logger().warn(
-                        f"SCAN_STALE: /scan is {scan_age:.2f}s old (> {SCAN_STALE_TIMEOUT_S}s); "
-                        "halting backtracking on frozen ranges.",
-                        throttle_duration_sec=1.0,
-                    )
-                    self.stop_robot()
-                    return True
+            if self._halt_without_fresh_scan(now_sec):
+                return True
             if self.active_target_wp is None:
                 self.active_target_wp = (
                     self.waypoint_stack[-1] if len(self.waypoint_stack) > 0 else self.start_pose
@@ -2488,19 +2496,8 @@ class RecoveryController(Node):
             if not (self._pose_usable() and self._scan_angles_finite()):
                 self.stop_robot()
                 return True
-            # H-1: the same frozen-/scan halt as _tick_proposed_recovery, for the baseline-strategy path.
-            scan_stamp = getattr(self, "latest_scan_stamp_sec", None)
-            if scan_stamp is not None and math.isfinite(scan_stamp):
-                now_sec = self.get_clock().now().nanoseconds * 1e-9
-                scan_age = now_sec - scan_stamp
-                if scan_age > SCAN_STALE_TIMEOUT_S:
-                    self.get_logger().warn(
-                        f"SCAN_STALE: /scan is {scan_age:.2f}s old (> {SCAN_STALE_TIMEOUT_S}s); "
-                        "halting backtracking on frozen ranges.",
-                        throttle_duration_sec=1.0,
-                    )
-                    self.stop_robot()
-                    return True
+            if self._halt_without_fresh_scan(self.get_clock().now().nanoseconds * 1e-9):
+                return True
         return False
 
     def _tick_obstacle_check(self) -> bool:

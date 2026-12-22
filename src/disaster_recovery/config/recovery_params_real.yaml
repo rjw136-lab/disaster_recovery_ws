@@ -15,6 +15,9 @@ recovery_controller:
 
     # Stage 0 Extensions (default-safe)
     enable_semantic_astar_cost: false
+    # Search by cell count, not by the 65 ms clock: the compiled search (#117) fits up to 80,000 cells into it (#119)
+    astar_deterministic_budget: true
+    astar_max_expansions_per_tick: 2000
     enable_dynamic_headon_hold: false
     enable_teleop_rl_warmup: false
     enable_lidar_slip_residual: false

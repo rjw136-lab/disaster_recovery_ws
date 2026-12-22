@@ -190,7 +190,8 @@ def test_open_corner_no_v0_oscillation_with_blocked_shortcuts():
         assert escape_ticks == 0, f"shortcut_dist={shortcut_dist}: unexpected ESCAPE ticks={escape_ticks}"
         assert w_sign_reversals <= 1, f"shortcut_dist={shortcut_dist}: excessive w reversals={w_sign_reversals}"
         assert max_v >= 0.08, f"shortcut_dist={shortcut_dist}: robot stayed stuck at low v (max_v={max_v:.3f})"
-        assert disp >= 0.50, f"shortcut_dist={shortcut_dist}: failed to round corner (disp={disp:.2f}m, end=({rx:.2f},{ry:.2f}))"
+        assert disp >= 0.50, (
+            f"shortcut_dist={shortcut_dist}: failed to round corner (disp={disp:.2f}m, end=({rx:.2f},{ry:.2f}))")
         assert ry > -0.90, f"shortcut_dist={shortcut_dist}: did not advance into +y exit leg (ry={ry:.2f})"
 
 
@@ -330,6 +331,7 @@ def test_open_corner_rl_astar_steering_cancellation_guard():
     ctrl._icp_skip_count = 0
     ctrl.icp_degenerate = False
     ctrl.latest_scan_pts = None
+    ctrl.latest_scan_stamp_sec = 100.0
     ctrl.latest_raw_ranges = [0.60] * 360
     ctrl.latest_scan_spike_ratio = 0.0
     ctrl.latest_scan_angle_min = 0.0
@@ -578,4 +580,3 @@ def test_aruco_docking_rejects_zero_camera_info_and_scales_intrinsics():
     k_half, _ = node._get_effective_intrinsics(320, 240)
     assert math.isclose(k_half[0, 0], 265.0, abs_tol=1e-6)
     assert math.isclose(k_half[0, 2], 160.0, abs_tol=1e-6)
-

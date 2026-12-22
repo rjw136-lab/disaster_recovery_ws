@@ -14,6 +14,7 @@ import collections
 import math
 import os
 from types import SimpleNamespace
+from typing import Any
 import numpy as np
 import pytest
 import yaml
@@ -23,7 +24,6 @@ from disaster_recovery.cbf_safety_shield import (
     DEFAULT_L_R,
     DEFAULT_LIDAR_OFFSET_X,
     DEFAULT_R_CIRCLE,
-    DEFAULT_R_SAFE_STATIC,
     DEFAULT_W_W,
     DiscreteSoftCBFShield,
     transform_scan_to_base_footprint,
@@ -244,7 +244,8 @@ def test_cbf_lateral_singularity_sweep_and_closed_loop_convergence():
         assert w_flips_cl == 0, f"Closed-loop y_b={yb}: w oscillation flips={w_flips_cl}"
         assert v_flips_cl == 0, f"Closed-loop y_b={yb}: v oscillation flips={v_flips_cl}"
         assert min(min_d_f, min_d_r) > DEFAULT_R_CIRCLE, (
-            f"Closed-loop y_b={yb}: physical collision (min_d_f={min_d_f:.4f}, min_d_r={min_d_r:.4f} <= {DEFAULT_R_CIRCLE})"
+            f"Closed-loop y_b={yb}: physical collision "
+            f"(min_d_f={min_d_f:.4f}, min_d_r={min_d_r:.4f} <= {DEFAULT_R_CIRCLE})"
         )
         assert rth <= 0.05, f"Closed-loop y_b={yb}: steered INTO left obstacle (th={math.degrees(rth):.1f}deg)"
 
@@ -343,9 +344,9 @@ def test_planner_near_lateral_occupancy_and_cbf_safe_guard_radius():
     assert bool(hard[obs_ix, obs_iy])
     assert bool(hard[near_ix, near_iy]), "Safeguard must NOT open cell inside r_safe_static=0.133 m"
     print(
-        f"[PLANNER OCC & GUARD] occ(0.095)={grid.occ[grid.world_to_grid(0.0,0.095)]:.2f}, "
-        f"occ(0.115)={grid.occ[grid.world_to_grid(0.0,0.115)]:.2f}, "
-        f"occ(-0.125)={grid.occ[grid.world_to_grid(0.0,-0.125)]:.2f}, "
+        f"[PLANNER OCC & GUARD] occ(0.095)={grid.occ[grid.world_to_grid(0.0, 0.095)]:.2f}, "
+        f"occ(0.115)={grid.occ[grid.world_to_grid(0.0, 0.115)]:.2f}, "
+        f"occ(-0.125)={grid.occ[grid.world_to_grid(0.0, -0.125)]:.2f}, "
         f"hard_blocked(0.0,0.08)={bool(hard[near_ix, near_iy])}"
     )
 
@@ -361,9 +362,11 @@ def test_oscillation_and_side_pin_unstuck_triggers_within_5s():
     )
     with open(cfg_path, "r", encoding="utf-8") as f:
         rc = yaml.safe_load(f)["recovery_controller"]["ros__parameters"]
-    assert rc["unstuck_window_sec"] <= 5.0, f"Expected shortened unstuck_window_sec <= 5.0, got {rc['unstuck_window_sec']}"
+    assert rc["unstuck_window_sec"] <= 5.0, (
+        f"Expected shortened unstuck_window_sec <= 5.0, got {rc['unstuck_window_sec']}")
     assert rc["cbf_w_w"] >= 0.10, f"Expected raised cbf_w_w >= 0.10, got {rc['cbf_w_w']}"
-    assert rc["angular_speed_max"] <= 0.60, f"Expected conservative angular_speed_max <= 0.60, got {rc['angular_speed_max']}"
+    assert rc["angular_speed_max"] <= 0.60, (
+        f"Expected conservative angular_speed_max <= 0.60, got {rc['angular_speed_max']}")
 
     for win_sec in (rc["unstuck_window_sec"], 12.0):
         planner = ProposedRecoveryPlanner(
@@ -461,7 +464,8 @@ def test_escape_rear_blocked_and_lateral_cbf_no_zero_deadlock_and_escalation():
 
     # World obstacles around initial pose (1.0, 0.0, 0.0):
     # - Left side points at base_footprint x_b in {-0.02, 0.0, +0.02}, y_b = +0.120 m (d_f/d_r ~ 0.122..0.134 m)
-    # - Rear points at base_scan x_s = -0.135 m (rear_min = 0.135 <= 0.14, base_footprint x_b = -0.167 -> d_r = 0.107 m > 0.098 m)
+    # - Rear points at base_scan x_s = -0.135 m
+    #   (rear_min = 0.135 <= 0.14, base_footprint x_b = -0.167 -> d_r = 0.107 m > 0.098 m)
     # - Open front (+1.0 m) & open right (-1.2 m)
     world_obs = np.array(
         [
@@ -692,6 +696,7 @@ def test_post_deadzone_cbf_safety_enforcement_and_planner_diag_logging():
 
     for step_i in range(32):  # 3.2 s stalled beside 0.12 m left obstacle
         t_holder[0] = 100.0 + step_i * 0.1
+        ctrl.latest_scan_stamp_sec = t_holder[0]
         ctrl.control_loop()
 
     diag_logs = [m for _, m in logs if "[PLANNER_DIAG]" in m]
@@ -1042,8 +1047,8 @@ def test_controller_control_loop_fails_safe_on_nonfinite_scan_angle(angle_min, a
 @pytest.mark.parametrize("bad_x", [math.nan, 1.0e9], ids=["nan", "1e9"])
 def test_controller_survives_scan_taken_while_odometry_was_unusable(bad_x):
     """#50 review 2: cb_scan() stores the pose at which each scan arrived. A scan that came while /odom was NaN kept a
-    NaN latest_scan_pose; on the next tick after /odom recovered the pose guards passed, _update_dynamic_tracker() handed
-    that pose to DynamicObstacleTracker.update(), and _recenter_grid() raised ValueError, killing the node.
+    NaN latest_scan_pose; on the next tick after /odom recovered the pose guards passed, _update_dynamic_tracker()
+    handed that pose to DynamicObstacleTracker.update(), and _recenter_grid() raised ValueError, killing the node.
     #50 review 3: a finite /odom x of 1e9 m did the same through the tracker's grid indices (IndexError)."""
     c = _make_proposed_backtracking_ctrl()
     c.current_x = bad_x
@@ -1188,7 +1193,8 @@ def _make_method_a_ctrl(state, td3):
         (SystemState.LOCAL_TD3_AVOIDANCE, True),
         (SystemState.OBSTACLE_HOLD, False),
     ],
-    ids=["rotate", "rotate_td3", "translate", "translate_td3", "hybrid", "hybrid_td3", "td3_avoidance", "obstacle_hold"],
+    ids=["rotate", "rotate_td3", "translate", "translate_td3", "hybrid", "hybrid_td3", "td3_avoidance",
+         "obstacle_hold"],
 )
 def test_method_a_backtracking_stops_on_nonfinite_pose_or_scan_angle(state, td3, fault):
     """#50 review 2: Method A had no finite-input guard. With a NaN pose every comparison is false: ROTATE took the
@@ -1257,7 +1263,8 @@ def test_link_restore_never_anchors_the_return_on_an_unusable_pose(bad_x):
     assert c.state == SystemState.NORMAL_TELEOP  # precondition: restored, stack cleared
     assert c.start_pose is None and len(c.waypoint_stack) == 0, f"anchored at {c.start_pose.x}"
     c.cb_odometry(_odom_msg(2.0, yaw=math.pi))  # /odom recovers: the anchor is set there
-    assert (c.start_pose.x, c.start_pose.y) == (2.0, 0.0) and len(c.waypoint_stack) == 1
+    anchor: Any = c.start_pose
+    assert (anchor.x, anchor.y) == (2.0, 0.0) and len(c.waypoint_stack) == 1
     c.cb_odometry(_odom_msg(1.5, yaw=math.pi))  # 0.5 m on: an ordinary breadcrumb
     assert len(c.waypoint_stack) == 2
 

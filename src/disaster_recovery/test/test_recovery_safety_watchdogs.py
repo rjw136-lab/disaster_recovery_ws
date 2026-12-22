@@ -1,8 +1,8 @@
 """Safety watchdogs added to RecoveryController: H-1 /scan freshness, H-2 teleop dead-man, N-1 despike reset.
 
 H-1: a /scan older than SCAN_STALE_TIMEOUT_S must halt backtracking instead of driving on frozen ranges, in both
-_tick_proposed_recovery and _tick_method_a_input_guard. A None stamp (what every existing unit test leaves it at)
-and non-finite stamps must stay inert. H-2: a non-zero /cmd_vel_remote that stops arriving for longer than
+_tick_proposed_recovery and _tick_method_a_input_guard. So must a None stamp: no /scan has ever arrived (#119).
+Non-finite stamps must stay inert. H-2: a non-zero /cmd_vel_remote that stops arriving for longer than
 TELEOP_DEADMAN_TIMEOUT_S must halt the robot and re-arm only on the next non-zero command. N-1:
 _reset_trial_runtime_state must clear the despike snapshot and the teleop dead-man tracking.
 """
@@ -162,8 +162,16 @@ def test_tick_proposed_recovery_drives_on_fresh_scan():
     assert c._planner_steps["n"] == 1
 
 
-def test_tick_proposed_recovery_ignores_missing_or_nonfinite_stamp():
-    for stamp in (None, math.nan, math.inf):
+def test_tick_proposed_recovery_halts_without_any_scan():
+    c = _make_backtracking_ctrl(None)
+
+    assert c._tick_proposed_recovery(_FakeTime(_NOW_SEC)) is True
+    assert c.stop_robot.calls == 1
+    assert c.published == []
+
+
+def test_tick_proposed_recovery_ignores_nonfinite_stamp():
+    for stamp in (math.nan, math.inf):
         c = _make_backtracking_ctrl(stamp)
 
         result = c._tick_proposed_recovery(_FakeTime(_NOW_SEC))
@@ -188,8 +196,15 @@ def test_tick_method_a_input_guard_passes_at_and_below_timeout():
         assert c.stop_robot.calls == 0, age
 
 
-def test_tick_method_a_input_guard_ignores_missing_or_nonfinite_stamp():
-    for stamp in (None, math.nan, math.inf):
+def test_tick_method_a_input_guard_halts_without_any_scan():
+    c = _make_backtracking_ctrl(None)
+
+    assert c._tick_method_a_input_guard() is True
+    assert c.stop_robot.calls == 1
+
+
+def test_tick_method_a_input_guard_ignores_nonfinite_stamp():
+    for stamp in (math.nan, math.inf):
         c = _make_backtracking_ctrl(stamp)
 
         assert c._tick_method_a_input_guard() is False, stamp
