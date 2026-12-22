@@ -1019,6 +1019,7 @@ class RecoveryController(Node):
             self.td3_obstacle_detected = False
             self.latest_raw_ranges = []
             self.latest_scan_pts = None
+            self._latest_scan_pts_sensor = None
             self.latest_scan_spike_ratio = 0.0
 
         if clear_stack:
@@ -1471,6 +1472,7 @@ class RecoveryController(Node):
             # backtracking path and skips the RL warm-up (_scan_angles_finite) until the next valid scan. The flags
             # keep any other reader conservative (#50, #58).
             self.latest_scan_pts = None
+            self._latest_scan_pts_sensor = None
             self.obstacle_detected = True
             self.td3_obstacle_detected = True
             return
@@ -1614,6 +1616,7 @@ class RecoveryController(Node):
         else:
             # Invalidate stale scan points so old scans never stamp ghost obstacles at a new pose
             self.latest_scan_pts = None
+            self._latest_scan_pts_sensor = None
 
     def cb_remote_teleop(self, msg: Twist):
         # Forward remote teleop to robot motors ONLY in normal teleop mode

@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import rclpy
+from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool
 
 from disaster_recovery.recovery_controller import RecoveryController, SystemState
 from disaster_recovery.scan_matching import KeyframeScanOdometryCorrector, pl_icp_se2_map
@@ -444,6 +446,38 @@ def test_sync_external_correction_updates_keyframe_est_without_snapback() -> Non
     assert abs(eth - 0.05) < 0.02
 
 
+@pytest.mark.parametrize("slip", [(0.0, 0.0, 0.15), (0.20, 0.0, 0.0), (0.12, -0.08, -0.12)])
+@pytest.mark.parametrize("change", [(0.0, 0.0, 0.0), (0.06, -0.04, 0.05)])
+def test_sync_external_correction_keeps_slip_already_corrected_since_the_keyframe(
+    slip: tuple[float, float, float], change: tuple[float, float, float]
+) -> None:
+    """Wheels slip on a parked robot and the scans correct it; an external update then moves the pose by its own change.
+
+    `change` is a world-frame rigid motion (x, y, yaw) on top of the correction. Rebuilding the keyframe pose from the
+    raw odometry put the whole slip back into the pose (#112).
+    """
+    walls = _l_room_walls()
+    scan = _simulate_room_scan(0.0, 0.0, 0.0, walls, n_rays=360)
+    corrector = KeyframeScanOdometryCorrector()
+    corrector.update(0.0, 0.0, 0.0, scan)
+    for k in range(1, 5):       # below the keyframe thresholds: the first scan stays the keyframe
+        ex, ey, eth, updated = corrector.update(k / 4 * slip[0], k / 4 * slip[1], k / 4 * slip[2], scan)
+        assert updated is True
+    assert corrector.keyframe_count == 1
+    assert math.hypot(ex, ey) < 0.02 and abs(eth) < 0.01
+
+    c, s = math.cos(change[2]), math.sin(change[2])
+    corrector.sync_external_correction(
+        change[0] + c * corrector.corr_x - s * corrector.corr_y,
+        change[1] + s * corrector.corr_x + c * corrector.corr_y,
+        corrector.corr_th + change[2],
+    )
+    want = (change[0] + c * ex - s * ey, change[1] + s * ex + c * ey, eth + change[2])
+    for got in (corrector.apply_correction(*slip), corrector.update(*slip, scan)):
+        assert math.hypot(got[0] - want[0], got[1] - want[1]) < 0.015
+        assert abs(got[2] - want[2]) < 0.01
+
+
 def test_return_phase_keyframe_scan_matching_blocks_in_place_wheel_spin_drift() -> None:
     """During BACKTRACKING_HYBRID, wheel spin without body rotation must not drift heading when return PL-ICP is on."""
     walls = _l_room_walls()
@@ -479,3 +513,40 @@ def test_apply_lidar_offset_to_return_pipeline_keeps_sensor_fallback_unshifted()
     assert np.allclose(dx, -0.032, atol=1e-5)
     assert np.allclose(dy, 0.0, atol=1e-6)
     assert np.allclose(ctrl_base._latest_scan_pts_sensor, ctrl_raw.latest_scan_pts, atol=1e-6)
+
+
+@pytest.mark.parametrize("unusable", ["no returns", "bad angles"])
+def test_unusable_scan_discards_the_sensor_frame_points(unusable: str) -> None:
+    """The sensor-frame copy of the scan points must not outlive latest_scan_pts (#112)."""
+    ctrl = _make_ctrl(False, -0.032)
+    ctrl.cb_scan(_make_scan_msg(_l_room_walls(), 0.0, 0.0, 0.0, 1.0))
+    assert ctrl.latest_scan_pts is not None and ctrl._latest_scan_pts_sensor is not None
+    msg = _make_scan_msg(_l_room_walls(), 0.0, 0.0, 0.0, 1.2)
+    if unusable == "no returns":
+        msg.ranges = [float("inf")] * len(msg.ranges)
+    else:
+        msg.angle_increment = float("nan")
+    ctrl.cb_scan(msg)
+    assert ctrl.latest_scan_pts is None
+    assert ctrl._latest_scan_pts_sensor is None
+
+
+def test_reset_leaves_no_old_scan_for_the_cbf_with_default_options() -> None:
+    """After an episode reset and before the next scan, a wall seen earlier must not steer the robot (#112)."""
+    rclpy.init(args=["--ros-args", "-p", "enable_cbf_safety_shield:=true", "-p", "recovery_strategy:=proposed"])
+    try:
+        node = RecoveryController()
+        assert node.apply_lidar_offset_to_return_pipeline is False
+        assert node.enable_return_keyframe_scan_matching is False
+        odom = Odometry()
+        odom.pose.pose.orientation.w = 1.0
+        node.cb_odometry(odom)
+        node.cb_scan(_make_scan_msg([(0.16, -1.0, 0.16, 1.0)], 0.0, 0.0, 0.0, 1.0))
+        assert node._apply_cbf_safety_shield(0.2, 0.0, now_sec=1.02)[0] < 0.0     # the wall pushes the robot back
+        node.cb_reset_episode(Bool(data=True))
+        node.cb_odometry(odom)      # the reset waits for fresh odometry; no scan has arrived yet
+        v, w = node._apply_cbf_safety_shield(0.2, 0.0, now_sec=1.10)
+        assert v > 0.0 and w == 0.0     # forward, below 0.2 only by the shield's acceleration limit
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

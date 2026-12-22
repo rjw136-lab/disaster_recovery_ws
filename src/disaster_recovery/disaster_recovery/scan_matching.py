@@ -452,12 +452,27 @@ class KeyframeScanOdometryCorrector:
         return ex, ey, eth
 
     def sync_external_correction(self, corr_x: float, corr_y: float, corr_th: float) -> None:
-        """Keep internal correction and active keyframe aligned if external ICP updates (corr_x, corr_y, corr_th)."""
+        """Take over a correction set outside, e.g. by the waypoint ICP, and move the active keyframe with it.
+
+        The keyframe moves by the change of the correction (new * old^-1, a rigid motion in the world frame), as the
+        current pose does, so what the scans measured between the two stays. The keyframe pose must not be rebuilt
+        from its raw odometry: the correction has absorbed wheel slip since the keyframe was taken, and applying it
+        to the older raw pose puts that slip back into the estimate (#112).
+        """
+        new_th = _wrap_angle(float(corr_th))
+        if self._kf_est is not None:
+            kex, key, keth = self._kf_est
+            d_th = _wrap_angle(new_th - self.corr_th)
+            c_d, s_d = math.cos(d_th), math.sin(d_th)
+            rel_x, rel_y = kex - self.corr_x, key - self.corr_y
+            self._kf_est = (
+                float(corr_x) + c_d * rel_x - s_d * rel_y,
+                float(corr_y) + s_d * rel_x + c_d * rel_y,
+                _wrap_angle(keth + d_th),
+            )
         self.corr_x = float(corr_x)
         self.corr_y = float(corr_y)
-        self.corr_th = _wrap_angle(float(corr_th))
-        if self._kf_raw is not None:
-            self._kf_est = self.apply_correction(*self._kf_raw)
+        self.corr_th = new_th
 
     def _promote_keyframe(
         self, raw_pose: Tuple[float, float, float], est_pose: Tuple[float, float, float], pts: np.ndarray
