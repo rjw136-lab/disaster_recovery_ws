@@ -303,6 +303,7 @@ flowchart LR
         CAM["camera_ros (IMX219)<br/>Full-FOV 1640:1232 · 15 FPS"]
         MIC["audio_capture_node<br/>AB13X USB mic"]
         SG["stream_gate_node<br/>raw bytes 송신 게이트"]
+        WD["cmd_vel_watchdog<br/>명령이 1.2초 끊기면 정지"]
         YOLO["onboard_yolo_ncnn_node<br/>NCNN FP32 · 조건부 기동 · 2.5 Hz 설정"]
         LDS["LDS-01 driver"]
     end
@@ -332,6 +333,7 @@ flowchart LR
     HB -- "/heartbeat" --> YOLO
     TELEOP -- "/cmd_vel_remote" --> RC
     TELEOP -. "키 입력 시 /cmd_vel" .-> MOT
+    WD -. "정지 /cmd_vel" .-> MOT
     CAM -- "/robot_local/camera/image_raw/compressed" --> SG
     CAM -- "/robot_local/camera/image_raw/compressed" --> YOLO
     SG -- "/camera/image_raw/compressed" --> AI
@@ -1642,6 +1644,8 @@ ros2 pkg executables disaster_recovery
 
 **실험실의 통합 실행 경로.** 당시 Tailscale 접속 예는 `ssh lab@100.91.141.24`였다. 이 주소와 계정은 현장 설정이다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`를 사용하면 [통합 스크립트](scripts/rpi/start_all.sh)가 `$HOME/ros_tailscale.sh`를 읽는다. 이 외부 설정 파일은 저장소에 없다. 기존 프로세스를 정리한 뒤 아래 1–3단계를 시작하며 기본값은 `robot_onboard_real.launch.py enable_phase4:=true`다. Tailscale 원격 링크는 100,000 µs마다 한 장(목표 10 FPS)에 JPEG 품질 40을 요청한다. 로컬 링크에서는 66,666 µs마다 한 장(약 15 FPS)에 품질 70을 요청한다.
 
+**로봇을 멈추는 방법.** SSH가 끊겨도 로봇 노드는 계속 실행된다. SSH 창을 닫아도 로봇은 멈추지 않는다. 멈추려면 실행한 터미널에서 `Ctrl+C`를 누르거나 Pi에서 `bash scripts/rpi/stop_all.sh`를 실행하라. 화면에 나오던 출력은 Pi의 `/tmp/start_all.log`에 남는다.
+
 `--phase2b`는 실차 설정에서 `enable_phase4:=false`로 바꾼다. `--baseline`은 `robot_onboard.launch.py`를 쓴다. 실차 설정에서는 모델 디렉터리 존재 여부에 따라 온보드 YOLO까지 시작할 수 있다. `--no-onboard-yolo`로 끌 수 있다. 세부 우선순위는 [온보드 검증][r7]을 참조하라.
 
 **수동 실행 경로.** 각 장시간 실행 명령은 별도의 터미널에서 시작한다. 이미 통합 실행한 노드는 중복 실행하지 마라.
@@ -1650,7 +1654,7 @@ ros2 pkg executables disaster_recovery
 |:-:|:-|:-|
 |1|RPi 4|`ros2 launch turtlebot3_bringup robot.launch.py`로 모터·센서 인터페이스를 시작한다.|
 |2|RPi 4|아래 카메라 명령은 로컬 링크용이다. `bash scripts/rpi/start_camera.sh`는 보정 파일을 찾고 `stream_gate_node`가 없으면 시작도 시도한다.|
-|3|RPi 4|`ros2 launch disaster_recovery robot_onboard_real.launch.py` 또는 기본 프로파일 `ros2 launch disaster_recovery robot_onboard.launch.py`를 선택한다. 양쪽 모두 `audio_capture_node`와 `stream_gate_node`를 포함한다. 게이트만 따로 시험하는 명령은 `ros2 run disaster_recovery stream_gate_node`다.|
+|3|RPi 4|`ros2 launch disaster_recovery robot_onboard_real.launch.py` 또는 기본 프로파일 `ros2 launch disaster_recovery robot_onboard.launch.py`를 선택한다. 양쪽 모두 `audio_capture_node`, `stream_gate_node`, `cmd_vel_watchdog`을 포함한다. 게이트만 따로 시험하는 명령은 `ros2 run disaster_recovery stream_gate_node`다.|
 |4|Host|`ros2 run disaster_recovery web_telemetry_node` 또는 `ros2 launch disaster_recovery host_station.launch.py`를 선택한다. 후자는 `use_rviz:=true`, `use_web_hud:=true`를 선택할 수 있다.|
 |5|Host|실차 DDS 설정에서 `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r /cmd_vel:=/cmd_vel_remote`로 명령을 보낸다.|
 |6|Host|자동 기동하지 않았다면 `ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false`와 `ros2 run rviz2 rviz2 -d src/disaster_recovery/config/disaster_cartographer.rviz`를 쓴다.|
@@ -1747,6 +1751,8 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_replot_learning_curves.py` *(증빙 재작도)*|**`3/3 PASS`**|저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3`·v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`)|
 |`test_semantic_rl_env.py`|**`9/9 PASS`**|Phase 3 3-Ch 환경|
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
+|`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
+|`test_start_all_script.py`|**`2/2 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
 |`test_pre_demo_fixes.py`|**`45/45 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
@@ -1837,7 +1843,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`/heartbeat`|`std_msgs/Header`|host_ai_pipeline(기본 10 Hz) 또는 시뮬레이션 발행자→recovery_controller, stream_gate_node, onboard_yolo_ncnn_node, web_telemetry_node|
 |`/host/enable_heartbeat`|`std_msgs/Bool`|web_telemetry_node(`H` 키·연결 스위치)→host_ai_pipeline|
 |`/cmd_vel_remote`|`geometry_msgs/Twist`|teleop, web_telemetry_node (D-Pad)→recovery_controller|
-|`/cmd_vel`|`geometry_msgs/Twist`|recovery_controller, aruco_docking→turtlebot3_node, web_telemetry_node|
+|`/cmd_vel`|`geometry_msgs/Twist`|recovery_controller, aruco_docking, cmd_vel_watchdog→turtlebot3_node, web_telemetry_node. `cmd_vel_watchdog`은 이동 명령 뒤 1.2초 동안 새 명령이 없을 때 정지 명령만 보낸다.|
 |`/odom`|`nav_msgs/Odometry`|turtlebot3_node→recovery_controller, semantic_map_node, blackbox, web_telemetry_node|
 |`/scan`|`sensor_msgs/LaserScan`|LDS-01→recovery_controller, blackbox, semantic_map_node, web_telemetry_node|
 |`/map`|`nav_msgs/OccupancyGrid`|Cartographer/slam_toolbox→RViz2, semantic_map_node, web_telemetry_node(두 노드의 기본 내구성은 `VOLATILE`)|
@@ -3382,7 +3388,7 @@ disaster_recovery_ws/
 │   │   └── render_onboard_yolo_figures.py
 │   └── rpi/                             # RPi 4 온보드 실행·보조 스크립트
 │       ├── start.py / stop.py           # 로봇 기본 장치·마커 보조 노드 기동 / 종료 스크립트 (Full-FOV 1640:1232 · camera_info_url · 카메라 리매핑 · stream_gate_node · 10.0 cm 마커)
-│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 및 조건부 온보드 YOLO) 일괄 실행/종료
+│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 및 조건부 온보드 YOLO) 일괄 실행/종료 · SSH가 끊겨도 계속 실행, 출력 /tmp/start_all.log
 │       ├── start_camera.sh              # camera_ros (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local 리매핑 + stream_gate_node 연동)
 │       ├── start_audio.sh               # AB13X USB 마이크 캡처 노드 (/robot_local/audio/raw + stream_gate_node 연동)
 │       ├── aruco_detector.py            # ArUco 3D 포즈 추정 (기본 10.0 cm) & 웹 스트리밍 보조 스크립트
@@ -3470,6 +3476,7 @@ disaster_recovery_ws/
     │   ├── semantic_map_node.py         # ROS 2 시맨틱 SLAM 관제 노드 (/semantic_map/markers·cached_objects·save_map·해상도 intrinsics 스케일링)
     │   ├── td3_policy.py                # 28차원 상태 추출기 및 TD3 ONNX 엣지 추론 엔진
     │   ├── aruco_docking.py             # solvePnP 도킹 P-제어 (`10.0 cm`) + `/aruco/dock_trigger=False` 즉시 취소 + intrinsics 스케일링 + 10초 가드
+    │   ├── cmd_vel_watchdog.py          # /cmd_vel 감시: 이동 명령 뒤 1.2초 동안 새 명령이 없으면 정지 명령 발행 (별도 프로세스)
     │   ├── onboard_yolo_decode.py       # 온보드 YOLO26n NCNN 출력 해석 (2D/3D 정규화 · 레터박스 · 클래스별 NMS, numpy만)
     │   ├── onboard_yolo_runtime.py      # 온보드 YOLO26n NCNN FP32 실행 (매니페스트 검사 · 스레드 환경 · 예열)
     │   ├── onboard_yolo_geometry.py     # 상자 하단 중심 지면 역투영 (지평선·거리·하단 잘림 가드 · 카메라 옆 장착 회전)
@@ -3525,7 +3532,9 @@ disaster_recovery_ws/
         ├── test_survivor_alert_gate.py  # 조난자 경보 시점
         ├── test_web_telemetry.py        # 관제 브리지와 화면 동작
         ├── test_web_hud.cjs             # Chrome에서 관제 화면과 연결 단절·복구 검사
-        └── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
+        ├── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
+        ├── test_cmd_vel_watchdog.py     # /cmd_vel 감시 노드 (#108)
+        └── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108)
 ```
 
 </details>

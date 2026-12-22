@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # TurtleBot3 Bringup + camera_ros + 재난 복귀 전체 노드 통합 구동 스크립트
 
+# SSH가 끊겨도 자율 복귀는 계속돼야 한다. nohup처럼 SIGHUP을 무시하고(자식 프로세스에도 상속) 출력은 파일로 보낸다.
+# 화면에는 그 파일을 따라 보여 준다. 화면이 사라지면 tail만 끝난다.
+trap '' HUP
+START_LOG=/tmp/start_all.log
+: > "$START_LOG"
+(trap '' INT; exec tail -n +1 -f --pid=$$ "$START_LOG") &
+exec >> "$START_LOG" 2>&1
+
 # 핵심 ROS 2 환경변수 강제 설정 (SSH Non-interactive 쉘에서도 누락 방지)
 export TURTLEBOT3_MODEL=${TURTLEBOT3_MODEL:-burger}
 export LDS_MODEL=${LDS_MODEL:-LDS-01}
@@ -17,7 +25,7 @@ if [ "${ROS_TAILSCALE:-}" = "1" ]; then
 fi
 
 # 기존 프로세스 정리
-pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
+pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
 sleep 1
 
 echo "============================================================"
@@ -161,12 +169,13 @@ fi
 echo "============================================================"
 echo "  🎮 로봇 모터(/cmd_vel), 라이다(/scan), 카메라, 오디오 모두 활성화됨!"
 echo "  🛑 종료하려면 언제든지 키보드 [Ctrl + C]를 누르세요."
+echo "  📡 SSH가 끊겨도 계속 동작합니다. 다시 접속해 끄려면 stop_all.sh, 로그는 ${START_LOG}"
 echo "============================================================"
 
 cleanup() {
     echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
     kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
-    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
+    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
     echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
     exit 0
 }

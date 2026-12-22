@@ -24,7 +24,7 @@ Design constraints & mathematical pipeline:
 
 from dataclasses import dataclass
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union, cast
 
 import numpy as np
 
@@ -118,6 +118,39 @@ class TrajectoryPrediction:
     mu_cv: float
     mu_harm: float
     is_harmonic: bool
+
+
+# Position / velocity variances of a track that carries no covariance (lightweight mocks)
+_DEFAULT_TRACK_P = np.diag([0.0025, 0.0025, 0.04, 0.04]).tolist()
+
+
+class TrackSweep(NamedTuple):
+    """The part of a track prediction that is the same at every horizon: model weights and the reciprocating sweep."""
+
+    u_hat: Tuple[float, float]
+    p_c: Tuple[float, float]
+    amplitude: float
+    omega: float
+    phi: float
+    sweep_start: Tuple[float, float]
+    sweep_end: Tuple[float, float]
+    mu_cv: float
+    mu_harm: float
+    is_harmonic: bool
+    has_harmonic_part: bool  # the harmonic model has weight in the rollout (is_harmonic: it dominates)
+
+
+class _Means(NamedTuple):
+    """Mean positions at each horizon, with the terms the covariance rollout shares."""
+
+    b: float
+    u: np.ndarray  # b * tau
+    e1: np.ndarray  # exp(-u)
+    phi_cv: np.ndarray  # (1 - e1) / b
+    near_zero: List[int]  # horizons with u < 1e-3, where the closed forms cancel and their series is used
+    cv: Tuple[np.ndarray, np.ndarray]
+    harm: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]  # x, y, time since the harmonic fit; None: no part
+    mix: Tuple[np.ndarray, np.ndarray]
 
 
 _IMM_W_COARSE = np.linspace(0.25, 2.20, 16, dtype=np.float64)
@@ -427,6 +460,151 @@ def fit_pca_and_harmonic_imm(
     }
 
 
+def _observed_sweep(
+    track: TrackedObstacle, tx: float, ty: float, tvx: float, tvy: float, ux: float, uy: float
+) -> Tuple[float, float, float]:
+    """(centre x, centre y, half length) along u_hat of the observed span joined with a short 1.8 s CV lookahead."""
+    hist = getattr(track, "pos_history", ())
+    proj_end = (tvx * ux + tvy * uy) * 1.8
+    if len(hist) >= 2:
+        s_vals = [(hx - tx) * ux + (hy - ty) * uy for (_, hx, hy) in hist]
+        s_lo = min(min(s_vals), 0.0, proj_end)
+        s_hi = max(max(s_vals), 0.0, proj_end)
+    else:
+        s_lo = min(0.0, proj_end)
+        s_hi = max(0.0, proj_end)
+    s_mid = 0.5 * (s_lo + s_hi)
+    return tx + s_mid * ux, ty + s_mid * uy, 0.5 * (s_hi - s_lo)
+
+
+def predict_track_sweep(track: TrackedObstacle, enable_harmonic: bool = True) -> TrackSweep:
+    """Horizon-independent part of `predict_track_trajectory`, for callers that need no rollout."""
+    # Duck-type safe for lightweight mocks
+    tx = float(getattr(track, "x", 0.0))
+    ty = float(getattr(track, "y", 0.0))
+    tvx = float(getattr(track, "vx", 0.0))
+    tvy = float(getattr(track, "vy", 0.0))
+
+    imm_valid = bool(enable_harmonic) and bool(getattr(track, "imm_valid", False))
+    mu_harm = float(getattr(track, "imm_mu_harm", 0.0)) if imm_valid else 0.0
+    mu_harm = max(0.0, min(1.0, mu_harm))
+
+    raw_u = getattr(track, "imm_u_hat", None)
+    ux, uy, un = 0.0, 0.0, 0.0
+    if raw_u is not None and (imm_valid or len(getattr(track, "pos_history", ())) >= 3):
+        ux, uy = float(raw_u[0]), float(raw_u[1])
+        un = math.hypot(ux, uy)
+    if un > 1e-6:
+        ux, uy = ux / un, uy / un
+    else:
+        spd = math.hypot(tvx, tvy)
+        ux, uy = (tvx / spd, tvy / spd) if spd > 1e-6 else (1.0, 0.0)
+
+    if imm_valid and mu_harm >= 0.5:
+        pc_x, pc_y, amp = float(track.imm_p_c[0]), float(track.imm_p_c[1]), float(track.imm_amp)
+    else:
+        # The harmonic model is absent or not yet dominant: keep the conservative observed + short CV span
+        pc_x, pc_y, amp = _observed_sweep(track, tx, ty, tvx, tvy, ux, uy)
+
+    return TrackSweep(
+        u_hat=(ux, uy),
+        p_c=(pc_x, pc_y),
+        amplitude=float(amp),
+        omega=float(getattr(track, "imm_omega", 0.0)) if imm_valid else 0.0,
+        phi=float(getattr(track, "imm_phi", 0.0)) if imm_valid else 0.0,
+        sweep_start=(pc_x - amp * ux, pc_y - amp * uy),
+        sweep_end=(pc_x + amp * ux, pc_y + amp * uy),
+        mu_cv=1.0 - mu_harm,
+        mu_harm=mu_harm,
+        is_harmonic=imm_valid and mu_harm >= 0.5,
+        has_harmonic_part=imm_valid and mu_harm > 1e-4,
+    )
+
+
+def _predict_means(track: TrackedObstacle, sweep: TrackSweep, taus_arr: np.ndarray, beta: float) -> _Means:
+    """Damped-CV and harmonic mean positions and their blend at each horizon."""
+    b = max(1e-6, float(beta))
+    u = b * taus_arr
+    e1 = np.exp(-u)
+    phi_cv = (1.0 - e1) / b
+    near_zero = (u < 1e-3).nonzero()[0].tolist()  # usually only tau = 0
+    for i in near_zero:
+        t_i, u_i = taus_arr.item(i), u.item(i)
+        if u_i < 1e-4:
+            phi_cv[i] = t_i * (1.0 - 0.5 * u_i + (u_i * u_i) / 6.0)
+
+    px_cv = float(getattr(track, "x", 0.0)) + phi_cv * float(getattr(track, "vx", 0.0))
+    py_cv = float(getattr(track, "y", 0.0)) + phi_cv * float(getattr(track, "vy", 0.0))
+    if not sweep.has_harmonic_part:
+        return _Means(b, u, e1, phi_cv, near_zero, (px_cv, py_cv), None, (px_cv, py_cv))
+
+    t_fit = max(0.0, float(getattr(track, "last_update_stamp", 0.0)) - float(track.imm_t_ref)) + taus_arr
+    s_h = float(track.imm_amp) * np.sin(sweep.omega * t_fit + sweep.phi)
+    px_h = float(track.imm_p_c[0]) + sweep.u_hat[0] * s_h
+    py_h = float(track.imm_p_c[1]) + sweep.u_hat[1] * s_h
+    px_mix = sweep.mu_cv * px_cv + sweep.mu_harm * px_h
+    py_mix = sweep.mu_cv * py_cv + sweep.mu_harm * py_h
+    return _Means(b, u, e1, phi_cv, near_zero, (px_cv, py_cv), (px_h, py_h, t_fit), (px_mix, py_mix))
+
+
+def _predict_sigmas(track: TrackedObstacle, sweep: TrackSweep, taus_arr: np.ndarray, means: _Means,
+                    q_acc_base: float) -> np.ndarray:
+    """Largest standard deviation of the blended position at each horizon."""
+    P = getattr(track, "P_4x4", None)
+    p = _DEFAULT_TRACK_P if P is None else np.asarray(P, dtype=np.float64).tolist()
+    two_u = 2.0 * means.u
+    q_pp = (two_u - 3.0 + 4.0 * means.e1 - np.exp(-two_u)) / (2.0 * (means.b ** 3))
+    for i in means.near_zero:
+        q_pp[i] = 0.0 if taus_arr.item(i) == 0.0 else (taus_arr[i:i + 1] ** 3).item() / 3.0
+    q_var = max(0.0, float(q_acc_base) * float(getattr(track, "q_acc_scale", 1.0))) * q_pp
+
+    two_phi = 2.0 * means.phi_cv
+    phi_sq = means.phi_cv * means.phi_cv
+    p00 = p[0][0] + two_phi * p[0][2] + phi_sq * p[2][2] + q_var
+    p11 = p[1][1] + two_phi * p[1][3] + phi_sq * p[3][3] + q_var
+    p01 = p[0][1] + means.phi_cv * (p[0][3] + p[1][2]) + phi_sq * p[2][3]
+    diff = p00 - p11
+    var_cv = np.maximum(0.0, 0.5 * (p00 + p11 + np.sqrt(diff * diff + 4.0 * p01 * p01)))
+    if means.harm is None:
+        return cast(np.ndarray, np.sqrt(var_cv))
+
+    px_h, py_h, t_fit = means.harm
+    sig_h0 = max(0.025, float(getattr(track, "imm_sigma_h0", 0.03)))
+    sig_w = max(0.015, float(getattr(track, "imm_sigma_omega", 0.20)))
+    drift = float(track.imm_amp) * sig_w * t_fit
+    var_h = sig_h0 * sig_h0 + drift * drift
+    ex, ey = means.cv[0] - means.mix[0], means.cv[1] - means.mix[1]
+    hx, hy = px_h - means.mix[0], py_h - means.mix[1]
+    var_mix = sweep.mu_cv * (var_cv + (ex * ex + ey * ey)) + sweep.mu_harm * (var_h + (hx * hx + hy * hy))
+    return cast(np.ndarray, np.sqrt(var_mix))
+
+
+def predict_track_centers(
+    track: TrackedObstacle, sweep: TrackSweep, taus: Sequence[float], beta: float = 0.35
+) -> List[Tuple[float, float]]:
+    """`predict_track_trajectory(...).centers` for one or two horizons, bit for bit, without the uncertainty radii.
+
+    Plain floats: for so few horizons the calls of the NumPy rollout cost more than its arithmetic. exp and sin stay
+    NumPy's, because those of `math` may differ in the last bit.
+    """
+    b = max(1e-6, float(beta))
+    x, y = float(getattr(track, "x", 0.0)), float(getattr(track, "y", 0.0))
+    vx, vy = float(getattr(track, "vx", 0.0)), float(getattr(track, "vy", 0.0))
+    centers = []
+    for tau in taus:
+        t = max(0.0, float(tau))
+        u = b * t
+        phi_cv = t * (1.0 - 0.5 * u + (u * u) / 6.0) if u < 1e-4 else (1.0 - float(np.exp(-u))) / b
+        px, py = x + phi_cv * vx, y + phi_cv * vy
+        if sweep.has_harmonic_part:
+            t_fit = max(0.0, float(getattr(track, "last_update_stamp", 0.0)) - float(track.imm_t_ref)) + t
+            s_h = float(track.imm_amp) * float(np.sin(sweep.omega * t_fit + sweep.phi))
+            px = sweep.mu_cv * px + sweep.mu_harm * (float(track.imm_p_c[0]) + sweep.u_hat[0] * s_h)
+            py = sweep.mu_cv * py + sweep.mu_harm * (float(track.imm_p_c[1]) + sweep.u_hat[1] * s_h)
+        centers.append((px, py))
+    return centers
+
+
 def predict_track_trajectory(
     track: TrackedObstacle,
     taus: Union[Sequence[float], np.ndarray],
@@ -436,152 +614,28 @@ def predict_track_trajectory(
 ) -> TrajectoryPrediction:
     """
     Lightweight 2-model (CV + 1D Harmonic) IMM trajectory rollout for `tau in [0.0, 4.5+] s`.
-    Vectorized pure-NumPy implementation (< 0.05 ms for 30+ horizons).
+    Vectorized pure-NumPy implementation (about 0.04 ms for 30 horizons on the x86 server).
     """
     taus_arr = np.maximum(0.0, np.asarray(taus, dtype=np.float64))
-    k_len = int(taus_arr.shape[0])
-
-    # Extract basic kinematic state (duck-type safe for lightweight mocks)
-    tx = float(getattr(track, "x", 0.0))
-    ty = float(getattr(track, "y", 0.0))
-    tvx = float(getattr(track, "vx", 0.0))
-    tvy = float(getattr(track, "vy", 0.0))
-    q_scale = float(getattr(track, "q_acc_scale", 1.0))
-    P = getattr(track, "P_4x4", None)
-    if P is None:
-        P = np.diag([0.0025, 0.0025, 0.04, 0.04]).astype(np.float64)
-    else:
-        P = np.asarray(P, dtype=np.float64)
-
-    # (a) Vectorized damped-CV state and covariance propagation
-    b = max(1e-6, float(beta))
-    u = b * taus_arr
-    e1 = np.exp(-u)
-    phi_cv = np.where(
-        u < 1e-4,
-        taus_arr * (1.0 - 0.5 * u + (u * u) / 6.0),
-        (1.0 - e1) / b,
-    )
-    e2 = np.exp(-2.0 * u)
-    q_pp = np.where(
-        u < 1e-3,
-        (taus_arr ** 3) / 3.0,
-        (2.0 * u - 3.0 + 4.0 * e1 - e2) / (2.0 * (b ** 3)),
-    )
-    q_eff = max(0.0, float(q_acc_base) * q_scale)
-
-    px_cv = tx + phi_cv * tvx
-    py_cv = ty + phi_cv * tvy
-
-    p00 = float(P[0, 0]) + 2.0 * phi_cv * float(P[0, 2]) + (phi_cv * phi_cv) * float(P[2, 2]) + q_eff * q_pp
-    p11 = float(P[1, 1]) + 2.0 * phi_cv * float(P[1, 3]) + (phi_cv * phi_cv) * float(P[3, 3]) + q_eff * q_pp
-    p01 = (
-        float(P[0, 1])
-        + phi_cv * (float(P[0, 3]) + float(P[1, 2]))
-        + (phi_cv * phi_cv) * float(P[2, 3])
-    )
-    disc_cv = np.sqrt(np.maximum(0.0, (p00 - p11) ** 2 + 4.0 * p01 * p01))
-    var_cv = np.maximum(0.0, 0.5 * (p00 + p11 + disc_cv))
-
-    # (b) IMM harmonic state & sweep parameters
-    imm_valid = bool(enable_harmonic) and bool(getattr(track, "imm_valid", False))
-    mu_harm = float(getattr(track, "imm_mu_harm", 0.0)) if imm_valid else 0.0
-    mu_harm = max(0.0, min(1.0, mu_harm))
-    mu_cv = 1.0 - mu_harm
-
-    raw_u = getattr(track, "imm_u_hat", None)
-    if raw_u is not None and (imm_valid or len(getattr(track, "pos_history", ())) >= 3):
-        ux, uy = float(raw_u[0]), float(raw_u[1])
-        un = math.hypot(ux, uy)
-        if un > 1e-6:
-            ux, uy = ux / un, uy / un
-        else:
-            spd = math.hypot(tvx, tvy)
-            ux, uy = (tvx / spd, tvy / spd) if spd > 1e-6 else (1.0, 0.0)
-    else:
-        spd = math.hypot(tvx, tvy)
-        ux, uy = (tvx / spd, tvy / spd) if spd > 1e-6 else (1.0, 0.0)
-
-    if imm_valid and mu_harm > 1e-4:
-        pc_x, pc_y = float(track.imm_p_c[0]), float(track.imm_p_c[1])
-        amp = float(track.imm_amp)
-        omega = float(track.imm_omega)
-        phi_ref = float(track.imm_phi)
-        dt_anchor = max(0.0, float(getattr(track, "last_update_stamp", 0.0)) - float(track.imm_t_ref))
-        dt_total = dt_anchor + taus_arr
-        s_h = amp * np.sin(omega * dt_total + phi_ref)
-        px_h = pc_x + ux * s_h
-        py_h = pc_y + uy * s_h
-
-        sig_h0 = max(0.025, float(getattr(track, "imm_sigma_h0", 0.03)))
-        sig_w = max(0.015, float(getattr(track, "imm_sigma_omega", 0.20)))
-        var_h = sig_h0 * sig_h0 + (amp * sig_w * dt_total) ** 2
-
-        px_mix = mu_cv * px_cv + mu_harm * px_h
-        py_mix = mu_cv * py_cv + mu_harm * py_h
-        d2_cv = (px_cv - px_mix) ** 2 + (py_cv - py_mix) ** 2
-        d2_h = (px_h - px_mix) ** 2 + (py_h - py_mix) ** 2
-        var_mix = mu_cv * (var_cv + d2_cv) + mu_harm * (var_h + d2_h)
-        sigmas = np.sqrt(np.maximum(0.0, var_mix))
-    else:
-        px_mix = px_cv
-        py_mix = py_cv
-        sigmas = np.sqrt(var_cv)
-        omega = float(getattr(track, "imm_omega", 0.0)) if imm_valid else 0.0
-        phi_ref = float(getattr(track, "imm_phi", 0.0)) if imm_valid else 0.0
-        # Sweep fallback for CV-dominant tracks: union of observed span + short 1.8s CV lookahead
-        hist = getattr(track, "pos_history", ())
-        v_along = tvx * ux + tvy * uy
-        proj_end = v_along * 1.8
-        if len(hist) >= 2:
-            s_vals = [(hx - tx) * ux + (hy - ty) * uy for (_, hx, hy) in hist]
-            s_lo = min(min(s_vals), 0.0, proj_end)
-            s_hi = max(max(s_vals), 0.0, proj_end)
-        else:
-            s_lo = min(0.0, proj_end)
-            s_hi = max(0.0, proj_end)
-        s_mid = 0.5 * (s_lo + s_hi)
-        pc_x = tx + s_mid * ux
-        pc_y = ty + s_mid * uy
-        amp = 0.5 * (s_hi - s_lo)
-
-    if imm_valid and mu_harm < 0.5:
-        # When harmonic is not yet dominant, keep conservative sweep span combining observed + short CV
-        hist = getattr(track, "pos_history", ())
-        v_along = tvx * ux + tvy * uy
-        proj_end = v_along * 1.8
-        if len(hist) >= 2:
-            s_vals = [(hx - tx) * ux + (hy - ty) * uy for (_, hx, hy) in hist]
-            s_lo = min(min(s_vals), 0.0, proj_end)
-            s_hi = max(max(s_vals), 0.0, proj_end)
-        else:
-            s_lo = min(0.0, proj_end)
-            s_hi = max(0.0, proj_end)
-        s_mid = 0.5 * (s_lo + s_hi)
-        pc_x = tx + s_mid * ux
-        pc_y = ty + s_mid * uy
-        amp = 0.5 * (s_hi - s_lo)
-
-    centers = np.empty((k_len, 2), dtype=np.float64)
-    centers[:, 0] = px_mix
-    centers[:, 1] = py_mix
-    sweep_start = (pc_x - amp * ux, pc_y - amp * uy)
-    sweep_end = (pc_x + amp * ux, pc_y + amp * uy)
-
+    sweep = predict_track_sweep(track, enable_harmonic)
+    means = _predict_means(track, sweep, taus_arr, beta)
+    centers = np.empty((taus_arr.shape[0], 2), dtype=np.float64)
+    centers[:, 0] = means.mix[0]
+    centers[:, 1] = means.mix[1]
     return TrajectoryPrediction(
         taus=taus_arr,
         centers=centers,
-        sigmas=sigmas,
-        u_hat=(ux, uy),
-        p_c=(pc_x, pc_y),
-        amplitude=float(amp),
-        omega=float(omega),
-        phi=float(phi_ref),
-        sweep_start=sweep_start,
-        sweep_end=sweep_end,
-        mu_cv=float(mu_cv),
-        mu_harm=float(mu_harm),
-        is_harmonic=bool(imm_valid and mu_harm >= 0.5),
+        sigmas=_predict_sigmas(track, sweep, taus_arr, means, q_acc_base),
+        u_hat=sweep.u_hat,
+        p_c=sweep.p_c,
+        amplitude=sweep.amplitude,
+        omega=sweep.omega,
+        phi=sweep.phi,
+        sweep_start=sweep.sweep_start,
+        sweep_end=sweep.sweep_end,
+        mu_cv=sweep.mu_cv,
+        mu_harm=sweep.mu_harm,
+        is_harmonic=sweep.is_harmonic,
     )
 
 
@@ -2357,6 +2411,10 @@ class DynamicObstacleTracker:
             q_acc_base=self.q_acc_base,
             enable_harmonic=self.enable_spatiotemporal_dynamic_control,
         )
+
+    def predict_sweep(self, track: TrackedObstacle) -> TrackSweep:
+        """The horizon-independent fields of `predict_trajectory`, without the rollout."""
+        return predict_track_sweep(track, enable_harmonic=self.enable_spatiotemporal_dynamic_control)
 
     def predict_future(
         self, track: TrackedObstacle, tau: float

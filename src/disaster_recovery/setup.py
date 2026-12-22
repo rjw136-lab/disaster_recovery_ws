@@ -32,6 +32,7 @@ setup(
         'console_scripts': [
             'recovery_controller = disaster_recovery.recovery_controller:main',
             'aruco_docking = disaster_recovery.aruco_docking:main',
+            'cmd_vel_watchdog = disaster_recovery.cmd_vel_watchdog:main',
             'host_ai_pipeline = disaster_recovery.host_ai_pipeline:main',
             'semantic_map_node = disaster_recovery.semantic_map_node:main',
             'gas_sensor_node = disaster_recovery.gas_sensor_node:main',

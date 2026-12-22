@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import collections
 import math
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
+import rclpy
 
+from disaster_recovery.recovery_controller import RecoveryController, SystemState
 from disaster_recovery.scan_matching import KeyframeScanOdometryCorrector, pl_icp_se2_map
 
 
@@ -265,95 +270,95 @@ def test_reference_recovers_after_travelling_out_of_keyframe_overlap() -> None:
     assert corrector.keyframe_count == 2
 
 
+def _make_ctrl(enabled: bool, scan_offset_x_m: float) -> RecoveryController:
+    """RecoveryController with just the attributes cb_scan needs, without a ROS node."""
+    c = RecoveryController.__new__(RecoveryController)
+    c.state = SystemState.NORMAL_TELEOP
+    c.enable_pre_disconnect_scan_matching = enabled
+    c.pre_disconnect_scan_offset_x_m = scan_offset_x_m
+    c._pre_disconnect_corrector = KeyframeScanOdometryCorrector()
+    c.odom_initialized = True
+    c.raw_odom_x = 0.0
+    c.raw_odom_y = 0.0
+    c.raw_odom_theta = 0.0
+    c.current_x = 0.0
+    c.current_y = 0.0
+    c.current_theta = 0.0
+    c.corr_x = 0.0
+    c.corr_y = 0.0
+    c.corr_th = 0.0
+    c.last_logged_x = 0.0
+    c.last_logged_y = 0.0
+    c.last_logged_theta = 0.0
+    c.log_dist_th = 0.30
+    c.log_angle_th = math.radians(25.0)
+    c.waypoint_stack = collections.deque()
+    c.start_pose = None
+    c.start_scan_pts = None
+    c.latest_scan_pts = None
+    c.latest_raw_ranges = []
+    c.latest_scan_pose = None
+    c.latest_scan_stamp_sec = None
+    c.latest_scan_spike_ratio = 0.0
+    c.latest_scan_angle_min = -math.pi
+    c.latest_scan_angle_increment = 2.0 * math.pi / 360.0
+    c.enable_lidar_despike = False
+    c.smoke_lidar_noise_prob = 0.0
+    c._scan_tick_seq = 0
+    c.lidar_fov = math.radians(20.0)
+    c.lidar_min_dist = 0.12
+    c.lidar_danger_dist = 0.25
+    c.td3_clearance_dist = 0.42
+    c.enable_lidar_slip_residual = False
+    c._prev_slip_scan_pts = None
+    c._prev_slip_scan_stamp = None
+    c.actual_v = 0.0
+    c.actual_w = 0.0
+    c.scan_match_count = 0
+    c.dynamic_tracker = None
+    c.local_planner = None
+    c.crossing_scheduler = None
+    c.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=10**9))
+    c.get_logger = lambda: SimpleNamespace(info=lambda *a, **k: None, warn=lambda *a, **k: None)
+    return c
+
+
+def _make_scan_msg(walls: list, tx: float, ty: float, tth: float, t_sec: float) -> SimpleNamespace:
+    """LaserScan of a sensor at (tx, ty, tth)."""
+    angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+    ranges = []
+    for a in angles:
+        wa = tth + a
+        dx, dy = math.cos(wa), math.sin(wa)
+        best_t = 3.6
+        for x1, y1, x2, y2 in walls:
+            sx, sy = x2 - x1, y2 - y1
+            denom = dx * sy - dy * sx
+            if abs(denom) < 1e-12:
+                continue
+            rx, ry = x1 - tx, y1 - ty
+            t = (rx * sy - ry * sx) / denom
+            u = (rx * dy - ry * dx) / denom
+            if 0.08 <= t <= 3.5 and 0.0 <= u <= 1.0 and t < best_t:
+                best_t = t
+        ranges.append(best_t if best_t <= 3.5 else float("inf"))
+    sec = int(t_sec)
+    nsec = int(round((t_sec - sec) * 1e9))
+    return SimpleNamespace(
+        header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nsec)),
+        angle_min=-math.pi,
+        angle_increment=2.0 * math.pi / 360.0,
+        range_min=0.12,
+        range_max=3.5,
+        ranges=ranges,
+    )
+
+
 def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
     """RecoveryController cb_scan must update SE(2) correction in NORMAL_TELEOP iff flag is enabled."""
-    import collections
-    from types import SimpleNamespace
-    from disaster_recovery.recovery_controller import RecoveryController, SystemState
-
     walls = _l_room_walls()
-
-    def _make_ctrl(enabled: bool) -> RecoveryController:
-        c = RecoveryController.__new__(RecoveryController)
-        c.state = SystemState.NORMAL_TELEOP
-        c.enable_pre_disconnect_scan_matching = enabled
-        c._pre_disconnect_corrector = KeyframeScanOdometryCorrector()
-        c.odom_initialized = True
-        c.raw_odom_x = 0.0
-        c.raw_odom_y = 0.0
-        c.raw_odom_theta = 0.0
-        c.current_x = 0.0
-        c.current_y = 0.0
-        c.current_theta = 0.0
-        c.corr_x = 0.0
-        c.corr_y = 0.0
-        c.corr_th = 0.0
-        c.last_logged_x = 0.0
-        c.last_logged_y = 0.0
-        c.last_logged_theta = 0.0
-        c.log_dist_th = 0.30
-        c.log_angle_th = math.radians(25.0)
-        c.waypoint_stack = collections.deque()
-        c.start_pose = None
-        c.start_scan_pts = None
-        c.latest_scan_pts = None
-        c.latest_raw_ranges = []
-        c.latest_scan_pose = None
-        c.latest_scan_stamp_sec = None
-        c.latest_scan_spike_ratio = 0.0
-        c.latest_scan_angle_min = -math.pi
-        c.latest_scan_angle_increment = 2.0 * math.pi / 360.0
-        c.enable_lidar_despike = False
-        c.smoke_lidar_noise_prob = 0.0
-        c._scan_tick_seq = 0
-        c.lidar_fov = math.radians(20.0)
-        c.lidar_min_dist = 0.12
-        c.lidar_danger_dist = 0.25
-        c.td3_clearance_dist = 0.42
-        c.enable_lidar_slip_residual = False
-        c._prev_slip_scan_pts = None
-        c._prev_slip_scan_stamp = None
-        c.actual_v = 0.0
-        c.actual_w = 0.0
-        c.scan_match_count = 0
-        c.dynamic_tracker = None
-        c.local_planner = None
-        c.crossing_scheduler = None
-        c.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=10**9))
-        c.get_logger = lambda: SimpleNamespace(info=lambda *a, **k: None, warn=lambda *a, **k: None)
-        return c
-
-    def _make_scan_msg(tx: float, ty: float, tth: float, t_sec: float) -> SimpleNamespace:
-        angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
-        ranges = []
-        for a in angles:
-            wa = tth + a
-            dx, dy = math.cos(wa), math.sin(wa)
-            best_t = 3.6
-            for x1, y1, x2, y2 in walls:
-                sx, sy = x2 - x1, y2 - y1
-                denom = dx * sy - dy * sx
-                if abs(denom) < 1e-12:
-                    continue
-                rx, ry = x1 - tx, y1 - ty
-                t = (rx * sy - ry * sx) / denom
-                u = (rx * dy - ry * dx) / denom
-                if 0.08 <= t <= 3.5 and 0.0 <= u <= 1.0 and t < best_t:
-                    best_t = t
-            ranges.append(best_t if best_t <= 3.5 else float("inf"))
-        sec = int(t_sec)
-        nsec = int(round((t_sec - sec) * 1e9))
-        return SimpleNamespace(
-            header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nsec)),
-            angle_min=-math.pi,
-            angle_increment=2.0 * math.pi / 360.0,
-            range_min=0.12,
-            range_max=3.5,
-            ranges=ranges,
-        )
-
-    c_off = _make_ctrl(False)
-    c_on = _make_ctrl(True)
+    c_off = _make_ctrl(False, 0.0)
+    c_on = _make_ctrl(True, 0.0)
     points_seen = []
 
     class _RecordingCorrector(KeyframeScanOdometryCorrector):
@@ -372,7 +377,7 @@ def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
         ox += 0.095 * math.cos(oth)
         oy += 0.095 * math.sin(oth)
         oth = math.atan2(math.sin(oth + 0.01), math.cos(oth + 0.01))
-        msg = _make_scan_msg(tx, ty, tth, 1.0 + 0.2 * k)
+        msg = _make_scan_msg(walls, tx, ty, tth, 1.0 + 0.2 * k)
         for ctrl in (c_off, c_on):
             ctrl.raw_odom_x, ctrl.raw_odom_y, ctrl.raw_odom_theta = ox, oy, oth
             cc, sc = math.cos(ctrl.corr_th), math.sin(ctrl.corr_th)
@@ -389,3 +394,36 @@ def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
     # The matcher needs every beam: at half density distant walls lose their surface normals.
     assert c_on.latest_scan_pts is not None
     assert points_seen[-1] > 1.8 * len(c_on.latest_scan_pts)
+
+
+def _base_pose_error_after_half_a_turn(scan_offset_x_m: float) -> float:
+    """Turn on the spot by 180 degrees with exact wheels and a LiDAR 32 mm behind base_link."""
+    walls = _l_room_walls()
+    ctrl = _make_ctrl(True, scan_offset_x_m)
+    for k in range(19):
+        th = math.radians(10.0 * k)
+        ctrl.raw_odom_theta = th
+        ctrl.current_x, ctrl.current_y = ctrl.corr_x, ctrl.corr_y
+        ctrl.current_theta = th + ctrl.corr_th
+        ctrl.cb_scan(_make_scan_msg(walls, -0.032 * math.cos(th), -0.032 * math.sin(th), th, 1.0 + 0.2 * k))
+    assert ctrl.scan_match_count >= 15
+    return math.hypot(ctrl.current_x, ctrl.current_y)
+
+
+def test_turning_on_the_spot_does_not_move_the_corrected_base_pose() -> None:
+    """Matched in the sensor frame, half a turn moves base_link by twice the lever arm; in its own frame it stays."""
+    assert _base_pose_error_after_half_a_turn(0.0) == pytest.approx(0.064, abs=0.005)
+    assert _base_pose_error_after_half_a_turn(-0.032) < 0.005
+
+
+@pytest.mark.parametrize("option, expected", [(None, -0.032), ("pre_disconnect_scan_offset_x_m:=-0.05", -0.05)])
+def test_scan_offset_parameter(option: str | None, expected: float) -> None:
+    """The offset defaults to the LiDAR position of the TurtleBot3 Burger; the matching itself stays opt-in."""
+    rclpy.init(args=["--ros-args", "-p", option] if option else None)
+    try:
+        node = RecoveryController()
+        assert node.pre_disconnect_scan_offset_x_m == expected
+        assert node.enable_pre_disconnect_scan_matching is False
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

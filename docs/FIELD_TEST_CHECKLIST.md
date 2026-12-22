@@ -20,6 +20,8 @@ ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh
 
 [기동 스크립트](../scripts/rpi/start_all.sh)는 원격 모드에서 `~/ros_tailscale.sh`를 읽는다. 카메라 프레임 간격 설정은 100000 μs(10 FPS), JPEG 품질은 40이다. 로컬 모드는 66666 μs(약 15 FPS), 품질 70이다. 기본 실기 프로필은 `robot_onboard_real.launch.py`에 `enable_phase4:=true`를 전달한다. 센서가 발행하는 압축 영상은 `/robot_local/camera/image_raw/compressed`에서 확인한다.
 
+**정지:** 실행한 터미널에서 `Ctrl+C`를 누르거나 Pi에서 `bash scripts/rpi/stop_all.sh`를 실행한다. SSH가 끊기거나 창을 닫아도 로봇 노드는 계속 실행된다. 출력은 `/tmp/start_all.log`에 남는다.
+
 마이크 확인 (AB13X USB 마이크가 card 1, device 0으로 잡혀야 한다):
 ```bash
 arecord -l                                              # card 1: AB13X USB Audio

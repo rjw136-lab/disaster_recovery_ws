@@ -66,7 +66,9 @@ from disaster_recovery.rl_context_policy import (
     compute_homotopy_blend,
 )
 from disaster_recovery.dynamic_tracker import DynamicObstacleTracker
-from disaster_recovery.cbf_safety_shield import DiscreteSoftCBFShield
+from disaster_recovery.robust_cbf_output import PERIOD_MS, RobustCbfOutput, obstacle_view
+from disaster_recovery.variable_robust_cbf import ObstacleView
+from disaster_recovery.cbf_safety_shield import DEFAULT_LIDAR_OFFSET_X, DiscreteSoftCBFShield
 from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
 from disaster_recovery.stop_signals import STOP_DELIVERY_S, STOP_SIGNALS, run_until_stop_signal
 from disaster_recovery.recovery_math import (
@@ -139,6 +141,7 @@ class RecoveryController(Node):
         self.declare_parameter('docking_start_distance_m', 0.50)
         self.declare_parameter('enable_scan_matching', True)
         self.declare_parameter('enable_pre_disconnect_scan_matching', False)
+        self.declare_parameter('pre_disconnect_scan_offset_x_m', DEFAULT_LIDAR_OFFSET_X)  # to base_link (#109)
         self.declare_parameter('scan_match_weight', 0.40)
         self.declare_parameter('scan_match_max_dist_m', 0.40)
         self.declare_parameter('use_aruco_docking', True)
@@ -194,6 +197,8 @@ class RecoveryController(Node):
         self.declare_parameter('enable_spatiotemporal_dynamic_control', True)
         self.declare_parameter('astar_deterministic_budget', False)
         self.declare_parameter('astar_max_expansions_total', 24000)
+        self.declare_parameter('astar_max_expansions_per_tick', 0)  # deterministic mode only, 0 = no cap
+        self.declare_parameter('enable_variable_robust_cbf', False)  # last filter of recovery commands (#111)
 
     def _read_parameters(self):
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
@@ -216,6 +221,7 @@ class RecoveryController(Node):
         self.enable_pre_disconnect_scan_matching = bool(
             self.get_parameter('enable_pre_disconnect_scan_matching').value
         )
+        self.pre_disconnect_scan_offset_x_m = float(self.get_parameter('pre_disconnect_scan_offset_x_m').value)
         self.scan_match_weight = self.get_parameter('scan_match_weight').value
         self.scan_match_max_dist = self.get_parameter('scan_match_max_dist_m').value
         self.use_aruco_docking = self.get_parameter('use_aruco_docking').value
@@ -253,7 +259,9 @@ class RecoveryController(Node):
         )
         self.astar_deterministic_budget = bool(self.get_parameter('astar_deterministic_budget').value)
         self.astar_max_expansions_total = int(self.get_parameter('astar_max_expansions_total').value)
+        self.astar_max_expansions_per_tick = int(self.get_parameter('astar_max_expansions_per_tick').value)
         self.enable_cbf_safety_shield = bool(self.get_parameter('enable_cbf_safety_shield').value)
+        self.enable_variable_robust_cbf = bool(self.get_parameter('enable_variable_robust_cbf').value)
         self.cbf_inner_loop_hz = float(self.get_parameter('cbf_inner_loop_hz').value)
         self.cbf_front_offset_m = float(self.get_parameter('cbf_front_offset_m').value)
         self.cbf_rear_offset_m = float(self.get_parameter('cbf_rear_offset_m').value)
@@ -317,6 +325,11 @@ class RecoveryController(Node):
         self.recovery_step_count = 0
 
     def _create_recovery_layers(self):
+        self.cbf_output: Optional[RobustCbfOutput] = None
+        if self.enable_variable_robust_cbf:
+            if round(1000.0 / self.cbf_inner_loop_hz) != PERIOD_MS:
+                raise ValueError(f"enable_variable_robust_cbf needs cbf_inner_loop_hz 10, not {self.cbf_inner_loop_hz}")
+            self.cbf_output = RobustCbfOutput()
         # Initialize TD3 Local Avoidance Policy (Layer 2) — skipped for proposed / proposed_rl
         if self.enable_td3_avoidance and self.recovery_strategy not in ('proposed', 'proposed_rl'):
             model_path = self.td3_model_path
@@ -375,6 +388,7 @@ class RecoveryController(Node):
                 self.local_planner.configure_deterministic_astar_budget(
                     enabled=True,
                     max_expansions_total=self.astar_max_expansions_total,
+                    max_expansions_per_tick=self.astar_max_expansions_per_tick or None,
                 )
             if self.recovery_strategy == 'proposed_rl':
                 phase4_active = self.enable_cbf_safety_shield or self.enable_dynamic_tracker
@@ -518,6 +532,7 @@ class RecoveryController(Node):
         # LiDAR Scan Matching State
         self.latest_scan_pts = None
         self.latest_scan_spike_ratio = 0.0
+        self.latest_scan_time_s = 0.0
         self.start_scan_pts = None
         self.scan_match_count = 0
         self.aruco_start_time = None
@@ -540,6 +555,8 @@ class RecoveryController(Node):
         # Sensor & Obstacle Flags
         self.obstacle_detected = False
         self._cmd_lock = threading.Lock()
+        self._tick_start_ns = 0
+        self._odom_rx_ns = 0
         self._cmd_inhibit_event = threading.Event()
         self._cmd_inhibit_reason = ""
         self.td3_obstacle_detected = False
@@ -1104,6 +1121,8 @@ class RecoveryController(Node):
         w_meas = float(msg.twist.twist.angular.z)
         self.actual_v = v_meas if math.isfinite(v_meas) else 0.0
         self.actual_w = w_meas if math.isfinite(w_meas) else 0.0
+        if getattr(self, "cbf_output", None) is not None and math.isfinite(v_meas) and math.isfinite(w_meas):
+            self._odom_rx_ns = self.get_clock().now().nanoseconds
         self.raw_odom_x = pos.x
         self.raw_odom_y = pos.y
         self.raw_odom_theta = quaternion_to_yaw(ori.x, ori.y, ori.z, ori.w)
@@ -1427,6 +1446,7 @@ class RecoveryController(Node):
         if self.odom_initialized:
             self.latest_scan_pose = (self.current_x, self.current_y, self.current_theta)
         self.latest_scan_stamp_sec = stamp_s
+        self.latest_scan_time_s = float(getattr(msg, 'scan_time', 0.0))
         self.latest_scan_angle_min = float(getattr(msg, 'angle_min', 0.0))
         ang_inc = float(getattr(msg, 'angle_increment', 0.0))
         if len(ranges) >= 2 and ang_inc == 0.0:
@@ -1502,11 +1522,14 @@ class RecoveryController(Node):
                 full_mask = (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= 3.5) & np.isfinite(eff_ranges)
                 full_r = eff_ranges[full_mask]
                 full_a = norm_angles[full_mask]
+                # The corrected pose is base_link's, so the points must be too: matched in the sensor frame, turning on
+                # the spot shifts the pose by up to twice the offset (#109)
+                full_x = full_r * np.cos(full_a) + self.pre_disconnect_scan_offset_x_m
                 ex, ey, eth, updated = pre_corr.update(
                     self.raw_odom_x,
                     self.raw_odom_y,
                     self.raw_odom_theta,
-                    np.column_stack((full_r * np.cos(full_a), full_r * np.sin(full_a))),
+                    np.column_stack((full_x, full_r * np.sin(full_a))),
                     spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
                 )
                 if updated:
@@ -1617,6 +1640,7 @@ class RecoveryController(Node):
         """Timer callback. The sections run in this order within one tick, so a state that one section sets is
         handled by the sections after it in the same tick; a section that returns True ends the tick."""
         now = self.get_clock().now()
+        self._release_accepted_command(now.nanoseconds)
         dt_heartbeat = (now - self.last_heartbeat_time).nanoseconds / 1e9
 
         # Publish Diagnostic Status String with ICP Corrected Pose
@@ -3166,7 +3190,66 @@ class RecoveryController(Node):
             inhibit_ev.clear()
         self._cmd_inhibit_reason = ""
 
+    def _release_accepted_command(self, now_ns: int) -> None:
+        """Robust CBF on: publish at the start of a tick what the last tick accepted, as the model assumes (#111)."""
+        output = getattr(self, "cbf_output", None)
+        if output is None:
+            return
+        self._tick_start_ns = now_ns
+        command = output.begin_tick(now_ns // 1_000_000)
+        if self.state in (SystemState.NORMAL_TELEOP, SystemState.ARUCO_DOCKING):
+            output.stop(other_driver=True)      # the operator or the docking node drives, without this filter
+        if command is not None:
+            self.last_cmd_v, self.last_cmd_w = command
+            cmd = Twist()
+            cmd.linear.x, cmd.angular.z = command
+            self._publish_unless_inhibited(cmd)
+
+    def _request_command(self, output: RobustCbfOutput, v: float, w: float) -> bool:
+        """Robust CBF on: ask for the command of the next tick, stop the robot when it is refused."""
+        self.last_cmd_v, self.last_cmd_w = output.active    # the callers left their wish here; keep what is applied
+        now_ns = self.get_clock().now().nanoseconds
+        at_rest = (abs(self.actual_v) <= 0.005 and abs(self.actual_w) <= 0.02
+                   and 0 <= now_ns - self._odom_rx_ns <= 200_000_000)
+        if (v != 0.0 or w != 0.0) and output.request(
+            v, w, self._robust_cbf_view(output), now_ns - self._tick_start_ns, at_rest
+        ):
+            return True
+        if output.active != (0.0, 0.0):
+            self.get_logger().warn(f"[ROBUST_CBF] stop: {output.reason}", throttle_duration_sec=1.0)
+        self.stop_robot()
+        return False
+
+    def _robust_cbf_view(self, output: RobustCbfOutput) -> Optional[ObstacleView]:
+        """The latest scan and the confirmed movers for the gate, or None when the scan cannot be used.
+
+        The view is as old as the oldest beam. Drivers disagree on which end of a turn they stamp (the one of the LDS-01
+        reads the whole turn first), so a turn is added to the age of the stamp; simulated scans have scan_time 0.
+        """
+        stamp, increment = self.latest_scan_stamp_sec, self.latest_scan_angle_increment
+        if (stamp is None or increment is None or not self.latest_raw_ranges or not self._scan_angles_finite()
+                or not 0.0 <= self.latest_scan_time_s <= 1.0):
+            return None
+        oldest_ms = math.floor(1000.0 * (stamp - self.latest_scan_time_s) + 1e-3)
+        age_ms = self._tick_start_ns // 1_000_000 - output.late_ms - oldest_ms
+        c, s = math.cos(self.current_theta), math.sin(self.current_theta)
+        movers = []
+        for t in self.latest_dynamic_tracks or ():
+            if t.is_confirmed:
+                dx, dy = t.x - self.current_x, t.y - self.current_y
+                movers.append((c * dx + s * dy, c * dy - s * dx, c * t.vx + s * t.vy, c * t.vy - s * t.vx, t.radius))
+        return obstacle_view(output.slot_ms - max(0, age_ms), self.latest_raw_ranges, self.latest_scan_angle_min,
+                             increment, DEFAULT_LIDAR_OFFSET_X, movers)
+
     def publish_cmd_vel_safe(self, cmd: Any) -> bool:
+        """Publish cmd_vel. With the robust CBF on, a recovery command is only requested here: what it accepts goes out
+        at the start of the next tick, and False means that the robot is being stopped. Teleop is never filtered."""
+        output = getattr(self, "cbf_output", None)
+        if output is not None and self.state != SystemState.NORMAL_TELEOP:
+            return self._request_command(output, float(cmd.linear.x), float(cmd.angular.z))
+        return self._publish_unless_inhibited(cmd)
+
+    def _publish_unless_inhibited(self, cmd: Any) -> bool:
         """Publish cmd_vel under _cmd_lock, forcing zero if command inhibition is active."""
         lock = getattr(self, "_cmd_lock", None)
         guard = lock if lock is not None else nullcontext()
@@ -3187,6 +3270,9 @@ class RecoveryController(Node):
 
     def stop_robot(self) -> bool:
         """Publish a zero command. Returns False when it could not be sent (the base may keep its last command)."""
+        output = getattr(self, "cbf_output", None)
+        if output is not None:
+            output.stop()
         lock = getattr(self, "_cmd_lock", None)
         guard = lock if lock is not None else nullcontext()
         with guard:

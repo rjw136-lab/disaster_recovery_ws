@@ -18,7 +18,7 @@ import time
 from typing import Any, Deque, List, Optional, Sequence, Tuple, cast
 import numpy as np
 
-from disaster_recovery.dynamic_tracker import predict_track_trajectory
+from disaster_recovery.dynamic_tracker import predict_track_centers, predict_track_sweep
 # Normalize angle to [-pi, pi] in O(1); NaN for non-finite input.
 from disaster_recovery.recovery_math import normalize_angle as _normalize_angle
 
@@ -465,20 +465,18 @@ class RollingLocalGrid:
             if dn > 1e-6:
                 ext_dir = (float(path_dir[0]) / dn, float(path_dir[1]) / dn)
 
+        # World coordinates of the cell centres along each axis; every window below is a slice of them
+        gx_all = (self.origin_ix + np.arange(self.n, dtype=np.float32) + 0.5) * self.res
+        gy_all = (self.origin_iy + np.arange(self.n, dtype=np.float32) + 0.5) * self.res
         for trk in dynamic_obstacles:
             if not getattr(trk, "is_confirmed", True):
                 continue
             trad = max(0.10, float(getattr(trk, "radius", 0.15)))
-            pred = predict_track_trajectory(
-                trk,
-                (0.5, 1.0),
-                enable_harmonic=self.enable_spatiotemporal_dynamic_control,
-            )
+            pred = predict_track_sweep(trk, enable_harmonic=self.enable_spatiotemporal_dynamic_control)
+            centers = predict_track_centers(trk, pred, (0.5, 1.0))
 
             # 1) IMM-predicted future occupancy soft halos (soft cost only)
-            for idx_h, w_t in ((0, 3.0), (1, 2.0)):
-                px_t = float(pred.centers[idx_h, 0])
-                py_t = float(pred.centers[idx_h, 1])
+            for (px_t, py_t), w_t in zip(centers, (3.0, 2.0)):
                 cix, ciy = self.world_to_grid(px_t, py_t)
                 outer_m = trad + 0.25
                 r_cells = int(math.ceil(outer_m / self.res))
@@ -488,22 +486,13 @@ class RollingLocalGrid:
                 y1 = min(self.n, ciy + r_cells + 1)
                 if x0 >= x1 or y0 >= y1:
                     continue
-                gx = (self.origin_ix + np.arange(x0, x1, dtype=np.float32) + 0.5) * self.res
-                gy = (self.origin_iy + np.arange(y0, y1, dtype=np.float32) + 0.5) * self.res
-                dx_h = gx[:, None] - np.float32(px_t)
-                dy_h = gy[None, :] - np.float32(py_t)
-                d2_h = dx_h * dx_h + dy_h * dy_h
-                outer_f = np.float32(outer_m)
-                in_dyn = d2_h <= (outer_f * outer_f)
-                if np.any(in_dyn):
-                    sub_s = soft_cost[x0:x1, y0:y1]
-                    d_in = np.sqrt(d2_h[in_dyn])
-                    pen_in = np.clip(
-                        np.float32(w_t) * (np.float32(1.0) - d_in / np.float32(max(outer_m, 1e-4))),
-                        np.float32(0.0),
-                        np.float32(w_t),
-                    )
-                    sub_s[in_dyn] = np.maximum(sub_s[in_dyn], pen_in)
+                dx_h = gx_all[x0:x1, None] - np.float32(px_t)
+                dy_h = gy_all[y0:y1] - np.float32(py_t)
+                d_h = np.sqrt(dx_h * dx_h + dy_h * dy_h)
+                # No mask: beyond outer_m the penalty is <= 0 and soft_cost is >= 0, so the maximum keeps soft_cost
+                pen = np.float32(w_t) * (np.float32(1.0) - d_h / np.float32(outer_m))
+                sub_s = soft_cost[x0:x1, y0:y1]
+                np.maximum(sub_s, pen, out=sub_s)
 
             # 2) Axial reciprocating sweep-band soft cost (|d_path . u_hat| >= 0.65):
             # Guides A* proactively into the clear side lane in wide corridors while
@@ -578,41 +567,23 @@ class RollingLocalGrid:
                         d0_p + 4.0 * step_p,
                         d1_p,
                     )
+                    mids = [(ax + frac * (bx - ax), ay + frac * (by - ay)) for frac in (0.15, 0.50, 0.85)]
+                    mids = [mid for mid in mids if self.in_bounds(*self.world_to_grid(*mid))]
                     has_clear_bypass = False
                     for side_s in (1.0, -1.0):
-                        valid_fracs = 0
-                        clear_fracs = 0
-                        for frac in (0.15, 0.50, 0.85):
-                            spx = ax + frac * (bx - ax)
-                            spy = ay + frac * (by - ay)
-                            cix_s, ciy_s = self.world_to_grid(spx, spy)
-                            if not self.in_bounds(cix_s, ciy_s):
-                                continue
-                            valid_fracs += 1
-                            frac_ok = True
-                            for d_p in probe_dists:
-                                pix, piy = self.world_to_grid(
-                                    spx + side_s * d_p * nx_u,
-                                    spy + side_s * d_p * ny_u,
-                                )
-                                if (not self.in_bounds(pix, piy)) or hard_blocked[pix, piy]:
-                                    frac_ok = False
-                                    break
-                            if frac_ok:
-                                clear_fracs += 1
-                        if valid_fracs > 0 and clear_fracs >= max(1, valid_fracs - 1):
+                        offsets = [(side_s * d_p * nx_u, side_s * d_p * ny_u) for d_p in probe_dists]
+                        clear_fracs = sum(self._probes_clear(hard_blocked, mid, offsets) for mid in mids)
+                        if mids and clear_fracs >= max(1, len(mids) - 1):
                             has_clear_bypass = True
                             break
 
-                    gx = (self.origin_ix + np.arange(x0, x1, dtype=np.float32) + 0.5) * self.res
-                    gy = (self.origin_iy + np.arange(y0, y1, dtype=np.float32) + 0.5) * self.res
                     abx = float(bx - ax)
                     aby = float(by - ay)
                     ab_len = max(math.hypot(abx, aby), 1e-6)
                     ux_s = np.float32(abx / ab_len)
                     uy_s = np.float32(aby / ab_len)
-                    dx_g = gx[:, None] - np.float32(ax)
-                    dy_g = gy[None, :] - np.float32(ay)
+                    dx_g = gx_all[x0:x1, None] - np.float32(ax)
+                    dy_g = gy_all[y0:y1] - np.float32(ay)
                     s_along = dx_g * ux_s + dy_g * uy_s
                     d_long = np.maximum(
                         np.float32(0.0),
@@ -622,39 +593,42 @@ class RollingLocalGrid:
                     d2_seg = d_long * d_long + d_perp * d_perp
                     band_w_f = np.float32(band_half_w)
                     in_band = d2_seg <= (band_w_f * band_w_f)
-                    if np.any(in_band):
-                        sub_soft = soft_cost[x0:x1, y0:y1]
-                        d_in = np.sqrt(d2_seg[in_band])
+                    if in_band.any():
+                        # Linear ramp, <= 0 outside the band, where the maximum below keeps soft_cost (>= 0)
+                        ramp = np.float32(1.0) - np.sqrt(d2_seg) / band_w_f
                         if has_clear_bypass:
-                            w_band = np.float32(3.8)
-                            u_p = d_perp[in_band] / np.float32(max(band_half_w, 1e-4))
-                            pen_body = w_band * (np.float32(1.0) - u_p * u_p)
+                            on_rail = d_long <= np.float32(0.04)
+                            u_p = d_perp / band_w_f
                             # Gentle linear funnel on semicircular endcaps avoids 90-deg
                             # ROTATE_ALIGN spin-in-place when approaching head-on while the
                             # rail body strictly blocks diagonal chords via axial_core_mask.
-                            pen_cap = np.float32(1.5) * (
-                                np.float32(1.0) - d_in / np.float32(max(band_half_w, 1e-4))
-                            )
-                            pen_in = np.clip(
-                                np.where(d_long[in_band] <= np.float32(0.04), pen_body, pen_cap),
-                                np.float32(0.0),
-                                w_band,
+                            pen = np.where(
+                                on_rail & in_band,
+                                np.float32(3.8) * (np.float32(1.0) - u_p * u_p),
+                                np.float32(1.5) * ramp,
                             )
                             if axial_core_mask is None:
                                 axial_core_mask = np.zeros((self.n, self.n), dtype=bool)
                             core_w = np.float32(max(0.05, band_half_w - 0.02))
-                            in_core = (d_long <= np.float32(0.04)) & (d_perp <= core_w)
-                            axial_core_mask[x0:x1, y0:y1] |= in_core
+                            axial_core_mask[x0:x1, y0:y1] |= on_rail & (d_perp <= core_w)
                             axial_band_applied = True
                         else:
-                            w_band = np.float32(1.8)
-                            pen_in = np.clip(
-                                w_band * (np.float32(1.0) - d_in / np.float32(max(band_half_w, 1e-4))),
-                                np.float32(0.0),
-                                w_band,
-                            )
-                        sub_soft[in_band] = np.maximum(sub_soft[in_band], pen_in)
+                            pen = np.float32(1.8) * ramp
+                        sub_soft = soft_cost[x0:x1, y0:y1]
+                        np.maximum(sub_soft, pen, out=sub_soft)
         return axial_core_mask, axial_band_applied
+
+    def _probes_clear(
+        self, hard_blocked: np.ndarray, mid: Tuple[float, float], offsets: Sequence[Tuple[float, float]]
+    ) -> bool:
+        """True if every probe point mid + offset lies on the grid and in no hard cell."""
+        res, n, origin_ix, origin_iy = self.res, self.n, self.origin_ix, self.origin_iy
+        for off_x, off_y in offsets:
+            ix = math.floor((mid[0] + off_x) / res) - origin_ix
+            iy = math.floor((mid[1] + off_y) / res) - origin_iy
+            if not (0 <= ix < n and 0 <= iy < n) or hard_blocked[ix, iy]:
+                return False
+        return True
 
     def _cm_robot_cell(
         self,
@@ -959,14 +933,28 @@ class ProposedRecoveryPlanner:
         shortcut_fraction: float = 0.55,
         pass1_fraction: float = 0.60,
         fallback_expansions: int = 4000,
+        max_expansions_per_tick: Optional[int] = None,
     ) -> None:
-        """Enable or configure wall-clock-free deterministic expansion-budget A* mode."""
+        """Enable or configure wall-clock-free deterministic expansion-budget A* mode.
+
+        A tick expands at most max_expansions_total cells plus the tight pass's half of fallback_expansions.
+        max_expansions_per_tick caps that sum: if it is larger, all budgets shrink by the same factor (#107).
+        """
         if max_expansions_total <= 0 or max_expansions_per_candidate <= 0:
             raise ValueError("deterministic A* expansion budgets must be positive")
         if fallback_expansions < 0:
             raise ValueError("fallback_expansions must be non-negative")
         if not (0.0 < shortcut_fraction <= 1.0) or not (0.0 < pass1_fraction <= 1.0):
             raise ValueError("deterministic budget fractions must lie in (0, 1]")
+        if max_expansions_per_tick is not None:
+            if max_expansions_per_tick <= 0:
+                raise ValueError("max_expansions_per_tick must be positive")
+            worst_tick = max_expansions_total + (fallback_expansions + 1) // 2
+            if worst_tick > max_expansions_per_tick:
+                max_expansions_per_candidate = max(
+                    1, max_expansions_per_candidate * max_expansions_per_tick // worst_tick)
+                fallback_expansions = fallback_expansions * max_expansions_per_tick // worst_tick
+                max_expansions_total = max_expansions_per_tick - (fallback_expansions + 1) // 2
         self.deterministic_astar_budget = bool(enabled)
         self.deterministic_max_expansions_total = int(max_expansions_total)
         self.deterministic_max_expansions_per_candidate = int(max_expansions_per_candidate)
