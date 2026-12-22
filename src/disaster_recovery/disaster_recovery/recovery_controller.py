@@ -66,7 +66,7 @@ from disaster_recovery.rl_context_policy import (
     compute_homotopy_blend,
 )
 from disaster_recovery.dynamic_tracker import DynamicObstacleTracker
-from disaster_recovery.cbf_safety_shield import DiscreteSoftCBFShield
+from disaster_recovery.cbf_safety_shield import DEFAULT_LIDAR_OFFSET_X, DiscreteSoftCBFShield
 from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
 from disaster_recovery.stop_signals import STOP_DELIVERY_S, STOP_SIGNALS, run_until_stop_signal
 from disaster_recovery.recovery_math import (
@@ -139,6 +139,7 @@ class RecoveryController(Node):
         self.declare_parameter('docking_start_distance_m', 0.50)
         self.declare_parameter('enable_scan_matching', True)
         self.declare_parameter('enable_pre_disconnect_scan_matching', False)
+        self.declare_parameter('pre_disconnect_scan_offset_x_m', DEFAULT_LIDAR_OFFSET_X)  # to base_link (#109)
         self.declare_parameter('scan_match_weight', 0.40)
         self.declare_parameter('scan_match_max_dist_m', 0.40)
         self.declare_parameter('use_aruco_docking', True)
@@ -217,6 +218,7 @@ class RecoveryController(Node):
         self.enable_pre_disconnect_scan_matching = bool(
             self.get_parameter('enable_pre_disconnect_scan_matching').value
         )
+        self.pre_disconnect_scan_offset_x_m = float(self.get_parameter('pre_disconnect_scan_offset_x_m').value)
         self.scan_match_weight = self.get_parameter('scan_match_weight').value
         self.scan_match_max_dist = self.get_parameter('scan_match_max_dist_m').value
         self.use_aruco_docking = self.get_parameter('use_aruco_docking').value
@@ -1505,11 +1507,14 @@ class RecoveryController(Node):
                 full_mask = (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= 3.5) & np.isfinite(eff_ranges)
                 full_r = eff_ranges[full_mask]
                 full_a = norm_angles[full_mask]
+                # The corrected pose is base_link's, so the points must be too: matched in the sensor frame, turning on
+                # the spot shifts the pose by up to twice the offset (#109)
+                full_x = full_r * np.cos(full_a) + self.pre_disconnect_scan_offset_x_m
                 ex, ey, eth, updated = pre_corr.update(
                     self.raw_odom_x,
                     self.raw_odom_y,
                     self.raw_odom_theta,
-                    np.column_stack((full_r * np.cos(full_a), full_r * np.sin(full_a))),
+                    np.column_stack((full_x, full_r * np.sin(full_a))),
                     spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
                 )
                 if updated:
