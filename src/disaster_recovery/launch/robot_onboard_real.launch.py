@@ -2,11 +2,12 @@
 """
 Launch file for physical TurtleBot3 Burger onboard nodes (Raspberry Pi 4).
 Defaults to Phase 4 Track B (real_tb3_policy_student_phase4.onnx + 2-Circle Soft CBF-QP
-+ CV+Harmonic IMM, cbf_v_min=-0.08, 10 cm ArUco docking). Pass enable_phase4:=false to
++ CV+Harmonic IMM, cbf_v_min=-0.08). Pass enable_phase4:=false to
 fall back to the conservative Phase 2-B 1-Ch Track B profile.
 """
 
 import os
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -31,6 +32,25 @@ def _build_onboard_yolo_node(context, *_args, **_kwargs):
             parameters=node_params,
             emulate_tty=True,
             condition=IfCondition(LaunchConfiguration('enable_onboard_yolo')),
+        )
+    ]
+
+
+def _build_aruco_docking_node(context, *_args, **_kwargs):
+    """Only with use_aruco_docking on: the node takes a quarter of a Pi 4 core for the camera images alone (#118)."""
+    params_file = LaunchConfiguration('params_file').perform(context)
+    with open(params_file, encoding='utf-8') as f:
+        controller = yaml.safe_load(f)['recovery_controller']['ros__parameters']
+    if not controller['use_aruco_docking']:
+        return []
+    return [
+        Node(
+            package='disaster_recovery',
+            executable='aruco_docking',
+            name='aruco_docking',
+            output='screen',
+            parameters=[params_file],
+            emulate_tty=True,
         )
     ]
 
@@ -82,15 +102,6 @@ def generate_launch_description():
                 'enable_cbf_safety_shield': enable_phase4,
             },
         ],
-        emulate_tty=True,
-    )
-
-    aruco_docking_node = Node(
-        package='disaster_recovery',
-        executable='aruco_docking',
-        name='aruco_docking',
-        output='screen',
-        parameters=[param_file],
         emulate_tty=True,
     )
 
@@ -149,7 +160,7 @@ def generate_launch_description():
         onboard_yolo_params_arg,
         onboard_yolo_model_dir_arg,
         recovery_controller_node,
-        aruco_docking_node,
+        OpaqueFunction(function=_build_aruco_docking_node),
         cmd_vel_watchdog_node,
         gas_sensor_node,
         blackbox_node,

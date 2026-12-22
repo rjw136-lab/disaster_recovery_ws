@@ -1,10 +1,12 @@
 """The faster search, matching, visibility check and grid shift give what the plain versions give (#116, #117)."""
+import _ctypes
 import ctypes
 import heapq
 import math
 import subprocess
 import sys
 import time
+from array import array
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple
@@ -152,6 +154,27 @@ def plain_visible(grid: Any, rx: float, ry: float, wp: Any) -> bool:
             if not grid.in_bounds(x, y) or float(grid.occ[x, y]) >= 0.35:
                 return False
     return observed
+
+
+@pytest.mark.parametrize("start, goal", [((-1, 0), (1, 1)), ((0, 2), (1, 1)), ((0, 0), (2, 0)), ((0, 0), (1, -1))])
+def test_cells_outside_the_map_are_refused(
+    compiled: ctypes.CDLL, start: Tuple[int, int], goal: Tuple[int, int]
+) -> None:
+    """C would write outside its arrays."""
+    with pytest.raises(ValueError):
+        recovery_math.fast_astar(compiled, bytes(4), array("d", [1.0] * 4), (2, 2), start, goal, 9, None, 1.0)
+
+
+@pytest.mark.parametrize("broken", ["cut off", "other library"])
+def test_a_broken_compiled_file_leaves_the_python_version(
+    broken: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The return must still start, slower, and say why (#118)."""
+    library = tmp_path / "_fast_paths.so"
+    library.write_bytes(b"\x7fELF" if broken == "cut off" else Path(_ctypes.__file__).read_bytes())
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: SimpleNamespace(origin=str(library)))
+    with pytest.warns(RuntimeWarning, match="_fast_paths.so"):
+        assert recovery_math._find_fast_paths() is None
 
 
 def test_breadcrumb_visible_is_the_plain_check() -> None:

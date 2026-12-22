@@ -3,6 +3,7 @@ the recovery controller, and its two heaviest loops in C."""
 import ctypes
 import importlib.util
 import math
+import warnings
 from array import array
 from typing import Any, List, Optional, Sequence, Tuple, cast
 
@@ -178,9 +179,9 @@ def load_fast_paths(path: str) -> ctypes.CDLL:
     Open fast_paths.c compiled: the A* search and the nearest-point search, bit for bit as in Python (#117).
 
     colcon builds it as disaster_recovery._fast_paths (setup.py). Without it, for example when the sources run without
-    a build, FAST_PATHS is None and the callers use their Python versions: same results, but on the Raspberry Pi a full
-    search then takes far longer than a control tick. It sits in this module because local_grid_planner may import no
-    other one for it (test_s2_api.py).
+    a build, or if the file is broken, FAST_PATHS is None and the callers use their Python versions: same results, but
+    on the Raspberry Pi a full search then takes far longer than a control tick. It sits in this module because
+    local_grid_planner may import no other one for it (test_s2_api.py).
     """
     lib = ctypes.CDLL(path)
     ptr, i32, i64, f64 = ctypes.c_void_p, ctypes.c_int32, ctypes.c_int64, ctypes.c_double
@@ -193,7 +194,13 @@ def load_fast_paths(path: str) -> ctypes.CDLL:
 
 def _find_fast_paths() -> Optional[ctypes.CDLL]:
     spec = importlib.util.find_spec("disaster_recovery._fast_paths")
-    return load_fast_paths(spec.origin) if spec is not None and spec.origin else None
+    if spec is None or not spec.origin:
+        return None
+    try:
+        return load_fast_paths(spec.origin)
+    except (OSError, AttributeError) as e:      # cut off, for another CPU, or without the two functions
+        warnings.warn(f"{spec.origin} is not usable: {e}", RuntimeWarning, stacklevel=2)
+        return None
 
 
 FAST_PATHS = _find_fast_paths()
@@ -207,6 +214,8 @@ def fast_astar(
     n_x, n_y = shape
     hard_bytes: bytes = hard if isinstance(hard, bytes) else bytes(bytearray(hard))
     costs = cast("array[float]", soft) if isinstance(soft, array) and soft.typecode == "d" else array("d", soft)
+    if not all(0 <= i < n_x and 0 <= j < n_y for i, j in (start, goal)):
+        raise ValueError(f"start {start} or goal {goal} outside a grid of {n_x} x {n_y}")
     if not len(hard_bytes) == len(costs) == n_x * n_y:
         raise ValueError(f"maps of {len(hard_bytes)} and {len(costs)} cells for a grid of {n_x} x {n_y}")
     cells = (ctypes.c_int32 * (n_x * n_y))()

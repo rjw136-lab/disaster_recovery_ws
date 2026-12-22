@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
 Launch file for all Robot Onboard nodes on Raspberry Pi 4.
-Runs fully autonomous recovery, safety watchdog, ArUco visual servoing, and gas telemetry.
+Runs fully autonomous recovery, safety watchdog and gas telemetry, and ArUco docking if use_aruco_docking is on.
 """
 
 import os
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch_ros.actions import Node
@@ -14,6 +15,8 @@ def generate_launch_description():
     pkg_dir = get_package_share_directory('disaster_recovery')
     param_file = os.path.join(pkg_dir, 'config', 'recovery_params.yaml')
     default_blackbox_dir = os.path.join(os.path.expanduser('~'), 'blackbox_logs')
+    with open(param_file, encoding='utf-8') as f:
+        use_aruco_docking = yaml.safe_load(f)['recovery_controller']['ros__parameters']['use_aruco_docking']
 
     recovery_controller_node = Node(
         package='disaster_recovery',
@@ -86,7 +89,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         recovery_controller_node,
-        aruco_docking_node,
+        *([aruco_docking_node] if use_aruco_docking else []),    # idle, it still takes a quarter of a Pi 4 core (#118)
         cmd_vel_watchdog_node,
         gas_sensor_node,
         blackbox_node,

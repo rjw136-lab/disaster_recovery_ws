@@ -8,9 +8,11 @@ Unit & Integration Tests for Next-Gen Hierarchical Hybrid Autonomous Recovery:
 5. Closed-loop TD3 obstacle avoidance trajectory verification
 """
 
+import importlib.util
 import os
 import time
 import math
+from pathlib import Path
 import numpy as np
 import pytest
 
@@ -233,6 +235,36 @@ def test_real_tb3_deadzone_and_asset_resolution():
 
     default_resolved = resolve_config_asset("", "sim_policy_student.onnx", search_dirs=[cfg_dir])
     assert default_resolved == os.path.join(cfg_dir, "sim_policy_student.onnx")
+
+
+@pytest.mark.parametrize("docking", [False, True])
+@pytest.mark.parametrize("name", ["robot_onboard.launch.py", "robot_onboard_real.launch.py"])
+def test_aruco_node_starts_only_with_docking(name, docking, tmp_path, monkeypatch):
+    """The launch files follow use_aruco_docking: without docking the node only costs CPU time (#118)."""
+    import shutil
+    import launch
+    import yaml
+
+    package = Path(__file__).resolve().parents[1]
+    shutil.copytree(package / "config", tmp_path / "config", ignore=shutil.ignore_patterns("*.onnx", "*.pth"))
+    for params in (tmp_path / "config").glob("recovery_params*.yaml"):
+        data = yaml.safe_load(params.read_text(encoding="utf-8"))
+        data["recovery_controller"]["ros__parameters"]["use_aruco_docking"] = docking
+        params.write_text(yaml.safe_dump(data), encoding="utf-8")
+    monkeypatch.setattr("ament_index_python.packages.get_package_share_directory", lambda _: str(tmp_path))
+    spec = importlib.util.spec_from_file_location("launch_under_test", package / "launch" / name)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    context, started = launch.LaunchContext(), []
+    for entity in module.generate_launch_description().entities:
+        if isinstance(entity, launch.actions.DeclareLaunchArgument):
+            entity.execute(context)
+            continue
+        for node in (entity.execute(context) or []) if isinstance(entity, launch.actions.OpaqueFunction) else [entity]:
+            started.append(node.node_executable)
+    assert ("aruco_docking" in started) is docking
+    assert {"recovery_controller", "cmd_vel_watchdog", "gas_sensor_node", "blackbox_recorder"} <= set(started)
 
 
 def test_real_robot_profile_and_lds01_zero_dropouts():

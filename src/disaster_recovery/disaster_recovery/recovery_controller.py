@@ -627,7 +627,7 @@ class RecoveryController(Node):
         self.timer = self.create_timer(control_period_s, self.control_loop)
 
         if FAST_PATHS is None:
-            self.get_logger().warn("Compiled search and scan matching not found, using the slow Python versions (#117)")
+            self.get_logger().warn("No usable compiled search and scan matching, using the slow Python versions (#117)")
         self.get_logger().info("Recovery Controller Node Initialized. Awaiting sensors and heartbeat...")
 
     # -----------------------------------------------------------------------------

@@ -422,7 +422,7 @@ $v$는 선속도(m/s), $\omega$는 각속도(rad/s), $d$는 목표까지 거리,
 - **2D LiDAR ICP 스캔 매칭**　일반 경유지에서 `45 cm`(`scan_match_max_dist_m: 0.45`) 이내에 오면 저장한 스캔과 현재 스캔을 맞춘다. 출발 스캔을 쓰는 기본 설정에서는 0.80 m까지 허용한다.
   - 스캔을 맞추는 계산에 SVD[^arun1987] 기반 ICP[^besl1992]를 쓴다. 결과는 `/odom`과 보정 좌표계 사이의 이동·회전 차이(SE(2) 오프셋)에 상보필터($`\alpha = 0.40`$)로 반영한다.
   - 출발점(`is_start_match`)에서 한 번에 허용하는 위치 차이와 쌓인 편차의 한계는 잘 맞는 스캔에서 `0.38 m / 0.42 m`다. 그 밖에는 `0.12 m / 0.16 m`다. 스캔이 잘 맞아도 방향에 따라 보정이 막힐 수 있다. 오염이나 y축 판별 제한이 있으면 `corr_y`와 회전 보정값을 바꾸지 않는다.
-- **ArUco[^garrido2014]와 `solvePnP`[^collins2014] 도킹**　시뮬레이션과 실차 모두 0.10 m(10.0 cm) 표지 ID 0을 설정했다. `use_aruco_docking`은 Sim YAML과 실차 프로파일에서 `false`, `sim.py --yolo`에서 `true`다. 실차에는 표지를 두지 않기로 해 2026-12-23에 껐다(#115).
+- **ArUco[^garrido2014]와 `solvePnP`[^collins2014] 도킹**　시뮬레이션과 실차 모두 0.10 m(10.0 cm) 표지 ID 0을 설정했다. `use_aruco_docking`은 Sim YAML과 실차 프로파일에서 `false`, `sim.py --yolo`에서 `true`다. 실차에는 표지를 두지 않기로 해 2026-12-23에 껐다(#115). 이 값이 `false`면 온보드 런치는 `aruco_docking` 노드를 시작하지 않는다(#118).
   - [도킹 노드][r30]는 거리 $`\lvert Z - 0.20\rvert \le 0.02\,\text{m}`$, 좌우 $`\lvert X\rvert \le 0.02\,\text{m}`$, 방향 $`\lvert\text{yaw}\rvert \le 0.05\,\text{rad}`$를 함께 검사한다.
   - 자세를 계산한 영상이 세 조건을 모두 만족하면 정렬 점수를 1 더한다. 한 조건이라도 벗어나면 1을 빼되 0 아래로 내리지 않는다. 표지를 찾으려고 회전할 때는 0으로 되돌린다. 카운터가 10에 이르면 정지한다. 중간에 오차가 큰 영상이 끼어도 도달할 수 있어 10프레임 연속 조건보다 느슨하다.
   - **시간 초과도 완료로 보고한다.** 표지를 찾지 못한 영상에서 도킹 요청 후 10.0 s 이상 지났으면 정지하고 `/aruco/dock_complete=True`를 발행한다. 별도로 제어기에서 12.0 s를 초과하면 요청을 취소하고 `MISSION_COMPLETE`로 전환한다. 두 경우 모두 정렬 성공으로 집계할 근거가 없다.
@@ -1654,7 +1654,7 @@ ros2 pkg executables disaster_recovery
 |:-:|:-|:-|
 |1|RPi 4|`ros2 launch turtlebot3_bringup robot.launch.py`로 모터·센서 인터페이스를 시작한다.|
 |2|RPi 4|아래 카메라 명령은 로컬 링크용이다. `bash scripts/rpi/start_camera.sh`는 보정 파일을 찾고 `stream_gate_node`가 없으면 시작도 시도한다.|
-|3|RPi 4|`ros2 launch disaster_recovery robot_onboard_real.launch.py` 또는 기본 프로파일 `ros2 launch disaster_recovery robot_onboard.launch.py`를 선택한다. 양쪽 모두 `audio_capture_node`, `stream_gate_node`, `cmd_vel_watchdog`을 포함한다. 게이트만 따로 시험하는 명령은 `ros2 run disaster_recovery stream_gate_node`다.|
+|3|RPi 4|`ros2 launch disaster_recovery robot_onboard_real.launch.py` 또는 기본 프로파일 `ros2 launch disaster_recovery robot_onboard.launch.py`를 선택한다. 양쪽 모두 `audio_capture_node`, `stream_gate_node`, `cmd_vel_watchdog`을 포함한다. `aruco_docking`은 설정 파일의 `use_aruco_docking`이 `true`일 때만 시작한다. 게이트만 따로 시험하는 명령은 `ros2 run disaster_recovery stream_gate_node`다.|
 |4|Host|`ros2 run disaster_recovery web_telemetry_node` 또는 `ros2 launch disaster_recovery host_station.launch.py`를 선택한다. 후자는 `use_rviz:=true`, `use_web_hud:=true`를 선택할 수 있다.|
 |5|Host|실차 DDS 설정에서 `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r /cmd_vel:=/cmd_vel_remote`로 명령을 보낸다.|
 |6|Host|자동 기동하지 않았다면 `ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false`와 `ros2 run rviz2 rviz2 -d src/disaster_recovery/config/disaster_cartographer.rviz`를 쓴다.|
@@ -1721,7 +1721,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_cbf_safety_shield.py`|**`116/116 PASS`**|2-Circle Soft CBF-QP·감쇠율 계층·`mq2_escape` 분리·초근접 클램프·`_wrap_angle` 유계 반환·NaN·inf 입력 안전 정지와 보수적 대체(`#48`)·가스 플래그 기본값·QP 가중치 검사(`#49`)·`dt`/스캔 각도/오버플로/생성자 경계·`dynamic_max_speed_mps`·MQ-2 가스 중심 탈출·로봇 위/구역 안 타깃 배제·먼 Ch2 구역 오버플로(`#50`)·분할 전 특성 검사·측방 이탈 CPA 행·로봇 위 동적 장애물·위반 없는 탐사 호출·속도 창 역전(`#52`)|
 |`test_dynamic_tracker.py`|**`17/17 PASS`**|5 Hz/10 Hz CV+Harmonic IMM·4.5 s 장기 예측 FDE/ADE·`_is_static_wall_fragment` 공선성 필터·비유한 각도·자세와 범위 밖 자세 스캔을 놓친 스캔으로 처리(`#50`)|
 |`test_dynamic_tracker_ch3_cache.py`|**`1/1 PASS`**|명시 시간 지평의 Ch3 외삽 캐시·같은 시각의 두 번째 `project_ch3`가 첫 호출이 외삽한 상태를 다시 쓰는지(`#52`)|
-|`test_hybrid_recovery.py`|**`13/13 PASS`**|2D ICP·TD3·ONNX 추론 지연·Clearance-Gate·실차 프로파일 (`marker_size_m=0.10`)·각도 정규화 4종 O(1)·한 바퀴 비트 동일(`#49`·`#50`)|
+|`test_hybrid_recovery.py`|**`17/17 PASS`**|2D ICP·TD3·ONNX 추론 지연·Clearance-Gate·실차 프로파일 (`marker_size_m=0.10`)·각도 정규화 4종 O(1)·한 바퀴 비트 동일(`#49`·`#50`)|
 |`test_lateral_stall_fixes.py`|**`57/57 PASS`**|2-Circle 횡방향 특이점 스윕·수렴·회복 광선 래치 해제·side-pin/진동 5 s 내 탈출·`enforce_post_deadzone_safety`(행별 재검사)·`[PLANNER_DIAG]` 로그·v 슬루 상자 정지 보장·틱 기억 만료·연속 안전 정지 초기화·제어기 NaN 자세/스캔 안전 정지(실제 트래커 포함)·Method A·`EMERGENCY_STOP`·teleop RL 워밍업 비유한 입력 가드·비유한 브레드크럼·링크 복구 시작점 차단·비유한 twist `0.0` 처리·범위 밖 자세 정지(`#47`·`#48`·`#50`)|
 |`test_lidar_despike.py`|**`7/7 PASS`**|Phase 2-B Layer-0 LiDAR despike 필터를 손계산 스캔으로 고정·1·2광선 스파이크를 7광선 창의 75번째 백분위수로 치환, 장애물·초근접·결측·`2.2 m` 밖 값 보존, 입력 불변, 스캔 이음매를 넘는 원형 창(`#51`)|
 |`test_local_grid_planner.py`|**`40/40 PASS`**|`RollingLocalGrid`·2D 분리형 거리 변환·2D A\*·위상 지름길·축방향 스윕 밴드·시맨틱 비용맵·분할 전 특성 검사·A\* 2단계 탐색·대체 경로·시간 예산, `step` 도착·진동·탈출·전방 접촉·좁은 통과 재계획·매몰 경유점, 비용맵 드문 분기·격자 메모리 배치와 무관한 `update_scan` 결과(`#52`)·ESCAPE 에스컬레이션당 pop 1회·좁은 통로 꾸준한 저속 통과는 SIDE_PIN 아님, 멈춘 뒤·왕복은 고착(`#53`)|
@@ -3452,8 +3452,8 @@ disaster_recovery_ws/
     │   └── disaster_station.rviz        # AI 영상(`/detection/image`)·시맨틱 마커 포함 관제용 RViz2 레이아웃
     ├── launch/
     │   ├── disaster_world.launch.py     # 다중 재난 월드 + 커스텀 버거 모델 스폰 런치
-    │   ├── robot_onboard.launch.py      # RPi 4 온보드 기본 런치 (recovery / aruco / gas / blackbox / audio / stream_gate)
-    │   ├── robot_onboard_real.launch.py # 실물 TurtleBot3 Burger(Track B, 10 cm ArUco, stream_gate 포함, YOLO 기본 꺼짐) 전용 온보드 런치
+    │   ├── robot_onboard.launch.py      # RPi 4 온보드 기본 런치 (recovery / gas / blackbox / audio / stream_gate, 도킹을 켜면 aruco)
+    │   ├── robot_onboard_real.launch.py # 실물 TurtleBot3 Burger(Track B, stream_gate 포함, YOLO와 ArUco 기본 꺼짐) 전용 온보드 런치
     │   └── host_station.launch.py       # Host PC (AI 파이프라인 · semantic_map_node · use_rviz · use_web_hud)
     ├── models/turtlebot3_burger/        # LiDAR <visualize>true</visualize> 및 카메라 포함 SDF
     ├── web/
