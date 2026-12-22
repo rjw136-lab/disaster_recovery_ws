@@ -4,7 +4,7 @@
 Project: Disaster Recovery TurtleBot3 Burger System
 Script : start.py (One-Touch Master Launcher & Supervisor)
 Author : Kyungpook National University / Jong Woo Ro
-Usage  : 
+Usage  :
     start.py                # Standard Mode (AI + SLAM/RViz background, Teleop in foreground)
     start.py --tmux         # Cockpit Mode (Tmux multi-pane dashboard)
     start.py --host-only    # Launch only Host PC nodes (skip robot remote launch)
@@ -22,8 +22,6 @@ import socket
 import getpass
 import argparse
 import subprocess
-import threading
-from pathlib import Path
 
 # Optional paramiko import for remote robot SSH orchestration
 try:
@@ -37,17 +35,17 @@ except ImportError:
 # ANSI Styling & Colors
 # ===============================================================================================
 class Colors:
-    RESET   = "\033[0m"
-    BOLD    = "\033[1m"
-    DIM     = "\033[2m"
-    RED     = "\033[31m"
-    GREEN   = "\033[32m"
-    YELLOW  = "\033[33m"
-    BLUE    = "\033[34m"
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    RED = "\033[31m"
+    GREEN = "\033[32m"
+    YELLOW = "\033[33m"
+    BLUE = "\033[34m"
     MAGENTA = "\033[35m"
-    CYAN    = "\033[36m"
-    WHITE   = "\033[37m"
-    BG_RED  = "\033[41m"
+    CYAN = "\033[36m"
+    WHITE = "\033[37m"
+    BG_RED = "\033[41m"
     BG_BLUE = "\033[44m"
 
 
@@ -69,14 +67,18 @@ def print_banner():
 def log_info(msg):
     print(f"{Colors.CYAN}[INFO]{Colors.RESET} {msg}")
 
+
 def log_ok(msg):
     print(f"{Colors.GREEN}{Colors.BOLD}[  OK  ]{Colors.RESET} {msg}")
+
 
 def log_warn(msg):
     print(f"{Colors.YELLOW}[WARN]{Colors.RESET} {msg}")
 
+
 def log_err(msg):
     print(f"{Colors.RED}{Colors.BOLD}[FAIL]{Colors.RESET} {msg}")
+
 
 def log_step(step_idx, total_steps, title):
     print(f"\n{Colors.MAGENTA}{Colors.BOLD}▶ [{step_idx}/{total_steps}] {title}{Colors.RESET}")
@@ -86,21 +88,21 @@ def log_step(step_idx, total_steps, title):
 # ===============================================================================================
 # Configuration Constants
 # ===============================================================================================
-WORKSPACE_DIR    = "/home/lab/disaster_recovery_ws"
-WS_SETUP_SCRIPT  = os.path.join(WORKSPACE_DIR, "install", "setup.bash")
+WORKSPACE_DIR = "/home/lab/disaster_recovery_ws"
+WS_SETUP_SCRIPT = os.path.join(WORKSPACE_DIR, "install", "setup.bash")
 ROS_SETUP_SCRIPT = "/opt/ros/humble/setup.bash"
-VENV_DIR         = "/home/lab/ros2_ai_venv"
-VENV_ACTIVATE    = os.path.join(VENV_DIR, "bin", "activate")
-YOLO_MODEL_PATH  = "/home/lab/yolo26n.pt"
-LOG_DIR          = "/tmp/disaster_recovery"
+VENV_DIR = "/home/lab/ros2_ai_venv"
+VENV_ACTIVATE = os.path.join(VENV_DIR, "bin", "activate")
+YOLO_MODEL_PATH = "/home/lab/yolo26n.pt"
+LOG_DIR = "/tmp/disaster_recovery"
 
 DEFAULT_ROBOT_CANDIDATE_IPS = [
     "192.168.0.135",   # Wi-Fi Router Local LAN (Recommended / Default)
     "100.91.141.24",   # Tailscale Mesh VPN
 ]
 DEFAULT_ROBOT_USER = "lab"
-SSH_KEY_PUB        = os.path.expanduser("~/.ssh/id_ed25519.pub")
-SSH_KEY_PRIV       = os.path.expanduser("~/.ssh/id_ed25519")
+SSH_KEY_PUB = os.path.expanduser("~/.ssh/id_ed25519.pub")
+SSH_KEY_PRIV = os.path.expanduser("~/.ssh/id_ed25519")
 
 
 # ===============================================================================================
@@ -125,7 +127,8 @@ class PreFlightChecker:
         else:
             log_warn(f"워크스페이스가 빌드되지 않았습니다 ({WS_SETUP_SCRIPT}). 빌드를 시도합니다...")
             ret = subprocess.call(
-                f"bash -c 'source {ROS_SETUP_SCRIPT} && cd {WORKSPACE_DIR} && colcon build --symlink-install --packages-select disaster_recovery'",
+                f"bash -c 'source {ROS_SETUP_SCRIPT} && cd {WORKSPACE_DIR} && "
+                "colcon build --symlink-install --packages-select disaster_recovery'",
                 shell=True
             )
             if ret == 0:
@@ -150,7 +153,10 @@ class PreFlightChecker:
             if torch.cuda.is_available():
                 gpu_name = torch.cuda.get_device_name(0)
                 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-                log_ok(f"GPU 가속: {gpu_name} ({vram_gb:.1f}GB VRAM) -> YOLO26n 비전 AI + Faster-Whisper base (CUDA INT8) 동시 가속")
+                log_ok(
+                    f"GPU 가속: {gpu_name} ({vram_gb:.1f}GB VRAM) -> "
+                    "YOLO26n 비전 AI + Faster-Whisper base (CUDA INT8) 동시 가속"
+                )
             else:
                 log_warn("CUDA 사용 불가. CPU 모드로 추론합니다 (FPS 저하 가능성 있음).")
         except ImportError:
@@ -327,7 +333,7 @@ class RobotManager:
         if not self.ssh_client:
             log_warn("SSH 연결이 없어 로봇 온보드 노드를 원격 실행할 수 없습니다.")
             print(f"  {Colors.BOLD}👉 로봇 터미널에서 다음 명령을 직접 실행하세요:{Colors.RESET}")
-            print(f"     bash ~/disaster_recovery_ws/scripts/rpi/start_all.sh\n")
+            print("     bash ~/disaster_recovery_ws/scripts/rpi/start_all.sh\n")
             return False
 
         if self.is_robot_running():
@@ -342,7 +348,8 @@ class RobotManager:
             "export ROS_DOMAIN_ID=0; "
             "export ROS_LOCALHOST_ONLY=0; "
             "source /opt/ros/humble/setup.bash; "
-            "if [ -f ~/disaster_recovery_ws/install/setup.bash ]; then source ~/disaster_recovery_ws/install/setup.bash; fi; "
+            "if [ -f ~/disaster_recovery_ws/install/setup.bash ]; then "
+            "source ~/disaster_recovery_ws/install/setup.bash; fi; "
             "bash ~/disaster_recovery_ws/scripts/rpi/start_all.sh' > /tmp/robot_bringup.log 2>&1 &"
         )
         self.ssh_client.exec_command(start_cmd)
@@ -363,12 +370,8 @@ class RobotManager:
             return
         try:
             log_info("로봇 온보드 노드 정리 명령 전송 중...")
-            stop_cmd = (
-                "pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|"
-                "robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|"
-                "gas_sensor_node|blackbox_recorder' 2>/dev/null || true"
-            )
-            self.ssh_client.exec_command(stop_cmd)
+            # The robot's own script knows every node to stop, including the launch that restarts the watchdog.
+            self.ssh_client.exec_command("bash ~/disaster_recovery_ws/scripts/rpi/stop_all.sh")
             log_ok("로봇 온보드 프로세스 종료 완료.")
         except Exception as e:
             log_warn(f"로봇 종료 명령 중 오류: {e}")
@@ -518,6 +521,7 @@ def run_default_mode(robot_mgr, pm, args):
         time.sleep(1.5)
 
     # 3. Guide & Teleop Launch
+    safety_title = "💡 안전 및 시스템 상태:"
     teleop_banner = f"""
 {Colors.GREEN}{Colors.BOLD}========================================================================================
   🎮  WASD 직관 텔레옵(Teleoperation) 원격 조종 제어판 활성화!
@@ -535,7 +539,7 @@ def run_default_mode(robot_mgr, pm, args):
       {Colors.YELLOW}[ C ]{Colors.RESET}                 : 크루즈 모드 (ON: 키 떼도 주행 유지 / OFF: 키 떼면 자동 감속)
       {Colors.YELLOW}Ctrl + C{Colors.RESET}              : 전체 재난구조 시스템 안전 종료
 
-  {Colors.BOLD}💡 안전 및 시스템 상태:{Colors.RESET}
+  {Colors.BOLD}{safety_title}{Colors.RESET}
   - 텔레옵은 워치독 게이트웨이인 {Colors.CYAN}/cmd_vel_remote{Colors.RESET} 로 안전하게 송출됩니다.
   - Heartbeat(10Hz)가 지속 송출되는 동안만 수동 주행이 허용됩니다.
   - OpenCV 영상 창 및 Cartographer 2D SLAM 지도 창이 백그라운드 구동 중입니다.
@@ -687,7 +691,8 @@ def main():
     parser.add_argument("--robot-only", action="store_true", help="Launch only Robot onboard nodes via SSH")
     parser.add_argument("--no-cartographer", action="store_true", help="Disable Cartographer SLAM")
     parser.add_argument("--no-teleop", action="store_true", help="Disable foreground Teleop")
-    parser.add_argument("--legacy-teleop", action="store_true", help="Use traditional teleop_twist_keyboard instead of WASD")
+    parser.add_argument(
+        "--legacy-teleop", action="store_true", help="Use traditional teleop_twist_keyboard instead of WASD")
     parser.add_argument("--robot-ip", type=str, default=None, help="Target Robot IP address (e.g. 192.168.0.135)")
     parser.add_argument("--robot-user", type=str, default=DEFAULT_ROBOT_USER, help="Robot SSH username (default: lab)")
     parser.add_argument("--robot-pass", type=str, default=None, help="Robot SSH password")
