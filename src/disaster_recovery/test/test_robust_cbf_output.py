@@ -369,3 +369,62 @@ def test_option_needs_the_period_of_the_model() -> None:
     with pytest.raises(ValueError, match="cbf_inner_loop_hz 10"):
         with _controller("enable_variable_robust_cbf:=true", "cbf_inner_loop_hz:=20.0"):
             pass
+
+
+def test_directional_output_drives_past_side_wall_without_stopping() -> None:
+    """Directional RobustCbfOutput passes a tight side wall (180 mm) continuously instead of deadlocking."""
+    out = RobustCbfOutput(directional=True)
+    ranges = [math.inf] * 360
+    # Right side wall around -90 deg (index 90 when angle_min = -pi) at 0.18 m
+    for idx in range(85, 96):
+        ranges[idx] = 0.18
+    accepted = 0
+    for k in range(10):
+        t = 1000 + 100 * k
+        out.begin_tick(t)
+        view = obstacle_view(t, ranges, -math.pi, INCREMENT, -0.032, directional=True)
+        if out.request(0.10, 0.0, view, 1_000_000, at_rest=(k == 0)):
+            accepted += 1
+    assert accepted == 10
+    assert out.active[0] >= 0.07
+
+
+def test_directional_obstacle_view_covers_multiple_movers_and_respects_cap() -> None:
+    """Directional obstacle_view covers every mover's swept trajectory and stays within MAX_OBSTACLES."""
+    from disaster_recovery.variable_robust_cbf import MAX_OBSTACLES
+
+    ranges = [0.40] * 360
+    movers = [
+        (-0.30, 0.0, 0.0, 0.0, 0.15),     # rear mover (closer)
+        (0.50, 0.0, -0.40, 0.0, 0.15),    # front mover approaching
+    ]
+    view = obstacle_view(1000, ranges, -math.pi, INCREMENT, -0.032, movers, directional=True)
+    assert len(view.obstacles) <= MAX_OBSTACLES
+    # Both rear mover and front mover swept segments must be present (rear=1 disk, front=2 disks)
+    assert any(ox < -250 for ox, _, _, _ in view.obstacles)
+    assert any(200 <= ox <= 500 and rad >= 210 for ox, _, rad, _ in view.obstacles)
+
+
+def test_directional_output_smoothly_decelerates_without_no_margin_chatter() -> None:
+    """With 5 Hz scan updates (200 ms), directional lookahead decelerates cleanly in front of a wall."""
+    rng = random.Random(11)
+    out, x, wall = RobustCbfOutput(directional=True), 0.0, 1.0
+    no_margin_stops = 0
+    speeds = []
+    view = None
+    for k in range(150):
+        t = 1000 + 100 * k
+        out.begin_tick(t)
+        if k % 2 == 0:
+            view = obstacle_view(t, _scan_of_a_wall(wall - x, rng), -math.pi, INCREMENT, -0.032, directional=True)
+        ok = out.request(0.15, 0.0, view, 0, at_rest=(out.active == (0.0, 0.0)))
+        if not ok:
+            if out.reason == "NO_MARGIN":
+                no_margin_stops += 1
+            out.stop()
+        speeds.append(out.active[0])
+        x += 0.1 * out.active[0]
+    clearance = wall - x - 0.02 - 0.098
+    assert max(speeds) == 0.15
+    assert 0.04 < clearance < 0.14
+    assert no_margin_stops <= 1

@@ -26,8 +26,10 @@ from disaster_recovery.variable_robust_cbf import (
     backup_stop_pm,
     candidate_b_pm,
     compute_surface_gap_um,
+    directional_command_safe,
     drift_bound_um,
     project_safe_command,
+    project_safe_command_directional,
     tightened_b_prime_pm,
     travel_bound_pm,
 )
@@ -375,3 +377,190 @@ def test_view_from_before_the_standstill_is_not_used() -> None:
     assert gate.tick(900, _clear_view(799), 0).reason == "UNKNOWN"
     gate.push("auto", 1, 1000, 0.10, 0.0)
     assert gate.tick(1000, _clear_view(800), 0).kind == "ACCEPT"
+
+
+def test_directional_cbf_permits_parallel_corridor_and_rear_escape_while_blocking_approach() -> None:
+    """max(Bound 1, Bound 2) permits 0.35 m corridor pass, tight rear escape/spin, and blocks approach."""
+    # 0.35 m corridor (y = +-175 mm): scalar gap is only ~16 mm (deadlocks isotropic at full speed),
+    # whereas Bound 2 exact segment distance clears full-speed straight drive and blocks turning into the wall.
+    corridor = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((0, 175, 15, 0), (0, -175, 15, 0)), error_mm=2)
+    g_corr = compute_surface_gap_um(corridor, 1100, ((0, 0),))
+    assert g_corr is not None and g_corr < 30_000
+    assert directional_command_safe(corridor, 1100, ((0, 0),), (7, 0)) is not None
+    assert directional_command_safe(corridor, 1100, ((0, 0),), (15, 0)) is not None
+    assert directional_command_safe(corridor, 1100, ((0, 0),), (7, 40)) is None
+
+    # Already-tight side wall beside rear disk (-60, +-160): straight is non-approaching, turning is blocked
+    tight_side = ObstacleView(
+        t_ms=1000, free_radius_mm=3400, obstacles=((-60, 160, 15, 0), (-60, -160, 15, 0)), error_mm=2
+    )
+    assert directional_command_safe(tight_side, 1100, ((0, 0),), (7, 0)) is not None
+    assert directional_command_safe(tight_side, 1100, ((0, 0),), (7, 10)) is None
+
+    # Rear wall inside protection margin: forward escape and in-place spin are non-approaching; reverse blocked
+    rear_wall = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((-180, 0, 15, 0),), error_mm=2)
+    g_rear = compute_surface_gap_um(rear_wall, 1100, ((0, 0),))
+    assert g_rear is not None and g_rear < 0
+    assert directional_command_safe(rear_wall, 1100, ((0, 0),), (7, 0)) is not None
+    assert directional_command_safe(rear_wall, 1100, ((0, 0),), (0, 30)) is not None
+    assert directional_command_safe(rear_wall, 1100, ((0, 0),), (0, -30)) is not None
+    assert directional_command_safe(rear_wall, 1100, ((0, 0),), (-3, 0)) is None
+
+    # Front wall: slow approach fits, fast approach blocked
+    front_wall = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((220, 0, 15, 0),), error_mm=2)
+    assert directional_command_safe(front_wall, 1100, ((0, 0),), (5, 0)) is not None
+    assert directional_command_safe(front_wall, 1100, ((0, 0),), (15, 0)) is None
+
+
+def test_directional_projection_matches_exhaustive_search_across_160_random_cases() -> None:
+    """Sorted early-exit directional projection must match independent brute force with 0 mismatches."""
+    from disaster_recovery.variable_robust_cbf import (
+        HALF_TRACK_MM,
+        WHEEL_LIMIT_NM_S,
+        _AMP_UM,
+        _bounded_axis_choices,
+        _tracking_loss,
+    )
+
+    rng = random.Random(20261224)
+    for _ in range(160):
+        neg_cap, pos_cap, turn_cap = MODE_LIMITS_UM["auto"]
+        old = (rng.randint(-neg_cap // 10_000, pos_cap // 10_000), rng.randint(-turn_cap // 10_000, turn_cap // 10_000))
+        older = ((rng.randint(-8, 15), rng.randint(-55, 55)),) if rng.random() < 0.4 else ()
+        v_req = rng.randint(0, pos_cap) if old[0] >= 0 else rng.randint(-neg_cap, 0)
+        w_req = rng.randint(0, turn_cap) if old[1] >= 0 else rng.randint(-turn_cap, 0)
+        n_obs = rng.randint(1, 6)
+        obs_list = tuple(
+            (rng.randint(-400, 500), rng.randint(-400, 400), rng.randint(10, 25), 0)
+            for _ in range(n_obs)
+        )
+        view = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=obs_list, error_mm=2)
+        got = project_safe_command_directional("auto", old, (v_req, w_req), view, 1100, older)
+        vs = _bounded_axis_choices(v_req, old[0], 0, pos_cap if v_req >= 0 else neg_cap)
+        ws = _bounded_axis_choices(w_req, old[1], 1, turn_cap)
+        previous = (old, *older)
+        from disaster_recovery.variable_robust_cbf import OLDER_LEFT_PER_MILLE, _older_excess
+        left_v, left_w = (-(-_older_excess(previous, axis, OLDER_LEFT_PER_MILLE) // 1_000) for axis in (0, 1))
+        best_key = None
+        best_code = None
+        for iv in vs:
+            for iw in ws:
+                if iv == 0 and iw == 0:
+                    continue
+                vp = max(_AMP_UM[iv], _AMP_UM[old[0]]) + left_v
+                wp = max(_AMP_UM[iw], _AMP_UM[old[1]]) + left_w
+                if 1_000 * vp + HALF_TRACK_MM * wp > WHEEL_LIMIT_NM_S:
+                    continue
+                if directional_command_safe(view, 1100, previous, (iv, iw)) is None:
+                    continue
+                key = (_tracking_loss((v_req, w_req), (iv, iw)), abs(iv), abs(iw))
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_code = (iv, iw)
+        assert (None if got is None else got[0]) == best_code
+
+
+def test_directional_gate_recovers_from_rear_wall_and_long_negative_turns() -> None:
+    """Directional gate drives away from a tight rear wall and sustains >7 ticks of negative turn without sign flip."""
+    gate = VariableRobustCBFGate(directional=True)
+    assert gate.arm(1000, 1, "auto", True, still_since_ms=900) is True
+    rear_wall = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((-170, 0, 15, 0),), error_mm=2)
+    gate.push("auto", 1, 1000, 0.12, 0.0)
+    dec = gate.tick(1000, rear_wall, 1_000_000)
+    assert dec.kind == "ACCEPT" and dec.code is not None and dec.code[0] > 0
+
+    # Long sequence (> HISTORY_TICKETS) of right turns (w < 0) next to a tight left wall must never flip merged sign
+    gate2 = VariableRobustCBFGate(directional=True)
+    assert gate2.arm(0, 1, "auto", True, still_since_ms=0) is True
+    left_wall = ObstacleView(t_ms=0, free_radius_mm=3400, obstacles=((0, 220, 15, 0),), error_mm=2)
+    for k in range(12):
+        t = 100 * k
+        view_k = ObstacleView(t_ms=t, free_radius_mm=3400, obstacles=left_wall.obstacles, error_mm=2)
+        gate2.push("auto", 1, t, 0.0, -0.30)
+        d = gate2.tick(t, view_k, 1_000_000)
+        assert d.kind == "ACCEPT" and d.code is not None and d.code[1] < 0
+    assert gate2.previous[-1][1] < 0
+
+
+def test_directional_command_safe_zero_violations_in_2d_se2_actuator_simulation() -> None:
+    """Direct 2D SE(2) multi-ticket (interrupted ramp + freeze + backup) verification of directional_command_safe()."""
+    from disaster_recovery.variable_robust_cbf import DISK_CENTERS_MM, E_ERROR_UM_S, SURFACE_PAD_MM
+
+    def _axis_profile(targets: Sequence[float], held: Set[int], delay_ms: int) -> List[float]:
+        r = targets[0]
+        out: List[float] = []
+        t = 0
+        phases = [(target, delay_ms, 80, 100) for target in targets[1:]] + [(0.0, 20, 250, 700)]
+        for target, wait, ramp, length in phases:
+            start, left = r, ramp
+            for _ in range(length):
+                if t not in held:
+                    if wait:
+                        wait -= 1
+                    elif left:
+                        start = r if left == ramp else start
+                        left -= 1
+                        r = target + (start - target) * left / ramp
+                out.append(r)
+                t += 1
+        assert r == 0.0
+        return out
+
+    rng = random.Random(20261225)
+    checked = 0
+    for _ in range(500):
+        sv = rng.choice((-1, 0, 1))
+        sw = rng.choice((-1, 0, 1))
+        codes = [
+            (sv * rng.randint(0, 8 if sv < 0 else 15), sw * rng.randint(0, 55))
+            for _ in range(4)
+        ]
+        if rng.random() < 0.25:
+            # Also verify mixed-sign history on turning axis (e.g. steering left -> 0 -> right)
+            codes[0] = (codes[0][0], -codes[0][1])
+        previous = tuple(codes[-2::-1])
+        u1 = codes[-1]
+        age_ms = rng.choice((0, 100, 200))
+        ox = rng.randint(-380, 380)
+        oy = rng.randint(-380, 380)
+        rad = rng.randint(10, 20)
+        obs = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((ox, oy, rad, 0),), error_mm=2)
+        surplus = directional_command_safe(obs, 1000 + age_ms, previous, u1)
+        if surplus is None:
+            continue
+        checked += 1
+
+        # Independent per-axis holds <= 200 ms across 3 samples + backup, matching _axis_travel() model
+        def _rand_holds() -> Set[int]:
+            parts = [rng.randint(0, 80) for _ in range(4)]
+            tot = sum(parts)
+            if tot > 200:
+                parts = [p * 200 // tot for p in parts]
+            return _holds(3, *parts)
+
+        vp = _axis_profile([c[0] / 100.0 for c in codes], _rand_holds(), rng.choice((0, 20)))
+        wp = _axis_profile([c[1] / 100.0 for c in codes], _rand_holds(), rng.choice((0, 20)))
+        switch_t = 100 * (len(codes) - 2)
+        t_obs = switch_t - age_ms
+        x, y, th = 0.0, 0.0, 0.0
+        pad_m = (SURFACE_PAD_MM + rad + obs.error_mm) / 1000.0
+        err_m = (E_ERROR_UM_S / 1e6) * ((age_ms + 600) / 1000.0)
+        init_d = {z: math.hypot(ox / 1000.0 - z / 1000.0, oy / 1000.0) for z in DISK_CENTERS_MM}
+        min_d = dict(init_d)
+        for t in range(max(0, t_obs), len(vp)):
+            x += vp[t] * math.cos(th) * 0.001
+            y += vp[t] * math.sin(th) * 0.001
+            th += wp[t] * 0.001
+            for z in DISK_CENTERS_MM:
+                zm = z / 1000.0
+                dx = ox / 1000.0 - (x + zm * math.cos(th))
+                dy = oy / 1000.0 - (y + zm * math.sin(th))
+                d = math.hypot(dx, dy)
+                if d < min_d[z]:
+                    min_d[z] = d
+        for z in DISK_CENTERS_MM:
+            if init_d[z] - pad_m >= err_m:
+                assert min_d[z] - err_m >= pad_m - 1e-4, (codes, ox, oy, z, min_d[z] - err_m, pad_m)
+            else:
+                assert min_d[z] >= init_d[z] - 1e-4, (codes, ox, oy, z, min_d[z], init_d[z])
+    assert checked >= 150

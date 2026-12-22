@@ -26,11 +26,13 @@ import numpy as np
 from disaster_recovery.variable_robust_cbf import (
     DISK_CENTERS_MM,
     MAX_OBS_AGE_MS,
+    MAX_OBSTACLES,
     MODE_LIMITS_UM,
     SURFACE_PAD_MM,
     ObstacleView,
     VariableRobustCBFGate,
     compute_surface_gap_um,
+    directional_command_safe,
     drift_bound_um,
     travel_bound_pm,
 )
@@ -54,7 +56,8 @@ STEP_CODES = (7, 31)
 RESERVE_UM = 10_000
 SLOWEST_START = (1, 0)
 STOP_S = 0.445      # travel of the bound over speed, at steady speed
-SECTORS = 12        # directions in which the view keeps the nearest obstacle
+SECTORS = 8         # directions kept for isotropic _keeps_a_way_out()
+SECTORS_DIR = 48    # 7.5 deg sectors for directional per-obstacle safety
 
 Code = Tuple[int, int]
 Mover = Tuple[float, float, float, float, float]    # x, y, vx, vy, radius in m and m/s, in the robot's frame
@@ -67,12 +70,15 @@ def obstacle_view(
     increment: float,
     offset_x_m: float,
     movers: Sequence[Mover] = (),
+    *,
+    directional: bool = False,
 ) -> ObstacleView:
-    """A scan taken at (offset_x_m, 0) of base_link, reduced to the obstacle that is nearest to each robot disk.
+    """A scan taken at (offset_x_m, 0) of base_link, reduced to certified outer obstacles for the gate.
 
-    Every return stands for a disk that covers the range error and the way to the next beam. The gate looks only at the
-    smallest gap, so these two obstacles give the same result as the whole scan. The nearest one in each of SECTORS
-    directions is added for _keeps_a_way_out().
+    In scalar mode (directional=False), keeps the nearest return to each disk, SECTORS directions for
+    _keeps_a_way_out(), and the nearest mover per disk. In directional mode (directional=True), covers every
+    mover's entire [0, OBSTACLE_HORIZON_S] swept segment with enclosing disks and retains up to MAX_OBSTACLES
+    high-resolution static returns (48 sectors + closest points per disk + near-field points < 0.45 m).
     """
     r = np.asarray(ranges, dtype=np.float64)
     beam = np.flatnonzero(np.isfinite(r) & (r > 0.0))
@@ -81,6 +87,47 @@ def obstacle_view(
     x, y = offset_x_m + r * np.cos(angle), r * np.sin(angle)
     size = np.maximum(RANGE_ERROR_M, RANGE_ERROR_RATIO * r) + 0.5 * abs(increment) * r
     middle = sum(DISK_CENTERS_MM) / 2000
+
+    if directional:
+        mover_disks: list[Tuple[float, float, float]] = []
+        # Sort movers nearest-first so closest movers always win if capped by MAX_OBSTACLES
+        sorted_movers = sorted(movers, key=lambda m: hypot(m[0] - middle, m[1]) - m[4])
+        for mx, my, vx, vy, radius in sorted_movers:
+            dx, dy = vx * OBSTACLE_HORIZON_S, vy * OBSTACLE_HORIZON_S
+            disp = hypot(dx, dy)
+            if disp <= 1e-6:
+                mover_disks.append((mx, my, radius))
+            else:
+                n_seg = 4 if disp > 1.0 else 2
+                half_step = 0.5 * disp / n_seg
+                for s_idx in range(n_seg):
+                    frac = (s_idx + 0.5) / n_seg
+                    mover_disks.append((mx + frac * dx, my + frac * dy, radius + half_step))
+        mover_disks = mover_disks[:MAX_OBSTACLES]
+        static_budget = MAX_OBSTACLES - len(mover_disks)
+        keep: set[int] = set()
+        if len(r) and static_budget > 0:
+            gap = np.hypot(x - middle, y) - size
+            order = np.argsort(gap, kind="stable")
+            sector = np.floor((np.arctan2(y, x - middle) / (2 * np.pi) + 0.5) * SECTORS_DIR).astype(int)[order]
+            keep = set(order[np.unique(sector, return_index=True)[1]].tolist())
+            for centre_mm in DISK_CENTERS_MM:
+                centre = centre_mm / 1000
+                keep.add(int(np.argmin(np.hypot(x - centre, y) - size)))
+            if len(keep) < static_budget:
+                for idx in order.tolist():
+                    if gap[idx] >= 0.45:
+                        break
+                    if idx not in keep:
+                        keep.add(idx)
+                        if len(keep) >= static_budget:
+                            break
+            if len(keep) > static_budget:
+                keep = set(sorted(keep, key=lambda k: float(gap[k]))[:static_budget])
+        combined = mover_disks + [(float(x[k]), float(y[k]), float(size[k])) for k in sorted(keep)]
+        return ObstacleView(t_ms=t_ms, free_radius_mm=FREE_RADIUS_MM, obstacles=tuple(
+            (round(1000 * ox), round(1000 * oy), ceil(1000 * radius) + 1, 0) for ox, oy, radius in combined))
+
     keep = set()
     if len(r):
         gap = np.hypot(x - middle, y) - size
@@ -108,8 +155,9 @@ def obstacle_view(
 class RobustCbfOutput:
     """The commands on their way from the controller to the base. All times in ms."""
 
-    def __init__(self) -> None:
-        self.gate = VariableRobustCBFGate()
+    def __init__(self, *, directional: bool = False) -> None:
+        self.directional = bool(directional)
+        self.gate = VariableRobustCBFGate(directional=self.directional)
         self.active: Tuple[float, float] = (0.0, 0.0)   # in effect since the start of this tick, m/s and rad/s
         # Outcome of the last request. STOP: nothing in reach leads on without a full stop, see _steady_code()
         self.reason = ""
@@ -181,6 +229,59 @@ class RobustCbfOutput:
         share = min(1.0, (ahead if v_mps > 0.0 else back) / max(1.0, abs(1e6 * v_mps)),
                     turn / max(1.0, abs(1e6 * w_rps)))
         old = self.gate.previous[0] if self.gate.previous else (0, 0)
+        if self.directional:
+            full_code = (
+                _in_reach(int(100.0 * share * v_mps + (1e-6 if v_mps > 0.0 else -1e-6)), old[0], STEP_CODES[0]),
+                _in_reach(int(100.0 * share * w_rps + (1e-6 if w_rps > 0.0 else -1e-6)), old[1], STEP_CODES[1]),
+            )
+            if view is None or full_code == (0, 0):
+                return full_code
+            if self.slot_ms + 2 * PERIOD_MS - view.t_ms > MAX_OBS_AGE_MS:
+                return full_code
+            best_tight: Optional[Code] = None
+            seen: set[Code] = set()
+            # 1. Try scaled ray along wish (v, w), then decoupled pure-turn (0, w) and pure-straight (v, 0)
+            cands: list[Code] = []
+            for tenth in range(10, 0, -1):
+                cands.append((
+                    _in_reach(
+                        int(10.0 * tenth * share * v_mps + (1e-6 if v_mps > 0.0 else -1e-6)), old[0], STEP_CODES[0]
+                    ),
+                    _in_reach(
+                        int(10.0 * tenth * share * w_rps + (1e-6 if w_rps > 0.0 else -1e-6)), old[1], STEP_CODES[1]
+                    ),
+                ))
+            if v_mps != 0.0 and w_rps != 0.0:
+                v0 = _in_reach(0, old[0], STEP_CODES[0])
+                w0 = _in_reach(0, old[1], STEP_CODES[1])
+                for tenth in (10, 5, 2):
+                    cands.append((
+                        v0,
+                        _in_reach(
+                            int(10.0 * tenth * share * w_rps + (1e-6 if w_rps > 0.0 else -1e-6)),
+                            old[1],
+                            STEP_CODES[1],
+                        ),
+                    ))
+                    cands.append((
+                        _in_reach(
+                            int(10.0 * tenth * share * v_mps + (1e-6 if v_mps > 0.0 else -1e-6)),
+                            old[0],
+                            STEP_CODES[0],
+                        ),
+                        w0,
+                    ))
+            for cand in cands:
+                if cand == (0, 0) or cand in seen:
+                    continue
+                seen.add(cand)
+                surplus = self._can_go_on_directional(cand, view)
+                if surplus is not None:
+                    if surplus >= RESERVE_UM:
+                        return cand
+                    if best_tight is None:
+                        best_tight = cand
+            return best_tight if best_tight is not None else (0, 0)
         room_um = None if view is None else compute_surface_gap_um(view, view.t_ms)     # when the scan was taken
         slowest = (0, 0)
         for tenth in range(10, 0, -1):
@@ -196,6 +297,25 @@ class RobustCbfOutput:
                 if self._can_go_on(slowest, room_um, age_ms):
                     break
         return slowest
+
+    def _can_go_on_directional(self, code: Code, view: ObstacleView) -> Optional[int]:
+        """Return worst next-tick directional surplus (um) assuming this same scan ages +100 ms, or None.
+
+        Checks both next-tick backup (0, 0) and the slowest reachable continuation command so the robot
+        smoothly decelerates near obstacles instead of triggering NO_MARGIN -> 0.6 s LOCKED on 5 Hz scan gaps.
+        """
+        handover_next = self.slot_ms + 2 * PERIOD_MS
+        after = (code, *(self.gate.previous or ((0, 0),)))
+        s_stop = directional_command_safe(view, handover_next, after, (0, 0))
+        if s_stop is None:
+            return None
+        v, w = (_in_reach(0, c, step) for c, step in zip(code, STEP_CODES))
+        if (v, w) == (0, 0):
+            v, w = _sign(code[0]), _sign(code[1]) if code[0] == 0 else 0
+        s_next = directional_command_safe(view, handover_next, after, (v, w))
+        if s_next is None:
+            return None
+        return min(s_stop, s_next)
 
     def _can_go_on(self, code: Code, room_um: int, age_ms: int) -> bool:
         """Would the slowest command that is in reach after `code` fit, even with this scan and RESERVE_UM less room?"""

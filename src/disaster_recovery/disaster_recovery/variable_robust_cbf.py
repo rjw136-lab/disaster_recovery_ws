@@ -33,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-from math import ceil, isfinite, isqrt
+from math import ceil, cos, floor, isfinite, isqrt, sin
 from struct import pack, unpack
 from typing import Dict, Optional, Sequence, Tuple
 
@@ -70,6 +70,7 @@ MAX_OBS_AGE_MS = 600
 MAX_OBSTACLES = 64
 MAX_COORD_MM = 100_000_000
 FASTEST_CODE = (22, 160)  # stands for an unknown history
+_HALF_PI_URAD = 1_570_796  # floor((pi / 2) * 1e6)
 
 
 def _is_natural(x: object) -> bool:
@@ -283,6 +284,330 @@ class ObstacleView:
     certified: bool = True
 
 
+def _axis_travel_bound_um_ms(previous: Sequence[Tuple[int, int]], u1: Tuple[int, int], axis: int) -> int:
+    """Single-axis worst-case travel from switch to standstill in (um/s)*ms = nm (axis 0) or nrad (axis 1)."""
+    one = _axis_ticket_um_ms(_AMP_UM[previous[0][axis]], _AMP_UM[u1[axis]])
+    return one + _older_excess(previous, axis, OLDER_TRAVEL_MS)
+
+
+def _axis_drift_bound_um(previous: Sequence[Tuple[int, int]], age_ms: int, axis: int) -> int:
+    """Single-axis worst-case travel in the last age_ms before a switch, in um (axis 0) or urad (axis 1)."""
+    total_nm = 0
+    for i in range(-(-age_ms // 100)):
+        ms = min(100, age_ms - 100 * i)
+        target = previous[min(i, len(previous) - 1)]
+        older = previous[i + 1:] or previous[-1:]
+        left = _AMP_UM[older[0][axis]] - (-_older_excess(older, axis, OLDER_LEFT_PER_MILLE) // 1_000)
+        total_nm += ms * max(_AMP_UM[target[axis]], left)
+    return -(-total_nm // 1_000)
+
+
+def _validate_obstacle_view(obs: object, handover_ms: int) -> Optional[int]:
+    """Validate ObstacleView and return age_ms in [0, MAX_OBS_AGE_MS], or None if invalid/stale."""
+    if (
+        type(obs) is not ObstacleView
+        or not _is_natural(handover_ms)
+        or not _is_natural(obs.t_ms)
+        or not (0 <= handover_ms - obs.t_ms <= MAX_OBS_AGE_MS)
+        or obs.complete is not True
+        or obs.certified is not True
+        or not _is_natural(obs.free_radius_mm)
+        or not _is_natural(obs.error_mm)
+        or type(obs.obstacles) is not tuple
+        or len(obs.obstacles) > MAX_OBSTACLES
+    ):
+        return None
+    for item in obs.obstacles:
+        if type(item) is not tuple or len(item) != 4:
+            return None
+        ox, oy, rad_mm, future_disp_mm = item
+        if not (
+            type(ox) is int
+            and type(oy) is int
+            and abs(ox) <= MAX_COORD_MM
+            and abs(oy) <= MAX_COORD_MM
+            and _is_natural(rad_mm)
+            and _is_natural(future_disp_mm)
+        ):
+            return None
+    return handover_ms - obs.t_ms
+
+
+def _axis_sign(previous: Sequence[Tuple[int, int]], u1: Tuple[int, int], axis: int) -> Optional[int]:
+    """Return constant sign {-1, 0, +1} across previous + u1 on one axis, or None if mixed signs exist."""
+    has_pos = u1[axis] > 0 or any(c[axis] > 0 for c in previous)
+    has_neg = u1[axis] < 0 or any(c[axis] < 0 for c in previous)
+    if has_pos and has_neg:
+        return None
+    return 1 if has_pos else (-1 if has_neg else 0)
+
+
+def _half_interval_upper_u(a_num_um: int, b_num_um: int, dist_um: int, c_t_u: int, s_t_u: int) -> int:
+    """Exact conservative upper bound (in _MICRO scale) on max_{al in [0, T]} (a*cos(al) + b*sin(al))_+.
+
+    Here a = a_num_um / dist_exact, b = b_num_um / dist_exact, with dist_um <= dist_exact < dist_um + 1,
+    and c_t_u / _MICRO <= cos(T), s_t_u / _MICRO >= sin(T) for T in [0, pi/2]. Proved in Wolfram.
+    """
+    if b_num_um <= 0:
+        if a_num_um <= 0:
+            return 0
+        return min(_MICRO, -(-(a_num_um * _MICRO) // dist_um))
+    b_u = min(_MICRO, -(-(b_num_um * _MICRO) // dist_um))
+    b_s_u = -(-(b_u * s_t_u) // _MICRO)
+    if a_num_um <= 0:
+        a_c_u = -(((-a_num_um) * c_t_u) // (dist_um + 1))
+        return max(0, min(_MICRO, a_c_u + b_s_u))
+    a_u = min(_MICRO, -(-(a_num_um * _MICRO) // dist_um))
+    return min(_MICRO, a_u + b_s_u)
+
+
+def _check_directional_pair(
+    z_mm: int,
+    dx: int,
+    dy: int,
+    dist_um: int,
+    pad_um: int,
+    g_ki_um: int,
+    sv: Optional[int],
+    sw: Optional[int],
+    v_tot_um: int,
+    w_tot_urad: int,
+    err_tot_um: int,
+    full_turn: bool,
+    c_t_u: int,
+    s_t_u: int,
+) -> Optional[int]:
+    """Evaluate max(Bound 1, Bound 2) for one (obstacle, disk) pair. Returns surplus_um or None if unsafe."""
+    # Bound 1: Supporting hyperplane + half-interval heading envelope (alpha in [0, Theta_tot])
+    if dist_um == 0 or full_turn:
+        cv_u = _MICRO if sv != 0 else 0
+        cw_u = _MICRO if sw != 0 else 0
+    else:
+        if sv == 0:
+            cv_u = 0
+        elif sv is None:
+            cv_u = _MICRO
+        elif sw is None:
+            # Mixed turning sign: theta can span [-Theta, +Theta], so use |ny| conservatively
+            cv_u = _half_interval_upper_u(sv * dx * 1_000, abs(dy) * 1_000, dist_um, c_t_u, s_t_u)
+        else:
+            cv_u = _half_interval_upper_u(sv * dx * 1_000, sv * sw * dy * 1_000, dist_um, c_t_u, s_t_u)
+
+        if sw == 0:
+            cw_u = 0
+        elif sw is None:
+            cw_u = _MICRO
+        else:
+            sz = 1 if z_mm > 0 else -1
+            cw_u = _half_interval_upper_u(sz * sw * dy * 1_000, -sz * dx * 1_000, dist_um, c_t_u, s_t_u)
+
+    app_v_um = -(-(cv_u * v_tot_um) // _MICRO)
+    app_w_um = -(-(cw_u * abs(z_mm) * w_tot_urad) // (1_000 * _MICRO))
+    dir_ctrl_um = app_v_um + app_w_um
+    dir_need_um = dir_ctrl_um + err_tot_um
+
+    # Bound 2: Exact straight-segment distance minus rotation deviation (eliminates tangent-plane pessimism)
+    b2_valid = sv is not None
+    d_seg_um = dist_um
+    rot_dev_um = 0
+    l_star_um = 0
+    if b2_valid:
+        assert sv is not None
+        dx_um = dx * 1_000
+        dy_um = dy * 1_000
+        l_star_um = min(v_tot_um, max(0, sv * dx_um)) if sv != 0 else 0
+        rem_x_um = dx_um - sv * l_star_um
+        d_seg_um = isqrt(rem_x_um * rem_x_um + dy_um * dy_um)
+        arc_u = min(2 * _MICRO, w_tot_urad)
+        rot_dev_um = -(-(arc_u * v_tot_um) // _MICRO) + -(-(abs(z_mm) * arc_u) // 1_000)
+
+    if g_ki_um >= err_tot_um:
+        lb1_surplus_um = g_ki_um - dir_need_um
+        if b2_valid:
+            lb2_surplus_um = d_seg_um - pad_um - rot_dev_um - err_tot_um
+            surplus_um = max(lb1_surplus_um, lb2_surplus_um)
+        else:
+            surplus_um = lb1_surplus_um
+        return surplus_um if surplus_um >= 0 else None
+
+    # Already inside protection/error margin: allow ONLY strictly non-approaching nominal motion.
+    b2_non_approach = b2_valid and (
+        (l_star_um == 0 and rot_dev_um == 0) or (d_seg_um - rot_dev_um >= dist_um + 1)
+    )
+    if dir_ctrl_um == 0 or b2_non_approach:
+        return g_ki_um
+    return None
+
+
+def _heading_trig_bounds(w_tot_urad: int) -> Tuple[bool, int, int]:
+    """Conservative integer (full_turn, cos_lower_u, sin_upper_u) for |theta| <= w_tot_urad / 1e6."""
+    if w_tot_urad >= _HALF_PI_URAD:
+        return True, 0, _MICRO
+    t_rad = w_tot_urad / _MICRO
+    s_t_u = min(_MICRO, ceil(sin(t_rad) * _MICRO) + (1 if w_tot_urad > 0 else 0))
+    c_t_u = max(0, floor(cos(t_rad) * _MICRO) - (1 if w_tot_urad > 0 else 0))
+    return False, c_t_u, s_t_u
+
+
+def directional_command_safe(
+    obs: object,
+    handover_ms: int,
+    previous: Sequence[Tuple[int, int]],
+    u1: Tuple[int, int],
+) -> Optional[int]:
+    """Check Wolfram/MATLAB-verified max(Bound 1, Bound 2) directional safety per obstacle and disk.
+
+    Bound 1 uses the supporting hyperplane lemma with half-interval heading envelope alpha in [0, Theta_tot].
+    Bound 2 uses exact straight-segment distance minus rotation deviation min(2, Theta_tot)*(V_tot + |z_k|).
+    When an axis has mixed signs across recent tickets (e.g. steering left->0->right without stopping), that
+    axis falls back to its omnidirectional worst-case contribution rather than forcing an unnecessary stop.
+    For obstacles already inside the protection/error margin (g_ki < err_tot), permits ONLY strictly
+    non-approaching nominal motion, enabling safe parallel corridor travel and escape away from rear/side walls.
+
+    Returns minimum directional surplus (um) if safe, else None.
+    """
+    age_ms = _validate_obstacle_view(obs, handover_ms)
+    if age_ms is None:
+        return None
+    assert isinstance(obs, ObstacleView)
+    sv = _axis_sign(previous, u1, 0)
+    sw = _axis_sign(previous, u1, 1)
+
+    bv_um = -(-_axis_travel_bound_um_ms(previous, u1, 0) // 1_000)
+    bw_urad = -(-_axis_travel_bound_um_ms(previous, u1, 1) // 1_000)
+    dv_um = _axis_drift_bound_um(previous, age_ms, 0)
+    dw_urad = _axis_drift_bound_um(previous, age_ms, 1)
+    v_tot_um = dv_um + bv_um
+    w_tot_urad = dw_urad + bw_urad
+    err_tot_um = -(-((age_ms + 600) * E_ERROR_UM_S) // 1_000)
+
+    # 1. Outer observed free-space boundary remains omnidirectional
+    g_free_um = (obs.free_radius_mm - FREE_BOUNDARY_PAD_MM - obs.error_mm) * 1_000
+    iso_tot_um = v_tot_um + -(-(MAX_OFFSET_MM * w_tot_urad) // 1_000) + err_tot_um
+    if iso_tot_um > g_free_um:
+        return None
+    min_surplus_um = g_free_um - iso_tot_um
+
+    # 2. Conservative integer trigonometric envelope on |theta| <= w_tot_urad / 1e6
+    full_turn, c_t_u, s_t_u = _heading_trig_bounds(w_tot_urad)
+
+    # 3. Per-obstacle, per-disk directional approach check
+    for ox, oy, rad_mm, future_disp_mm in obs.obstacles:
+        pad_um = (SURFACE_PAD_MM + rad_mm + future_disp_mm + obs.error_mm) * 1_000
+        for z_mm in DISK_CENTERS_MM:
+            dx = ox - z_mm
+            dy = oy
+            dist_um = isqrt((dx * dx + dy * dy) * _MICRO)
+            g_ki_um = dist_um - pad_um
+            surplus_ki = _check_directional_pair(
+                z_mm, dx, dy, dist_um, pad_um, g_ki_um,
+                sv, sw, v_tot_um, w_tot_urad, err_tot_um, full_turn, c_t_u, s_t_u,
+            )
+            if surplus_ki is None:
+                return None
+            min_surplus_um = min(min_surplus_um, surplus_ki)
+    return min_surplus_um
+
+
+def project_safe_command_directional(
+    mode: str,
+    old_code: Tuple[int, int],
+    request_um: Tuple[int, int],
+    obs: ObstacleView,
+    handover_ms: int,
+    older: Sequence[Tuple[int, int]] = (),
+) -> Optional[Tuple[Tuple[int, int], int]]:
+    """Exact grid minimization under wheel cap and per-obstacle directional_command_safe().
+
+    Precomputes axis tables, prunes provably inactive (obstacle, disk) pairs, sorts active pairs tightest-first
+    for fail-fast rejection, and evaluates candidates sorted by (_tracking_loss, |v|, |w|) so the first safe
+    candidate is guaranteed to match exhaustive search exactly.
+    """
+    if mode not in MODE_LIMITS_UM:
+        raise ValueError(f"Unknown mode: {mode!r}")
+    age_ms = _validate_obstacle_view(obs, handover_ms)
+    if age_ms is None:
+        return None
+    neg_cap, pos_cap, turn_cap = MODE_LIMITS_UM[mode]
+    v_req, w_req = request_um
+    vs = _bounded_axis_choices(v_req, old_code[0], 0, pos_cap if v_req >= 0 else neg_cap)
+    ws = _bounded_axis_choices(w_req, old_code[1], 1, turn_cap)
+    if not vs or not ws:
+        return None
+
+    old_v_amp = _AMP_UM[old_code[0]]
+    old_w_amp = _AMP_UM[old_code[1]]
+    previous = (old_code, *older)
+    left_v, left_w = (-(-_older_excess(previous, axis, OLDER_LEFT_PER_MILLE) // 1_000) for axis in (0, 1))
+    dv_um = _axis_drift_bound_um(previous, age_ms, 0)
+    dw_urad = _axis_drift_bound_um(previous, age_ms, 1)
+    err_tot_um = -(-((age_ms + 600) * E_ERROR_UM_S) // 1_000)
+    g_free_um = (obs.free_radius_mm - FREE_BOUNDARY_PAD_MM - obs.error_mm) * 1_000
+
+    v_info: Dict[int, Tuple[Optional[int], int]] = {}
+    max_v_tot = 0
+    for iv in vs:
+        v_tot = dv_um + -(-_axis_travel_bound_um_ms(previous, (iv, 0), 0) // 1_000)
+        v_info[iv] = (_axis_sign(previous, (iv, 0), 0), v_tot)
+        if v_tot > max_v_tot:
+            max_v_tot = v_tot
+
+    w_info: Dict[int, Tuple[Optional[int], int, bool, int, int]] = {}
+    max_w_tot = 0
+    for iw in ws:
+        w_tot = dw_urad + -(-_axis_travel_bound_um_ms(previous, (0, iw), 1) // 1_000)
+        ft, ct, st = _heading_trig_bounds(w_tot)
+        w_info[iw] = (_axis_sign(previous, (0, iw), 1), w_tot, ft, ct, st)
+        if w_tot > max_w_tot:
+            max_w_tot = w_tot
+
+    iso_max_um = max_v_tot + -(-(MAX_OFFSET_MM * max_w_tot) // 1_000) + err_tot_um
+    active_pairs: list[Tuple[int, int, int, int, int, int]] = []
+    for ox, oy, rad_mm, future_disp_mm in obs.obstacles:
+        pad_um = (SURFACE_PAD_MM + rad_mm + future_disp_mm + obs.error_mm) * 1_000
+        for z_mm in DISK_CENTERS_MM:
+            dx = ox - z_mm
+            dy = oy
+            dist_um = isqrt((dx * dx + dy * dy) * _MICRO)
+            g_ki_um = dist_um - pad_um
+            if g_ki_um < iso_max_um:
+                active_pairs.append((g_ki_um, z_mm, dx, dy, dist_um, pad_um))
+    active_pairs.sort(key=lambda item: item[0])
+
+    feasible_wheel: list[Tuple[Tuple[int, int, int], Tuple[int, int]]] = []
+    for iv in vs:
+        v_peak = max(_AMP_UM[iv], old_v_amp) + left_v
+        _, v_tot = v_info[iv]
+        for iw in ws:
+            if iv == 0 and iw == 0:
+                continue
+            w_peak = max(_AMP_UM[iw], old_w_amp) + left_w
+            if 1_000 * v_peak + HALF_TRACK_MM * w_peak > WHEEL_LIMIT_NM_S:
+                continue
+            _, w_tot, _, _, _ = w_info[iw]
+            if v_tot + -(-(MAX_OFFSET_MM * w_tot) // 1_000) + err_tot_um > g_free_um:
+                continue
+            feasible_wheel.append(((_tracking_loss(request_um, (iv, iw)), abs(iv), abs(iw)), (iv, iw)))
+    feasible_wheel.sort(key=lambda item: item[0])
+
+    for _, cand in feasible_wheel:
+        sv, v_tot = v_info[cand[0]]
+        sw, w_tot, ft, ct, st = w_info[cand[1]]
+        ok = True
+        for g_ki_um, z_mm, dx, dy, dist_um, pad_um in active_pairs:
+            if _check_directional_pair(
+                z_mm, dx, dy, dist_um, pad_um, g_ki_um,
+                sv, sw, v_tot, w_tot, err_tot_um, ft, ct, st,
+            ) is None:
+                ok = False
+                break
+        if ok:
+            exact_surplus = directional_command_safe(obs, handover_ms, previous, cand)
+            assert exact_surplus is not None
+            return cand, exact_surplus
+    return None
+
+
 def compute_surface_gap_um(
     obs: object, handover_ms: int, previous: Sequence[Tuple[int, int]] = (FASTEST_CODE,)
 ) -> Optional[int]:
@@ -352,7 +677,8 @@ class VariableRobustCBFGate:
       external lock confirmation `locked is True` holds.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, directional: bool = False) -> None:
+        self.directional: bool = bool(directional)
         self.mode: Optional[str] = None
         self.epoch: int = 0
         self.last_ms: int = -1
@@ -469,26 +795,42 @@ class VariableRobustCBFGate:
                 or not self.still_since_ms <= view.t_ms <= t_ms):
             return self._refuse("UNKNOWN")
         previous = self.previous or ((0, 0),)
-        g_um = compute_surface_gap_um(view, t_ms + 100, previous)
-        if g_um is None:
-            return self._refuse("UNKNOWN")
-
         old_code = previous[0]
         if any(a * b < 0 for a, b in zip(old_code, target_um)):
             return self._refuse("REVERSAL")
-        if g_um * _MICRO < backup_stop_pm(old_code):
-            return self._refuse("NO_MARGIN")
 
         assert self.mode is not None
-        code = project_safe_command(self.mode, old_code, target_um, g_um, previous[1:])
-        if code is None:
-            return self._refuse("NO_GRID")
-        if receipt is not True:
-            return self._refuse("NO_RECEIPT")
-
-        need_pm = travel_bound_pm(previous, code)
-        assert need_pm <= g_um * _MICRO, f"travel bound violated: {need_pm} > {g_um * _MICRO}"
-        assert backup_stop_pm(code) <= need_pm, "Recursive backup feasibility violated"
+        if self.directional:
+            if _validate_obstacle_view(view, t_ms + 100) is None:
+                return self._refuse("UNKNOWN")
+            # Backup from old_code must remain non-approaching on already-tight obstacles and safe on open ones
+            if old_code != (0, 0) and directional_command_safe(view, t_ms + 100, previous, (0, 0)) is None:
+                return self._refuse("NO_MARGIN")
+            proj = project_safe_command_directional(self.mode, old_code, target_um, view, t_ms + 100, previous[1:])
+            if proj is None:
+                return self._refuse("NO_GRID")
+            code, surplus_um = proj
+            if receipt is not True:
+                return self._refuse("NO_RECEIPT")
+            margin_pm = surplus_um * _MICRO
+            g_out_um = surplus_um
+        else:
+            g_um = compute_surface_gap_um(view, t_ms + 100, previous)
+            if g_um is None:
+                return self._refuse("UNKNOWN")
+            if g_um * _MICRO < backup_stop_pm(old_code):
+                return self._refuse("NO_MARGIN")
+            code_opt = project_safe_command(self.mode, old_code, target_um, g_um, previous[1:])
+            if code_opt is None:
+                return self._refuse("NO_GRID")
+            code = code_opt
+            if receipt is not True:
+                return self._refuse("NO_RECEIPT")
+            need_pm = travel_bound_pm(previous, code)
+            assert need_pm <= g_um * _MICRO, f"travel bound violated: {need_pm} > {g_um * _MICRO}"
+            assert backup_stop_pm(code) <= need_pm, "Recursive backup feasibility violated"
+            margin_pm = g_um * _MICRO - need_pm
+            g_out_um = g_um
 
         self.ticket = CommandTicket(
             epoch=self.epoch,
@@ -496,12 +838,25 @@ class VariableRobustCBFGate:
             switch_ms=t_ms + 100,
             brake_ms=t_ms + 200,
             lock_by_ms=t_ms + 700,
-            margin_pm=g_um * _MICRO - need_pm,
+            margin_pm=margin_pm,
         )
         kept = (code, *previous)
         oldest = kept[HISTORY_TICKETS - 1:]
         if oldest:  # everything beyond the last weight counts as one ticket with the largest speed on each axis
-            kept = (*kept[:HISTORY_TICKETS - 1], (max(abs(c[0]) for c in oldest), max(abs(c[1]) for c in oldest)))
+            merged_axes = []
+            for axis in (0, 1):
+                vals = [c[axis] for c in oldest]
+                amp = max(abs(x) for x in vals)
+                if amp == 0:
+                    merged_axes.append(0)
+                elif all(x >= 0 for x in vals):
+                    merged_axes.append(amp)
+                elif all(x <= 0 for x in vals):
+                    merged_axes.append(-amp)
+                else:
+                    # Mixed signs in merged tail: oppose newest sign so _axis_sign() conservatively sees None
+                    merged_axes.append(-amp if code[axis] >= 0 else amp)
+            kept = (*kept[:HISTORY_TICKETS - 1], (merged_axes[0], merged_axes[1]))
         self.previous = kept
         self.state = "RUN"
-        return Decision(kind="ACCEPT", reason="EXACT", code=code, surplus_um=g_um)
+        return Decision(kind="ACCEPT", reason="EXACT", code=code, surplus_um=g_out_um)

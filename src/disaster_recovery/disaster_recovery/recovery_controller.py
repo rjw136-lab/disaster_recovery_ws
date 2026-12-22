@@ -201,6 +201,7 @@ class RecoveryController(Node):
         self.declare_parameter('astar_max_expansions_total', 24000)
         self.declare_parameter('astar_max_expansions_per_tick', 0)  # deterministic mode only, 0 = no cap
         self.declare_parameter('enable_variable_robust_cbf', False)  # last filter of recovery commands (#111)
+        self.declare_parameter('variable_robust_cbf_directional', False)  # per-obstacle directional bound
 
     def _read_parameters(self):
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
@@ -270,6 +271,9 @@ class RecoveryController(Node):
         self.astar_max_expansions_per_tick = int(self.get_parameter('astar_max_expansions_per_tick').value)
         self.enable_cbf_safety_shield = bool(self.get_parameter('enable_cbf_safety_shield').value)
         self.enable_variable_robust_cbf = bool(self.get_parameter('enable_variable_robust_cbf').value)
+        self.variable_robust_cbf_directional = bool(
+            self.get_parameter('variable_robust_cbf_directional').value
+        )
         self.cbf_inner_loop_hz = float(self.get_parameter('cbf_inner_loop_hz').value)
         self.cbf_front_offset_m = float(self.get_parameter('cbf_front_offset_m').value)
         self.cbf_rear_offset_m = float(self.get_parameter('cbf_rear_offset_m').value)
@@ -337,7 +341,7 @@ class RecoveryController(Node):
         if self.enable_variable_robust_cbf:
             if round(1000.0 / self.cbf_inner_loop_hz) != PERIOD_MS:
                 raise ValueError(f"enable_variable_robust_cbf needs cbf_inner_loop_hz 10, not {self.cbf_inner_loop_hz}")
-            self.cbf_output = RobustCbfOutput()
+            self.cbf_output = RobustCbfOutput(directional=self.variable_robust_cbf_directional)
         # Initialize TD3 Local Avoidance Policy (Layer 2) — skipped for proposed / proposed_rl
         if self.enable_td3_avoidance and self.recovery_strategy not in ('proposed', 'proposed_rl'):
             model_path = self.td3_model_path
@@ -3287,7 +3291,7 @@ class RecoveryController(Node):
                 dx, dy = t.x - self.current_x, t.y - self.current_y
                 movers.append((c * dx + s * dy, c * dy - s * dx, c * t.vx + s * t.vy, c * t.vy - s * t.vx, t.radius))
         return obstacle_view(output.slot_ms - max(0, age_ms), self.latest_raw_ranges, self.latest_scan_angle_min,
-                             increment, DEFAULT_LIDAR_OFFSET_X, movers)
+                             increment, DEFAULT_LIDAR_OFFSET_X, movers, directional=output.directional)
 
     def publish_cmd_vel_safe(self, cmd: Any) -> bool:
         """Publish cmd_vel. With the robust CBF on, a recovery command is only requested here: what it accepts goes out
