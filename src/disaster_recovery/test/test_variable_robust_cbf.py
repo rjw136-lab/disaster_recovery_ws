@@ -8,6 +8,7 @@ Verifies:
 5. Fail-closed rejection on stale/missing/uncertified views, reversals, clock regressions, and deadline misses.
 6. The strengthened bound covers command updates that are interrupted while the speed changes, also across tickets
    (#110): checked against a 1 ms actuator simulation, including the real gate.
+7. An older view costs the way that the released commands can have driven since then, not a fixed speed (#111).
 """
 
 from __future__ import annotations
@@ -18,12 +19,14 @@ from typing import List, Sequence, Set, Tuple
 
 from disaster_recovery.variable_robust_cbf import (
     HISTORY_TICKETS,
+    MAX_OBS_AGE_MS,
     MODE_LIMITS_UM,
     ObstacleView,
     VariableRobustCBFGate,
     backup_stop_pm,
     candidate_b_pm,
     compute_surface_gap_um,
+    drift_bound_um,
     project_safe_command,
     tightened_b_prime_pm,
     travel_bound_pm,
@@ -100,7 +103,8 @@ def test_fail_closed_on_stale_view_reversal_clock_fault_and_invalid_inputs() -> 
     g_fresh = compute_surface_gap_um(ObstacleView(0, 1000, ((500, 0, 100, 0),), error_mm=0), handover_ms=0)
     g_aged = compute_surface_gap_um(ObstacleView(0, 1000, ((500, 0, 100, 0),), error_mm=0), handover_ms=100)
     assert g_fresh is not None and g_aged is not None and g_aged < g_fresh
-    assert compute_surface_gap_um(ObstacleView(0, 1000, (), error_mm=0), handover_ms=201) is None
+    assert compute_surface_gap_um(ObstacleView(0, 1000, (), error_mm=0), handover_ms=MAX_OBS_AGE_MS) is not None
+    assert compute_surface_gap_um(ObstacleView(0, 1000, (), error_mm=0), handover_ms=MAX_OBS_AGE_MS + 1) is None
 
     # Uncertified / incomplete views
     for bad_view in (None, _clear_view(0, complete=False), _clear_view(0, certified=False), _clear_view(1)):
@@ -217,8 +221,9 @@ def test_320_preregistered_seeds_match_independent_brute_force() -> None:
     assert total == 320
 
 
-def _axis_travel(targets: Sequence[float], held: Set[int], delay_ms: int) -> float:
-    """Travel of one axis from the switch to the newest target until standstill, simulated in 1 ms steps.
+def _axis_travel(targets: Sequence[float], held: Set[int], delay_ms: int, seen_ms: int = 0) -> float:
+    """Travel of one axis from the switch to the newest target until standstill, simulated in 1 ms steps. With seen_ms
+    the way in the last seen_ms before that switch is included.
 
     targets[0] has been reached. Every 100 ms the next target takes over: delay, then an 80 ms linear ramp. After the
     last sample the backup waits 20 ms and ramps to zero in 250 ms. In a held millisecond (counted from the first
@@ -239,7 +244,7 @@ def _axis_travel(targets: Sequence[float], held: Set[int], delay_ms: int) -> flo
                     start = r if left == ramp else start
                     left -= 1
                     r = target + (start - target) * left / ramp
-            if k >= len(phases) - 2:
+            if t >= 100 * (len(phases) - 2) - seen_ms:
                 travel += (abs(before) + abs(r)) / 2
             t += 1
     assert r == 0.0
@@ -336,3 +341,37 @@ def test_long_history_is_merged_without_losing_the_fastest_target() -> None:
     assert len(gate.previous) == HISTORY_TICKETS
     assert gate.previous[-1] == (15, 0)
     assert travel_bound_pm(gate.previous, (2, 0)) > tightened_b_prime_pm((2, 0), (2, 0))
+
+
+def test_older_view_costs_what_the_robot_can_have_driven_since() -> None:
+    """At rest only the error speed counts, and after a slow-down the older, higher speed does."""
+    assert drift_bound_um(((0, 0),), 200) == 4_000
+    assert abs(drift_bound_um(((15, 0), (15, 0), (15, 0)), 250) - (250 * 150 + 5_000)) <= 1
+    assert drift_bound_um(((1, 0), (15, 0), (15, 0)), 100) == drift_bound_um(((15, 0), (15, 0)), 100)
+    rng = random.Random(20261223)
+    cases = [([(15, 55)] * 6, [200], 300)]      # steady speed: the bound has to be reached
+    for _ in range(300):
+        codes = [(rng.choice((0, rng.randint(0, 15))), rng.choice((0, rng.randint(0, 55)))) for _ in range(6)]
+        parts = [rng.randint(0, 80) for _ in range(5)]
+        parts = [part * min(200, sum(parts)) // max(1, sum(parts)) for part in parts]
+        cases.append((codes, parts, rng.randint(1, 400)))
+    used = []
+    for codes, parts, age in cases:
+        way = sum(scale * _axis_travel([c[axis] / 100 for c in codes], _holds(5, *parts), 20, age)
+                  for axis, scale in ((0, 1.0), (1, 0.06))) + 0.02 * (600 + age)
+        previous = codes[-2::-1]
+        allowed = drift_bound_um(previous, age) / 1e3 + travel_bound_pm(previous, codes[-1]) / 1e9
+        assert way <= allowed + 1e-6, (codes, parts, age, way, allowed)
+        used.append(way / allowed)
+    assert used[0] > 0.999
+
+
+def test_view_from_before_the_standstill_is_not_used() -> None:
+    """The robot may still have been rolling when that scan was taken."""
+    gate = VariableRobustCBFGate()
+    assert gate.arm(900, 1, "auto", True, still_since_ms=901) is False
+    assert gate.arm(900, 1, "auto", True, still_since_ms=800) is True
+    gate.push("auto", 1, 900, 0.10, 0.0)
+    assert gate.tick(900, _clear_view(799), 0).reason == "UNKNOWN"
+    gate.push("auto", 1, 1000, 0.10, 0.0)
+    assert gate.tick(1000, _clear_view(800), 0).kind == "ACCEPT"

@@ -52,7 +52,6 @@ _E_NM_S = E_ERROR_UM_S * 1_000
 # Wheel linear-speed cap: (252 - 18) mm/s = 234 mm/s = 234_000_000 nm/s (half-track = 80 mm)
 WHEEL_LIMIT_NM_S = (252 - 18) * _MICRO
 HALF_TRACK_MM = 80
-STALE_ROBOT_SPEED_UM_PER_MS = 320  # conservative 0.32 m/s = 320 um/ms max speed during obs age
 
 # Mode limits in micro-SI: (max_reverse_v, max_forward_v, max_abs_w)
 MODE_LIMITS_UM: Dict[str, Tuple[int, int, int]] = {
@@ -66,9 +65,11 @@ MAX_STEP_DELTA_UM = (80_000, 320_000)  # (0.08 m/s, 0.32 rad/s) per 100 ms sampl
 OLDER_TRAVEL_MS = (285, 164, 50, 12, 3, 3)
 OLDER_LEFT_PER_MILLE = (1000, 1000, 579, 153, 32, 6)
 HISTORY_TICKETS = len(OLDER_TRAVEL_MS) + 1
-MAX_OBS_AGE_MS = 200
+# One turn of the LDS-01 (200 ms), the wait for its next scan (200) and for the switch (100), with some slack (#111)
+MAX_OBS_AGE_MS = 600
 MAX_OBSTACLES = 64
 MAX_COORD_MM = 100_000_000
+FASTEST_CODE = (22, 160)  # stands for an unknown history
 
 
 def _is_natural(x: object) -> bool:
@@ -146,6 +147,21 @@ def travel_bound_pm(previous: Sequence[Tuple[int, int]], u1: Tuple[int, int]) ->
         one = _axis_ticket_um_ms(_AMP_UM[previous[0][axis]], _AMP_UM[u1[axis]])
         total += nm * (one + _older_excess(previous, axis, OLDER_TRAVEL_MS))
     return total
+
+
+def drift_bound_um(previous: Sequence[Tuple[int, int]], age_ms: int) -> int:
+    """Largest travel (um) of a disk centre in the last age_ms before a switch, after the tickets `previous` (newest
+    first). In every sample the speed stays between the target of that sample and what older targets have left at its
+    start, so the larger of the two counts for the whole sample (#111)."""
+    total = E_ERROR_UM_S * 1_000 * age_ms
+    for i in range(-(-age_ms // 100)):
+        ms = min(100, age_ms - 100 * i)
+        target = previous[min(i, len(previous) - 1)]
+        older = previous[i + 1:] or previous[-1:]
+        for axis, nm in enumerate((1_000, MAX_OFFSET_MM)):
+            left = _AMP_UM[older[0][axis]] - (-_older_excess(older, axis, OLDER_LEFT_PER_MILLE) // 1_000)
+            total += ms * nm * max(_AMP_UM[target[axis]], left)
+    return -(-total // _MICRO)
 
 
 def tightened_b_prime_pm(u0: Tuple[int, int], u1: Tuple[int, int]) -> int:
@@ -267,8 +283,10 @@ class ObstacleView:
     certified: bool = True
 
 
-def compute_surface_gap_um(obs: object, handover_ms: int) -> Optional[int]:
-    """Lower bound on actual surface gap (um) at handover_ms; None if uncertified or stale."""
+def compute_surface_gap_um(
+    obs: object, handover_ms: int, previous: Sequence[Tuple[int, int]] = (FASTEST_CODE,)
+) -> Optional[int]:
+    """Lower bound on the surface gap (um) at handover_ms after the tickets `previous`; None if uncertified or stale."""
     if (
         type(obs) is not ObstacleView
         or not _is_natural(handover_ms)
@@ -301,7 +319,7 @@ def compute_surface_gap_um(obs: object, handover_ms: int) -> Optional[int]:
             dist_um = isqrt(((ox - z_mm) ** 2 + oy * oy) * _MICRO)
             g_um = min(g_um, dist_um - (SURFACE_PAD_MM + rad_mm + future_disp_mm) * 1_000)
     age_ms = handover_ms - obs.t_ms
-    return g_um - 1_000 * obs.error_mm - STALE_ROBOT_SPEED_UM_PER_MS * age_ms
+    return g_um - 1_000 * obs.error_mm - drift_bound_um(previous, age_ms)
 
 
 @dataclass(frozen=True)
@@ -340,6 +358,7 @@ class VariableRobustCBFGate:
         self.last_ms: int = -1
         self.rx_ms: int = -1
         self.release_ms: int = -1
+        self.still_since_ms: int = 0
         self.pending_um: Optional[Tuple[int, int]] = None
         self.ticket: Optional[CommandTicket] = None
         self.previous: Tuple[Tuple[int, int], ...] = ()  # accepted since arming, newest first
@@ -347,12 +366,15 @@ class VariableRobustCBFGate:
         self.lock_until_ms: int = 0
         self.block_reason: str = ""
 
-    def arm(self, t_ms: int, epoch: int, mode: str, locked: bool) -> bool:
+    def arm(self, t_ms: int, epoch: int, mode: str, locked: bool, still_since_ms: Optional[int] = None) -> bool:
+        """locked: the robot is confirmed to stand still, and has done so since still_since_ms (default: t_ms). Older
+        views are not used, because the way that the robot has driven after them is unknown."""
         if (
             type(mode) is not str
             or mode not in MODE_LIMITS_UM
             or locked is not True
             or not _is_natural(t_ms)
+            or not (still_since_ms is None or (_is_natural(still_since_ms) and still_since_ms <= t_ms))
             or not _is_natural(epoch)
             or epoch <= self.epoch
             or t_ms < max(self.last_ms, self.lock_until_ms)
@@ -362,6 +384,7 @@ class VariableRobustCBFGate:
         self.mode = mode
         self.epoch = epoch
         self.last_ms = t_ms
+        self.still_since_ms = t_ms if still_since_ms is None else still_since_ms
         self.release_ms = -1
         self.rx_ms = -1
         self.pending_um = None
@@ -408,6 +431,11 @@ class VariableRobustCBFGate:
         kind = "FAULT" if fault else ("BACKUP" if self.ticket is not None else "WAIT")
         return Decision(kind=kind, reason=reason)
 
+    def stop(self) -> None:
+        """The caller stops the robot itself: whatever was accepted is void, and only a new arm() allows motion."""
+        self._refuse("STOP")
+        self.state = "BRAKE"
+
     def tick(
         self,
         t_ms: int,
@@ -437,13 +465,14 @@ class VariableRobustCBFGate:
         target_um = self.pending_um
         self.pending_um = None
 
-        if type(view) is not ObstacleView or not _is_natural(view.t_ms) or view.t_ms > t_ms:
+        if (type(view) is not ObstacleView or not _is_natural(view.t_ms)
+                or not self.still_since_ms <= view.t_ms <= t_ms):
             return self._refuse("UNKNOWN")
-        g_um = compute_surface_gap_um(view, handover_ms=t_ms + 100)
+        previous = self.previous or ((0, 0),)
+        g_um = compute_surface_gap_um(view, t_ms + 100, previous)
         if g_um is None:
             return self._refuse("UNKNOWN")
 
-        previous = self.previous or ((0, 0),)
         old_code = previous[0]
         if any(a * b < 0 for a, b in zip(old_code, target_um)):
             return self._refuse("REVERSAL")
