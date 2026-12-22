@@ -1,19 +1,27 @@
 """Deterministic Variable-Command Robust CBF Predictive Safety Filter.
 
 Pure-memory integer-arithmetic implementation (no ROS, hardware I/O, or wall-clock reads).
-Implements the four-way verified (MATLAB R2025b, Wolfram Language Resolve[ForAll],
-SymPy, SciPy) tightened worst-case travel bound:
+A command u1 is accepted only if the worst-case travel from its switch to standstill fits into the gap g:
 
-    B'(u0, u1) = 0.04 * s(u0) + 0.185 * s(u1) + 0.22 * M(u0, u1) + 0.60 * E <= g,
+    sum over both axes of max(0.04 a + 0.185 b + 0.22 max(a, b), 0.365 a + 0.023 b) + older + 0.60 * E <= g,
 
-where:
+    a = |target of the previous ticket|, b = |target of u1|, turning weighted by r = 60 mm,
+    older = 0.285 (p2 - a) + 0.164 (p3 - p2) + 0.050 (p4 - p3) + 0.012 (p5 - p4) + 0.003 (p6 - p5) + ...,
+    pj = largest |target| of the last j tickets before u1.
+
+Why the previous target is not enough (#110): a hold of 80 ms keeps a ramp from starting before the next ticket
+takes over or the backup brakes. The robot then still has the speed of an older ticket. The former bound
+B'(u0, u1) = 0.04 s(u0) + 0.185 s(u1) + 0.22 M(u0, u1) + 0.60 E assumed that u0 had been reached and allowed
+12.3 mm where 35.0 mm can be needed. At steady or rising speed both bounds are equal.
+Checked with Wolfram (exact), a MATLAB actuator simulation and the tests of this module. Model:
     - Enclosing disk centers on TurtleBot3 Burger: z in {-60 mm, +20 mm} => r = 60 mm,
       disk radius R_c = 98 mm, protection margin d_prot = 40 mm (R_c + d_prot = 138 mm).
     - s(v, w) = |v| + r * |w|, M(u0, u1) = max(|v0|, |v1|) + r * max(|w0|, |w1|).
     - Per-axis reference ramps of 80 ms with independent delays in [0, 20] ms over
-      100 ms sample period; shared freezes <= 200 ms; backup from u1 waits <= 20 ms,
-      ramps linearly to 0 in [200, 250] ms, settles <= 30 ms into permanent lock.
-    - Recursive backup feasibility: D0_clean(u0, u1) + D_bk(u1) <= B'(u0, u1) <= g.
+      100 ms sample period; shared freezes <= 200 ms in the 600 ms after every switch, at any time and
+      whether or not the sample clock runs on; backup waits <= 20 ms, ramps linearly to 0 in [200, 250] ms,
+      settles <= 30 ms into permanent lock.
+    - The bound covers the backup, so braking at the end of any sample stays within the gap that was checked.
 
 All units are exact integers:
     - Distance inputs: mm; surface gap outputs: um (micrometres); travel bounds: pm (picometres).
@@ -27,7 +35,7 @@ from fractions import Fraction
 from functools import lru_cache
 from math import ceil, isfinite, isqrt
 from struct import pack, unpack
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 _MICRO = 1_000_000
 MAX_OFFSET_MM = 60  # max(|-60 mm|, |+20 mm|)
@@ -52,6 +60,12 @@ MODE_LIMITS_UM: Dict[str, Tuple[int, int, int]] = {
     "auto": (80_000, 150_000, 550_000),
 }
 MAX_STEP_DELTA_UM = (80_000, 320_000)  # (0.08 m/s, 0.32 rad/s) per 100 ms sample
+# Speed that only a target j = 2, 3, ... tickets back had, compared with every newer one: longest time (ms) it can add
+# to the travel after a switch, and the part (per mille) of it that can be left at the switch. The last value also
+# holds for all older tickets.
+OLDER_TRAVEL_MS = (285, 164, 50, 12, 3, 3)
+OLDER_LEFT_PER_MILLE = (1000, 1000, 579, 153, 32, 6)
+HISTORY_TICKETS = len(OLDER_TRAVEL_MS) + 1
 MAX_OBS_AGE_MS = 200
 MAX_OBSTACLES = 64
 MAX_COORD_MM = 100_000_000
@@ -108,8 +122,34 @@ def _axis_max_norm_nm_s(u0: Tuple[int, int], u1: Tuple[int, int]) -> int:
     return 1_000 * v_peak + MAX_OFFSET_MM * w_peak
 
 
+def _older_excess(previous: Sequence[Tuple[int, int]], axis: int, weights: Tuple[int, ...]) -> int:
+    """Sum of weight times the micro-SI speed by which each older target tops all newer ones (newest first)."""
+    peak = _AMP_UM[previous[0][axis]]
+    total = 0
+    for j, code in enumerate(previous[1:]):
+        amp = _AMP_UM[code[axis]]
+        if amp > peak:
+            total += weights[min(j, len(weights) - 1)] * (amp - peak)
+            peak = amp
+    return total
+
+
+def _axis_ticket_um_ms(a: int, b: int) -> int:
+    """One axis, one ticket: travel (um) from the switch a -> b to standstill for micro-SI speeds a and b."""
+    return max(40 * a + 185 * b + 220 * max(a, b), 365 * a + 23 * b)
+
+
+def travel_bound_pm(previous: Sequence[Tuple[int, int]], u1: Tuple[int, int]) -> int:
+    """Worst-case travel (pm) from the switch to u1 until standstill after the tickets `previous`, newest first."""
+    total = 600 * _E_NM_S
+    for axis, nm in enumerate((1_000, MAX_OFFSET_MM)):
+        one = _axis_ticket_um_ms(_AMP_UM[previous[0][axis]], _AMP_UM[u1[axis]])
+        total += nm * (one + _older_excess(previous, axis, OLDER_TRAVEL_MS))
+    return total
+
+
 def tightened_b_prime_pm(u0: Tuple[int, int], u1: Tuple[int, int]) -> int:
-    """Tightened travel upper bound B'(u0, u1) in picometres (exact integer arithmetic).
+    """Former bound B'(u0, u1) in picometres, valid only if u0 has been reached (for comparison/audits).
 
     B'(u0, u1) = 0.04*s(u0) + 0.185*s(u1) + 0.22*M(u0, u1) + 0.60*E.
     """
@@ -131,7 +171,7 @@ def candidate_b_pm(u0: Tuple[int, int], u1: Tuple[int, int]) -> int:
 
 
 def backup_stop_pm(u: Tuple[int, int]) -> int:
-    """Worst-case braking backup distance from u (including full 200 ms freeze) in picometres.
+    """Worst-case braking backup distance from a reached u (including full 200 ms freeze) in picometres.
 
     D_bk(u) = 0.345*s(u) + 0.50*E for u != (0, 0), else 0 (already permanently locked).
     """
@@ -167,8 +207,9 @@ def project_safe_command(
     old_code: Tuple[int, int],
     request_um: Tuple[int, int],
     gap_um: int,
+    older: Sequence[Tuple[int, int]] = (),
 ) -> Optional[Tuple[int, int]]:
-    """Exact grid minimization subject to wheel cap and tightened_b_prime_pm(old, u) <= gap_pm."""
+    """Exact grid minimization subject to wheel cap and travel_bound_pm((old, *older), u) <= gap_pm."""
     if mode not in MODE_LIMITS_UM:
         raise ValueError(f"Unknown mode: {mode!r}")
     neg_cap, pos_cap, turn_cap = MODE_LIMITS_UM[mode]
@@ -187,15 +228,17 @@ def project_safe_command(
     hi_w = len(ws) - 1
     old_v_amp = _AMP_UM[old_code[0]]
     old_w_amp = _AMP_UM[old_code[1]]
+    previous = (old_code, *older)
+    left_v, left_w = (-(-_older_excess(previous, axis, OLDER_LEFT_PER_MILLE) // 1_000) for axis in (0, 1))
 
     for iv in vs:
-        v_peak = max(_AMP_UM[iv], old_v_amp)
+        v_peak = max(_AMP_UM[iv], old_v_amp) + left_v
         while hi_w >= 0:
             iw = ws[hi_w]
-            w_peak = max(_AMP_UM[iw], old_w_amp)
+            w_peak = max(_AMP_UM[iw], old_w_amp) + left_w
             if (
                 1_000 * v_peak + HALF_TRACK_MM * w_peak <= WHEEL_LIMIT_NM_S
-                and tightened_b_prime_pm(old_code, (iv, iw)) <= gap_pm
+                and travel_bound_pm(previous, (iv, iw)) <= gap_pm
             ):
                 break
             hi_w -= 1
@@ -281,7 +324,7 @@ class CommandTicket:
 
 
 class VariableRobustCBFGate:
-    """Single-writer 100 ms predictive safety gate enforcing B'(u0, u1) <= g.
+    """Single-writer 100 ms predictive safety gate enforcing travel_bound_pm(previous tickets, u1) <= g.
 
     Re-arming boundary invariant:
       A ticket issued at tick t activates at switch_ms = t + 100 and is guaranteed
@@ -299,6 +342,7 @@ class VariableRobustCBFGate:
         self.release_ms: int = -1
         self.pending_um: Optional[Tuple[int, int]] = None
         self.ticket: Optional[CommandTicket] = None
+        self.previous: Tuple[Tuple[int, int], ...] = ()  # accepted since arming, newest first
         self.state: str = "LOCKED"
         self.lock_until_ms: int = 0
         self.block_reason: str = ""
@@ -322,6 +366,7 @@ class VariableRobustCBFGate:
         self.rx_ms = -1
         self.pending_um = None
         self.ticket = None
+        self.previous = ()
         self.state = "READY"
         self.block_reason = ""
         return True
@@ -398,22 +443,23 @@ class VariableRobustCBFGate:
         if g_um is None:
             return self._refuse("UNKNOWN")
 
-        old_code = self.ticket.code if self.ticket is not None else (0, 0)
+        previous = self.previous or ((0, 0),)
+        old_code = previous[0]
         if any(a * b < 0 for a, b in zip(old_code, target_um)):
             return self._refuse("REVERSAL")
         if g_um * _MICRO < backup_stop_pm(old_code):
             return self._refuse("NO_MARGIN")
 
         assert self.mode is not None
-        code = project_safe_command(self.mode, old_code, target_um, g_um)
+        code = project_safe_command(self.mode, old_code, target_um, g_um, previous[1:])
         if code is None:
             return self._refuse("NO_GRID")
         if receipt is not True:
             return self._refuse("NO_RECEIPT")
 
-        bp_pm = tightened_b_prime_pm(old_code, code)
-        assert bp_pm <= g_um * _MICRO, f"B' invariant violated: {bp_pm} > {g_um * _MICRO}"
-        assert backup_stop_pm(code) <= bp_pm, "Recursive backup feasibility violated"
+        need_pm = travel_bound_pm(previous, code)
+        assert need_pm <= g_um * _MICRO, f"travel bound violated: {need_pm} > {g_um * _MICRO}"
+        assert backup_stop_pm(code) <= need_pm, "Recursive backup feasibility violated"
 
         self.ticket = CommandTicket(
             epoch=self.epoch,
@@ -421,7 +467,12 @@ class VariableRobustCBFGate:
             switch_ms=t_ms + 100,
             brake_ms=t_ms + 200,
             lock_by_ms=t_ms + 700,
-            margin_pm=g_um * _MICRO - bp_pm,
+            margin_pm=g_um * _MICRO - need_pm,
         )
+        kept = (code, *previous)
+        oldest = kept[HISTORY_TICKETS - 1:]
+        if oldest:  # everything beyond the last weight counts as one ticket with the largest speed on each axis
+            kept = (*kept[:HISTORY_TICKETS - 1], (max(abs(c[0]) for c in oldest), max(abs(c[1]) for c in oldest)))
+        self.previous = kept
         self.state = "RUN"
         return Decision(kind="ACCEPT", reason="EXACT", code=code, surplus_um=g_um)
