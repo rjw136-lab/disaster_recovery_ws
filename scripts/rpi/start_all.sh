@@ -17,7 +17,7 @@ if [ "${ROS_TAILSCALE:-}" = "1" ]; then
 fi
 
 # 기존 프로세스 정리
-pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
+pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
 sleep 1
 
 echo "============================================================"
@@ -166,7 +166,7 @@ echo "============================================================"
 cleanup() {
     echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
     kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
-    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
+    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
     echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
     exit 0
 }

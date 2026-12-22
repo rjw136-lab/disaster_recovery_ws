@@ -94,6 +94,18 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    # A process of its own, started again if it dies: stops the wheels when their commander was killed or hangs
+    cmd_vel_watchdog_node = Node(
+        package='disaster_recovery',
+        executable='cmd_vel_watchdog',
+        name='cmd_vel_watchdog',
+        output='screen',
+        parameters=[param_file],
+        respawn=True,
+        respawn_delay=1.0,
+        emulate_tty=True,
+    )
+
     gas_sensor_node = Node(
         package='disaster_recovery',
         executable='gas_sensor_node',
@@ -138,6 +150,7 @@ def generate_launch_description():
         onboard_yolo_model_dir_arg,
         recovery_controller_node,
         aruco_docking_node,
+        cmd_vel_watchdog_node,
         gas_sensor_node,
         blackbox_node,
         audio_node,
