@@ -1194,7 +1194,7 @@ class RecoveryController(Node):
 
         # 1. Local occupancy grid check: reject if segment exits bounds or any cell/8-neighbor has occ >= 0.35
         grid_observed = has_grid
-        if has_grid:
+        if has_grid and lp is not None:
             grid = lp.grid
             steps = max(3, int(math.ceil(dist / max(0.02, 0.5 * grid.res))))
             for s in range(1, steps + 1):
@@ -1497,11 +1497,15 @@ class RecoveryController(Node):
                     pre_corr = KeyframeScanOdometryCorrector()
                     self._pre_disconnect_corrector = pre_corr
                 old_corr = (self.corr_x, self.corr_y, self.corr_th)
+                # Every beam, not the [::2] subset: at half density distant walls lose their surface normals
+                full_mask = (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= 3.5) & np.isfinite(eff_ranges)
+                full_r = eff_ranges[full_mask]
+                full_a = norm_angles[full_mask]
                 ex, ey, eth, updated = pre_corr.update(
                     self.raw_odom_x,
                     self.raw_odom_y,
                     self.raw_odom_theta,
-                    cur_pts,
+                    np.column_stack((full_r * np.cos(full_a), full_r * np.sin(full_a))),
                     spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
                 )
                 if updated:
@@ -1513,8 +1517,9 @@ class RecoveryController(Node):
                     self.current_theta = eth
                     self.latest_scan_pose = (ex, ey, eth)
                     new_corr = (self.corr_x, self.corr_y, self.corr_th)
-                    if getattr(self, "dynamic_tracker", None) is not None:
-                        self.dynamic_tracker.sync_icp_correction(old_corr, new_corr)
+                    tracker = getattr(self, "dynamic_tracker", None)
+                    if tracker is not None:
+                        tracker.sync_icp_correction(old_corr, new_corr)
                     sem_cache = getattr(self, "semantic_cache", None)
                     if sem_cache is not None:
                         sem_cache.sync_icp_correction(old_corr, new_corr)

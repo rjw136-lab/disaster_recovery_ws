@@ -147,6 +147,11 @@ def estimate_scan_velocity_icp(
     return v_est, w_est, False
 
 
+_PL_ICP_MAX_POINTS = 180        # points per scan used by the matcher
+_PL_ICP_MIN_POINTS = 25         # inliers (and reference normals) needed to trust a match
+_MAX_KEYFRAME_TRAVEL_M = 0.65   # wheel travel after which an unmatched keyframe is given up
+
+
 def _wrap_angle(angle: float) -> float:
     return math.atan2(math.sin(angle), math.cos(angle))
 
@@ -188,6 +193,33 @@ def _estimate_scan_normals(
     return pts_v, normals
 
 
+def _uniform_subsample(pts: np.ndarray, max_points: int) -> np.ndarray:
+    """Keep at most max_points points, spread evenly over the whole scan (no bearing sector is cut off)."""
+    if max_points <= 0 or len(pts) <= max_points:
+        return pts
+    return pts[np.linspace(0, len(pts) - 1, max_points).round().astype(int)]
+
+
+def _compact_object_weights(pts: np.ndarray, gap_m: float = 0.18, max_size_m: float = 0.70) -> np.ndarray:
+    """Weight each point so that a small isolated object counts as one point in total.
+
+    One scan cannot tell a passing leg or box from robot slip: both look like relative motion. Long
+    surfaces (walls) keep full weight, so a small mover can no longer outvote them. `pts` must be in beam
+    order; objects are runs of neighbouring points no more than gap_m apart, also across the scan seam.
+    """
+    step = pts - np.roll(pts, 1, axis=0)
+    starts = np.flatnonzero(np.hypot(step[:, 0], step[:, 1]) > gap_m)
+    if len(starts) == 0:
+        return np.ones(len(pts), dtype=np.float64)
+    first = int(starts[0])
+    rolled = np.roll(pts, -first, axis=0)
+    starts = starts - first
+    counts = np.diff(np.append(starts, len(pts)))
+    span = np.maximum.reduceat(rolled, starts, axis=0) - np.minimum.reduceat(rolled, starts, axis=0)
+    weights = np.where(np.hypot(span[:, 0], span[:, 1]) <= max_size_m, 1.0 / counts, 1.0)
+    return np.roll(np.repeat(weights, counts), first)
+
+
 def pl_icp_se2_map(
     src_pts: Optional[np.ndarray],
     dst_pts: Optional[np.ndarray],
@@ -199,21 +231,22 @@ def pl_icp_se2_map(
     huber_delta_m: float = 0.03,
     prior_trans_weight: float = 1.5,
     prior_yaw_weight: float = 0.05,
-    min_inliers: int = 25,
+    min_inliers: int = _PL_ICP_MIN_POINTS,
     min_inlier_ratio: float = 0.45,
     max_final_err_m: float = 0.06,
     max_trans_innovation_m: float = 0.45,
     max_yaw_innovation_rad: float = 0.85,
-    max_points: int = 180,
+    max_points: int = _PL_ICP_MAX_POINTS,
 ) -> Tuple[float, float, float, bool, dict]:
     """Iterative 2D SE(2) Point-to-Line ICP with MAP prior toward wheel odometry.
 
-    Aligns `src_pts` (current body frame) onto `dst_pts` (keyframe body frame).
+    Aligns `src_pts` (current body frame) onto `dst_pts` (keyframe body frame). Both must be in beam order.
     - `odom_prior`: wheel-odometry displacement in keyframe frame (regularizes
       unobservable 1D corridor axes against longitudinal sliding).
     - `initial_guess`: warm-start SE(2) pose in keyframe frame (defaults to `odom_prior`).
       When initial alignment is poor, tries coarse yaw offsets around `initial_guess`
       to recover from abrupt wheel slip / rotational spin.
+    - Small isolated objects are down-weighted (`_compact_object_weights`) because they may be moving.
     """
     dx_pr, dy_pr, dth_pr = float(odom_prior[0]), float(odom_prior[1]), _wrap_angle(float(odom_prior[2]))
     if initial_guess is None:
@@ -242,10 +275,9 @@ def pl_icp_se2_map(
     ):
         return dx_init, dy_init, dth_init, False, empty_stats
 
-    if max_points > 0 and len(src) > max_points:
-        src = src[:: max(1, len(src) // max_points)][:max_points]
-    if max_points > 0 and len(dst) > max_points:
-        dst = dst[:: max(1, len(dst) // max_points)][:max_points]
+    src = _uniform_subsample(src, max_points)
+    dst = _uniform_subsample(dst, max_points)
+    object_weights = _compact_object_weights(src)
 
     ref_pts, ref_normals = _estimate_scan_normals(dst)
     if len(ref_pts) < min_inliers:
@@ -284,7 +316,7 @@ def pl_icp_se2_map(
                 best_seed_dth = cand_dth
 
     dx, dy, dth = dx_init, dy_init, best_seed_dth
-    lam_diag = np.array([float(prior_trans_weight), float(prior_trans_weight), float(prior_yaw_weight)], dtype=np.float64)
+    lam_diag = np.array([prior_trans_weight, prior_trans_weight, prior_yaw_weight], dtype=np.float64)
     iters_done = 0
 
     for it in range(int(max_iters)):
@@ -315,7 +347,7 @@ def pl_icp_se2_map(
         j_th = -vy[mask] * n_m[:, 0] + vx[mask] * n_m[:, 1]
         J = np.column_stack((n_m[:, 0], n_m[:, 1], j_th))
 
-        w = np.minimum(1.0, float(huber_delta_m) / np.maximum(np.abs(res), 1e-12))
+        w = np.minimum(1.0, float(huber_delta_m) / np.maximum(np.abs(res), 1e-12)) * object_weights[mask]
         Jw = J * w[:, np.newaxis]
         H = Jw.T @ J + np.diag(lam_diag)
         prior_diff = np.array([dx_pr - dx, dy_pr - dy, _wrap_angle(dth_pr - dth)], dtype=np.float64)
@@ -375,6 +407,10 @@ class KeyframeScanOdometryCorrector:
     (zero frame-to-frame random-walk drift), warm-started from the previous corrected
     pose plus incremental wheel motion, and promotes a new keyframe once estimated
     motion exceeds keyframe thresholds (immune to wheel-slip stall blindness).
+
+    Only a matched scan becomes a keyframe. While matching fails the last verified keyframe stays, so
+    wheel slip during the outage is corrected by the next match instead of being frozen into the reference.
+    The one exception is travel beyond `_MAX_KEYFRAME_TRAVEL_M`, where the old keyframe is out of reach.
     """
 
     def __init__(
@@ -402,7 +438,6 @@ class KeyframeScanOdometryCorrector:
         self._kf_est: Optional[Tuple[float, float, float]] = None
         self._kf_scan: Optional[np.ndarray] = None
         self._scans_since_kf: int = 0
-        self._consec_failures: int = 0
         self.update_count: int = 0
         self.reject_count: int = 0
         self.keyframe_count: int = 0
@@ -425,11 +460,13 @@ class KeyframeScanOdometryCorrector:
     def _promote_keyframe(
         self, raw_pose: Tuple[float, float, float], est_pose: Tuple[float, float, float], pts: np.ndarray
     ) -> None:
+        normals = _estimate_scan_normals(_uniform_subsample(pts, _PL_ICP_MAX_POINTS))[1]
+        if len(normals) < _PL_ICP_MIN_POINTS:
+            return      # nothing could be matched against this scan: keep the current reference
         self._kf_raw = raw_pose
         self._kf_est = est_pose
         self._kf_scan = pts.copy()
         self._scans_since_kf = 0
-        self._consec_failures = 0
         self.keyframe_count += 1
 
     def update(
@@ -474,7 +511,6 @@ class KeyframeScanOdometryCorrector:
         dy_raw_w = raw_pose[1] - kry
         od_dx = c_k * dx_raw_w + s_k * dy_raw_w
         od_dy = -s_k * dx_raw_w + c_k * dy_raw_w
-        od_dth = _wrap_angle(raw_pose[2] - krth)
 
         # Anchor unobservable translation axes to local wheel increment (od_dx, od_dy)
         # rather than self-feeding guess_dx/guess_dy, preventing corridor drift runaway.
@@ -489,16 +525,10 @@ class KeyframeScanOdometryCorrector:
         self.last_stats = stats
         if not ok:
             self.reject_count += 1
-            self._consec_failures += 1
-            if (
-                math.hypot(od_dx, od_dy) > 0.65
-                or abs(od_dth) > 0.70
-                or self._consec_failures >= 3
-            ):
+            if math.hypot(od_dx, od_dy) > _MAX_KEYFRAME_TRAVEL_M:
                 self._promote_keyframe(raw_pose, (est_x, est_y, est_th), pts)
             return est_x, est_y, est_th, False
 
-        self._consec_failures = 0
         new_x = kex + c_e * dx - s_e * dy
         new_y = key + s_e * dx + c_e * dy
         new_th = _wrap_angle(keth + dth)

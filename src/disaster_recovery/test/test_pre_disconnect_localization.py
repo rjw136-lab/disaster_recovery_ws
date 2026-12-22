@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-from typing import Tuple
 
 import numpy as np
-import pytest
 
 from disaster_recovery.scan_matching import KeyframeScanOdometryCorrector, pl_icp_se2_map
 
@@ -166,6 +164,107 @@ def test_keyframe_corrector_fails_closed_on_degenerate_or_corrupted_scan() -> No
     assert math.isfinite(ex2) and math.isfinite(ey2) and math.isfinite(eth2)
 
 
+def test_downsampling_keeps_geometry_from_every_bearing() -> None:
+    """A 300-beam scan whose only x-information sits in the last bearings must still recover x motion."""
+    walls = [
+        (-3.0, -1.0, 3.0, -1.0),    # right wall: seen first, says nothing about x
+        (0.5, 1.0, 0.5, 3.0),       # left side, bearings 45-180 deg: the only surfaces that fix x
+        (-0.5, 1.0, -0.5, 3.0),
+    ]
+    ref_pts = _simulate_room_scan(0.0, 0.0, 0.0, walls, n_rays=600)
+    cur_pts = _simulate_room_scan(0.15, 0.0, 0.0, walls, n_rays=600)
+    assert 180 < len(cur_pts) < 360 and 180 < len(ref_pts) < 360
+
+    dx, dy, _dth, ok, _stats = pl_icp_se2_map(cur_pts, ref_pts, odom_prior=(0.0, 0.0, 0.0))
+    assert ok is True
+    assert abs(dx - 0.15) < 0.02
+    assert abs(dy) < 0.02
+
+
+def _box(cx: float, cy: float, side: float) -> list:
+    """Four wall segments of an axis-aligned square obstacle."""
+    h = 0.5 * side
+    corners = [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]
+    return [(*corners[i], *corners[(i + 1) % 4]) for i in range(4)]
+
+
+def test_small_moving_object_does_not_drag_a_parked_robot() -> None:
+    """Beside one long wall only the passer-by has x-structure; it must not be mistaken for robot motion."""
+    rng = np.random.default_rng(20261222)
+    corrector = KeyframeScanOdometryCorrector()
+    worst = 0.0
+    for k in range(80):
+        walls = [(-50.0, 1.5, 50.0, 1.5), *_box(-1.0 + 0.12 * 0.2 * k, 0.8, 0.30)]
+        scan = _simulate_room_scan(0.0, 0.0, 0.0, walls, n_rays=360, noise_std=0.01, rng=rng)
+        ex, ey, _eth, _ = corrector.update(0.0, 0.0, 0.0, scan)
+        worst = max(worst, math.hypot(ex, ey))
+    assert corrector.update_count > 60
+    assert worst < 0.10
+
+
+def _final_error_after_outage(outage_scan) -> tuple:
+    """Drive 0.9 m while the wheels report a 0.45 rad spin that never happened during an 8-scan LiDAR outage."""
+    walls = _l_room_walls()
+    rng = np.random.default_rng(20261222)
+    corrector = KeyframeScanOdometryCorrector()
+    tx = ox = oy = oth = 0.0
+    for k in range(45):
+        tx += 0.02
+        outage = 15 <= k < 23
+        oth += 0.45 / 8.0 if outage else 0.0
+        ox += 0.02 * math.cos(oth)
+        oy += 0.02 * math.sin(oth)
+        scan = _simulate_room_scan(tx, 0.0, 0.0, walls, n_rays=360, noise_std=0.01, rng=rng)
+        ex, ey, eth, _ = corrector.update(ox, oy, oth, outage_scan(k, scan, rng) if outage else scan)
+    return math.hypot(ex - tx, ey), abs(eth)
+
+
+def test_rejected_scans_do_not_freeze_wheel_slip_into_the_keyframe() -> None:
+    """Garbage scans must not turn a dead-reckoned pose into the reference for every later scan."""
+    def garbage(k: int, _scan: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        a = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+        r = 0.5 + 0.4 * np.sin(3.0 * a + k) + rng.normal(0.0, 0.05, 360)
+        return np.column_stack((r * np.cos(a), r * np.sin(a))).astype(np.float32)
+
+    pos_err, yaw_err = _final_error_after_outage(garbage)
+    assert pos_err < 0.05
+    assert yaw_err < 0.05
+
+
+def test_sparse_scans_do_not_freeze_wheel_slip_into_the_keyframe() -> None:
+    """Scans too thin to estimate surface normals carry no evidence and must not move the reference."""
+    pos_err, yaw_err = _final_error_after_outage(lambda _k, scan, _rng: scan[::9])
+    assert pos_err < 0.05
+    assert yaw_err < 0.05
+
+
+def test_scan_without_surface_normals_is_never_a_keyframe() -> None:
+    """A sparse first scan cannot be matched against, so the first usable scan must become the reference."""
+    walls = _l_room_walls()
+    corrector = KeyframeScanOdometryCorrector()
+    scan = _simulate_room_scan(0.0, 0.0, 0.0, walls, n_rays=360)
+    corrector.update(0.0, 0.0, 0.0, scan[::9])
+    corrector.update(0.0, 0.0, 0.0, scan)
+    moved = _simulate_room_scan(0.10, 0.0, 0.0, walls, n_rays=360)
+    ex, ey, _eth, updated = corrector.update(0.05, 0.0, 0.0, moved)
+    assert updated is True
+    assert math.hypot(ex - 0.10, ey) < 0.02
+
+
+def test_reference_recovers_after_travelling_out_of_keyframe_overlap() -> None:
+    """Once the wheels report more than 0.65 m without a match, the corrector must re-anchor and track again."""
+    walls = _l_room_walls()
+    corrector = KeyframeScanOdometryCorrector()
+    corrector.update(0.0, 0.0, 0.0, _simulate_room_scan(0.0, 0.0, 0.0, walls, n_rays=360))
+    elsewhere = _box(0.0, 0.0, 1.1)
+    results = [
+        corrector.update(0.10 * k, 0.0, 0.0, _simulate_room_scan(0.0, 0.0, 0.0, elsewhere, n_rays=360))[3]
+        for k in range(1, 10)
+    ]
+    assert not any(results[:7])
+    assert corrector.keyframe_count == 2
+
+
 def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
     """RecoveryController cb_scan must update SE(2) correction in NORMAL_TELEOP iff flag is enabled."""
     import collections
@@ -218,7 +317,6 @@ def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
         c.actual_w = 0.0
         c.scan_match_count = 0
         c.dynamic_tracker = None
-        c.semantic_cache = None
         c.local_planner = None
         c.crossing_scheduler = None
         c.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=10**9))
@@ -256,6 +354,14 @@ def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
 
     c_off = _make_ctrl(False)
     c_on = _make_ctrl(True)
+    points_seen = []
+
+    class _RecordingCorrector(KeyframeScanOdometryCorrector):
+        def update(self, raw_x, raw_y, raw_th, scan_pts, spike_ratio=0.0):
+            points_seen.append(len(scan_pts))
+            return super().update(raw_x, raw_y, raw_th, scan_pts, spike_ratio)
+
+    c_on._pre_disconnect_corrector = _RecordingCorrector()
     tx = ty = tth = 0.0
     ox = oy = oth = 0.0
 
@@ -280,4 +386,6 @@ def test_recovery_controller_pre_disconnect_hook_respects_flag() -> None:
     err_off = math.hypot(c_off.current_x - tx, c_off.current_y - ty)
     err_on = math.hypot(c_on.current_x - tx, c_on.current_y - ty)
     assert err_on < 0.35 * err_off
-
+    # The matcher needs every beam: at half density distant walls lose their surface normals.
+    assert c_on.latest_scan_pts is not None
+    assert points_seen[-1] > 1.8 * len(c_on.latest_scan_pts)
