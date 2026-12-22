@@ -68,6 +68,7 @@ from disaster_recovery.rl_context_policy import (
 from disaster_recovery.dynamic_tracker import DynamicObstacleTracker
 from disaster_recovery.cbf_safety_shield import DiscreteSoftCBFShield
 from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
+from disaster_recovery.stop_signals import STOP_DELIVERY_S, STOP_SIGNALS, run_until_stop_signal
 from disaster_recovery.recovery_math import (
     normalize_angle,
     normalize_angles,
@@ -3203,11 +3204,11 @@ class RecoveryController(Node):
 
 
 def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = None) -> None:
-    """Signal-shielded shutdown sequence ensuring a second SIGINT/SIGTERM cannot abort cleanup."""
+    """Signal-shielded shutdown sequence ensuring a second stop signal cannot abort cleanup."""
     in_main_thread = threading.current_thread() is threading.main_thread()
     prev_handlers: Dict[signal.Signals, Any] = {}
     if in_main_thread:
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in STOP_SIGNALS:
             try:
                 prev_handlers[sig] = signal.getsignal(sig)
                 signal.signal(sig, signal.SIG_IGN)
@@ -3226,6 +3227,7 @@ def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = Non
     steps = (
         ("inhibit_command_output", lambda: node.inhibit_command_output("SHUTDOWN")),
         ("stop_robot", _stop_or_fail),
+        ("deliver_stop", lambda: time.sleep(STOP_DELIVERY_S)),
         ("destroy_node", node.destroy_node),
         ("rclpy_shutdown", shutdown_fn),
     )
@@ -3252,23 +3254,7 @@ def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = Non
 
 
 def main(args=None):
-    # rclpy's own handlers close the ROS context at once, and then the stop command can no longer be sent.
-    # Here a signal is only recorded: the loop ends after the current callback, with the context still open,
-    # and repeated signals cannot interrupt the stop sequence.
-    received_signals: List[int] = []
-    rclpy.init(args=args, signal_handler_options=rclpy.signals.SignalHandlerOptions.NO)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda signum, _frame: received_signals.append(signum))
-    node = RecoveryController()
-    executor = rclpy.get_global_executor()
-    executor.add_node(node)
-    try:
-        while rclpy.ok() and not received_signals:
-            executor.spin_once(timeout_sec=0.1)
-    except rclpy.executors.ExternalShutdownException:
-        pass
-    finally:
-        shutdown_controller_safely(node)
+    run_until_stop_signal(RecoveryController, shutdown_controller_safely, args)
 
 
 if __name__ == '__main__':

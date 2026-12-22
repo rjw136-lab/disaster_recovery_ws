@@ -30,6 +30,8 @@ Camera Mounting Compensation:
 """
 
 import math
+import time
+from typing import Any
 import numpy as np
 import cv2
 from cv_bridge import CvBridge, CvBridgeError
@@ -41,6 +43,10 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image, CameraInfo
 from std_msgs.msg import Bool
+
+from disaster_recovery.stop_signals import STOP_DELIVERY_S, run_until_stop_signal
+
+_legacy_aruco: Any = cv2.aruco      # functions that OpenCV 4.7+ no longer has
 
 
 class ArUcoDockingNode(Node):
@@ -129,20 +135,20 @@ class ArUcoDockingNode(Node):
             self.aruco_params.adaptiveThreshWinSizeMin = 3
             self.aruco_params.adaptiveThreshWinSizeMax = 23
             self.aruco_params.adaptiveThreshWinSizeStep = 10
-            self.aruco_detector = cv2.aruco.ArucoDetector(self.aruco_dict, self.aruco_params)
+            self.aruco_detector: Any = cv2.aruco.ArucoDetector(self.aruco_dict, self.aruco_params)
         except AttributeError:
             # Legacy OpenCV fallback
-            self.aruco_dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
-            self.aruco_params = cv2.aruco.DetectorParameters_create()
+            self.aruco_dict = _legacy_aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
+            self.aruco_params = _legacy_aruco.DetectorParameters_create()
             self.aruco_detector = None
 
         # 3D coordinates of marker corners in marker's local frame
         # Order: top-left, top-right, bottom-right, bottom-left
         half = self.marker_size / 2.0
         self.obj_points = np.array([
-            [-half,  half, 0.0],
-            [ half,  half, 0.0],
-            [ half, -half, 0.0],
+            [-half, half, 0.0],
+            [half, half, 0.0],
+            [half, -half, 0.0],
             [-half, -half, 0.0]
         ], dtype=np.float32)
 
@@ -281,7 +287,7 @@ class ArUcoDockingNode(Node):
         if self.aruco_detector is not None:
             corners, ids, rejected = self.aruco_detector.detectMarkers(gray)
         else:
-            corners, ids, rejected = cv2.aruco.detectMarkers(gray, self.aruco_dict, parameters=self.aruco_params)
+            corners, ids, rejected = _legacy_aruco.detectMarkers(gray, self.aruco_dict, parameters=self.aruco_params)
 
         target_marker_found = False
         target_idx = -1
@@ -428,18 +434,17 @@ class ArUcoDockingNode(Node):
         self.pub_cmd_vel.publish(cmd)
 
 
+def _stop_and_close(node: ArUcoDockingNode) -> None:
+    node.stop_robot()
+    time.sleep(STOP_DELIVERY_S)
+    node.get_logger().info("ArUco Docking stopped the robot and is shutting down.")
+    node.destroy_node()
+    if rclpy.ok():
+        rclpy.shutdown()
+
+
 def main(args=None):
-    rclpy.init(args=args)
-    node = ArUcoDockingNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        node.get_logger().info("ArUco Docking stopping due to KeyboardInterrupt.")
-    finally:
-        node.stop_robot()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_until_stop_signal(ArUcoDockingNode, _stop_and_close, args)
 
 
 if __name__ == '__main__':
