@@ -424,6 +424,58 @@ def test_scan_offset_parameter(option: str | None, expected: float) -> None:
         node = RecoveryController()
         assert node.pre_disconnect_scan_offset_x_m == expected
         assert node.enable_pre_disconnect_scan_matching is False
+        assert node.enable_return_keyframe_scan_matching is False
+        assert node.apply_lidar_offset_to_return_pipeline is False
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_sync_external_correction_updates_keyframe_est_without_snapback() -> None:
+    """External waypoint ICP updates must shift the active keyframe estimate so the next scan does not snap back."""
+    walls = _l_room_walls()
+    corrector = KeyframeScanOdometryCorrector()
+    scan = _simulate_room_scan(0.0, 0.0, 0.0, walls, n_rays=360)
+    corrector.update(0.0, 0.0, 0.0, scan)
+    corrector.sync_external_correction(0.25, -0.10, 0.05)
+    ex, ey, eth, updated = corrector.update(0.0, 0.0, 0.0, scan)
+    assert updated is True
+    assert math.hypot(ex - 0.25, ey - (-0.10)) < 0.02
+    assert abs(eth - 0.05) < 0.02
+
+
+def test_return_phase_keyframe_scan_matching_blocks_in_place_wheel_spin_drift() -> None:
+    """During BACKTRACKING_HYBRID, wheel spin without body rotation must not drift heading when return PL-ICP is on."""
+    walls = _l_room_walls()
+    ctrl = _make_ctrl(True, -0.032)
+    ctrl.enable_return_keyframe_scan_matching = True
+    ctrl.state = SystemState.BACKTRACKING_HYBRID
+    # Robot stays physically at (0, 0, 0) while wheels report a bogus 1.5 rad spin (N056 failure mechanism)
+    for k in range(16):
+        bogus_th = 0.10 * k
+        ctrl.raw_odom_x, ctrl.raw_odom_y, ctrl.raw_odom_theta = 0.0, 0.0, bogus_th
+        ctrl.current_x, ctrl.current_y = ctrl.corr_x, ctrl.corr_y
+        ctrl.current_theta = math.atan2(math.sin(bogus_th + ctrl.corr_th), math.cos(bogus_th + ctrl.corr_th))
+        ctrl.cb_scan(_make_scan_msg(walls, -0.032, 0.0, 0.0, 1.0 + 0.2 * k))
+    assert ctrl.scan_match_count >= 12
+    assert abs(ctrl.current_theta) < 0.05
+    assert math.hypot(ctrl.current_x, ctrl.current_y) < 0.03
+
+
+def test_apply_lidar_offset_to_return_pipeline_keeps_sensor_fallback_unshifted() -> None:
+    """Shifting latest_scan_pts to base_link must not double-shift the sensor-frame fallback used by the CBF."""
+    walls = _l_room_walls()
+    ctrl_raw = _make_ctrl(False, -0.032)
+    ctrl_raw.apply_lidar_offset_to_return_pipeline = False
+    ctrl_base = _make_ctrl(False, -0.032)
+    ctrl_base.apply_lidar_offset_to_return_pipeline = True
+    msg = _make_scan_msg(walls, 0.0, 0.0, 0.0, 1.0)
+    ctrl_raw.cb_scan(msg)
+    ctrl_base.cb_scan(msg)
+    assert ctrl_raw.latest_scan_pts is not None and ctrl_base.latest_scan_pts is not None
+    assert ctrl_base._latest_scan_pts_sensor is not None
+    dx = ctrl_base.latest_scan_pts[:, 0] - ctrl_raw.latest_scan_pts[:, 0]
+    dy = ctrl_base.latest_scan_pts[:, 1] - ctrl_raw.latest_scan_pts[:, 1]
+    assert np.allclose(dx, -0.032, atol=1e-5)
+    assert np.allclose(dy, 0.0, atol=1e-6)
+    assert np.allclose(ctrl_base._latest_scan_pts_sensor, ctrl_raw.latest_scan_pts, atol=1e-6)

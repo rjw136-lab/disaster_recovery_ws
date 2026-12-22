@@ -141,6 +141,8 @@ class RecoveryController(Node):
         self.declare_parameter('docking_start_distance_m', 0.50)
         self.declare_parameter('enable_scan_matching', True)
         self.declare_parameter('enable_pre_disconnect_scan_matching', False)
+        self.declare_parameter('enable_return_keyframe_scan_matching', False)
+        self.declare_parameter('apply_lidar_offset_to_return_pipeline', False)
         self.declare_parameter('pre_disconnect_scan_offset_x_m', DEFAULT_LIDAR_OFFSET_X)  # to base_link (#109)
         self.declare_parameter('scan_match_weight', 0.40)
         self.declare_parameter('scan_match_max_dist_m', 0.40)
@@ -220,6 +222,12 @@ class RecoveryController(Node):
         self.enable_scan_matching = self.get_parameter('enable_scan_matching').value
         self.enable_pre_disconnect_scan_matching = bool(
             self.get_parameter('enable_pre_disconnect_scan_matching').value
+        )
+        self.enable_return_keyframe_scan_matching = bool(
+            self.get_parameter('enable_return_keyframe_scan_matching').value
+        )
+        self.apply_lidar_offset_to_return_pipeline = bool(
+            self.get_parameter('apply_lidar_offset_to_return_pipeline').value
         )
         self.pre_disconnect_scan_offset_x_m = float(self.get_parameter('pre_disconnect_scan_offset_x_m').value)
         self.scan_match_weight = self.get_parameter('scan_match_weight').value
@@ -531,6 +539,7 @@ class RecoveryController(Node):
 
         # LiDAR Scan Matching State
         self.latest_scan_pts = None
+        self._latest_scan_pts_sensor = None
         self.latest_scan_spike_ratio = 0.0
         self.latest_scan_time_s = 0.0
         self.start_scan_pts = None
@@ -884,7 +893,7 @@ class RecoveryController(Node):
             scan_ranges=(self.latest_raw_ranges if has_ranges else None),
             angle_min=self.latest_scan_angle_min,
             angle_increment=self.latest_scan_angle_increment,
-            scan_pts_sensor=(None if has_ranges else self.latest_scan_pts),
+            scan_pts_sensor=(None if has_ranges else getattr(self, "_latest_scan_pts_sensor", self.latest_scan_pts)),
             scan_pose=self.latest_scan_pose,
             dynamic_obstacles=(self.latest_dynamic_tracks if self.latest_dynamic_tracks else None),
             ch1_obstacles=(ch1_obs if ch1_obs else None),
@@ -1490,7 +1499,15 @@ class RecoveryController(Node):
         if np.sum(valid_mask) >= 20:
             r_valid = sub_ranges[valid_mask]
             a_valid = sub_angles[valid_mask]
-            cur_pts = np.column_stack((r_valid * np.cos(a_valid), r_valid * np.sin(a_valid))).astype(np.float32)
+            cur_pts_sensor = np.column_stack(
+                (r_valid * np.cos(a_valid), r_valid * np.sin(a_valid))
+            ).astype(np.float32)
+            self._latest_scan_pts_sensor = cur_pts_sensor
+            if getattr(self, "apply_lidar_offset_to_return_pipeline", False):
+                cur_pts = cur_pts_sensor.copy()
+                cur_pts[:, 0] += float(getattr(self, "pre_disconnect_scan_offset_x_m", DEFAULT_LIDAR_OFFSET_X))
+            else:
+                cur_pts = cur_pts_sensor
             if (self.enable_lidar_slip_residual and self._prev_slip_scan_pts is not None
                     and self._prev_slip_scan_stamp is not None and self.latest_scan_stamp_sec is not None):
                 dt_scan = self.latest_scan_stamp_sec - self._prev_slip_scan_stamp
@@ -1507,9 +1524,24 @@ class RecoveryController(Node):
             self._prev_slip_scan_stamp = self.latest_scan_stamp_sec
             self.latest_scan_pts = cur_pts
 
+            run_keyframe_icp = (
+                (
+                    self.state == SystemState.NORMAL_TELEOP
+                    and getattr(self, "enable_pre_disconnect_scan_matching", False)
+                )
+                or (
+                    self.state in (
+                        SystemState.BACKTRACKING_ROTATE,
+                        SystemState.BACKTRACKING_TRANSLATE,
+                        SystemState.BACKTRACKING_HYBRID,
+                        SystemState.LOCAL_TD3_AVOIDANCE,
+                        SystemState.OBSTACLE_HOLD,
+                    )
+                    and getattr(self, "enable_return_keyframe_scan_matching", False)
+                )
+            )
             if (
-                getattr(self, "enable_pre_disconnect_scan_matching", False)
-                and self.state == SystemState.NORMAL_TELEOP
+                run_keyframe_icp
                 and self.odom_initialized
                 and self._pose_usable()
             ):
@@ -1525,11 +1557,27 @@ class RecoveryController(Node):
                 # The corrected pose is base_link's, so the points must be too: matched in the sensor frame, turning on
                 # the spot shifts the pose by up to twice the offset (#109)
                 full_x = full_r * np.cos(full_a) + self.pre_disconnect_scan_offset_x_m
+                full_pts = np.column_stack((full_x, full_r * np.sin(full_a)))
+                if self.state != SystemState.NORMAL_TELEOP and getattr(self, "latest_dynamic_tracks", None):
+                    c_th = math.cos(self.current_theta)
+                    s_th = math.sin(self.current_theta)
+                    static_keep = np.ones(len(full_pts), dtype=bool)
+                    for trk in self.latest_dynamic_tracks:
+                        if getattr(trk, "is_confirmed", False):
+                            tdx = trk.x - self.current_x
+                            tdy = trk.y - self.current_y
+                            tx_r = c_th * tdx + s_th * tdy
+                            ty_r = -s_th * tdx + c_th * tdy
+                            r_mask = float(getattr(trk, "radius", 0.2)) + 0.20
+                            dist_sq = (full_pts[:, 0] - tx_r) ** 2 + (full_pts[:, 1] - ty_r) ** 2
+                            static_keep &= dist_sq > (r_mask * r_mask)
+                    if int(np.sum(static_keep)) >= 20:
+                        full_pts = full_pts[static_keep]
                 ex, ey, eth, updated = pre_corr.update(
                     self.raw_odom_x,
                     self.raw_odom_y,
                     self.raw_odom_theta,
-                    np.column_stack((full_x, full_r * np.sin(full_a))),
+                    full_pts,
                     spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
                 )
                 if updated:

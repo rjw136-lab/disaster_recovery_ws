@@ -452,10 +452,12 @@ class KeyframeScanOdometryCorrector:
         return ex, ey, eth
 
     def sync_external_correction(self, corr_x: float, corr_y: float, corr_th: float) -> None:
-        """Keep internal correction aligned if external ICP updates (corr_x, corr_y, corr_th)."""
+        """Keep internal correction and active keyframe aligned if external ICP updates (corr_x, corr_y, corr_th)."""
         self.corr_x = float(corr_x)
         self.corr_y = float(corr_y)
         self.corr_th = _wrap_angle(float(corr_th))
+        if self._kf_raw is not None:
+            self._kf_est = self.apply_correction(*self._kf_raw)
 
     def _promote_keyframe(
         self, raw_pose: Tuple[float, float, float], est_pose: Tuple[float, float, float], pts: np.ndarray
