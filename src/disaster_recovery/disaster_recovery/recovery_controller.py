@@ -34,8 +34,11 @@ Key Behaviors:
 
 import os
 import math
+import signal
+import threading
 import time
 import collections
+from contextlib import nullcontext
 from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 try:
@@ -65,6 +68,7 @@ from disaster_recovery.rl_context_policy import (
 from disaster_recovery.dynamic_tracker import DynamicObstacleTracker
 from disaster_recovery.cbf_safety_shield import DiscreteSoftCBFShield
 from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
+from disaster_recovery.stop_signals import STOP_DELIVERY_S, STOP_SIGNALS, run_until_stop_signal
 from disaster_recovery.recovery_math import (
     normalize_angle,
     normalize_angles,
@@ -76,7 +80,11 @@ from disaster_recovery.recovery_math import (
 )
 from disaster_recovery.asset_paths import resolve_config_asset, resolve_semantic_rl_asset
 from disaster_recovery.semantic_object_cache import SemanticObjectCache
-from disaster_recovery.scan_matching import icp_match_2d, estimate_scan_velocity_icp
+from disaster_recovery.scan_matching import (
+    KeyframeScanOdometryCorrector,
+    estimate_scan_velocity_icp,
+    icp_match_2d,
+)
 from disaster_recovery.crossing_lane_scheduler import CrossingDecision, CrossingLaneScheduler
 
 # Other code imports these from here (pinned by test_recovery_controller_api.py), wherever they are defined.
@@ -130,6 +138,7 @@ class RecoveryController(Node):
         self.declare_parameter('lidar_fov_half_deg', 20.0)
         self.declare_parameter('docking_start_distance_m', 0.50)
         self.declare_parameter('enable_scan_matching', True)
+        self.declare_parameter('enable_pre_disconnect_scan_matching', False)
         self.declare_parameter('scan_match_weight', 0.40)
         self.declare_parameter('scan_match_max_dist_m', 0.40)
         self.declare_parameter('use_aruco_docking', True)
@@ -183,6 +192,8 @@ class RecoveryController(Node):
         self.declare_parameter('alpha_max_step_sem_gain', 0.10)
         self.declare_parameter('alpha_valve_deadband', 0.02)
         self.declare_parameter('enable_spatiotemporal_dynamic_control', True)
+        self.declare_parameter('astar_deterministic_budget', False)
+        self.declare_parameter('astar_max_expansions_total', 24000)
 
     def _read_parameters(self):
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
@@ -202,6 +213,9 @@ class RecoveryController(Node):
         self.lidar_fov = math.radians(self.get_parameter('lidar_fov_half_deg').value)
         self.docking_dist_th = self.get_parameter('docking_start_distance_m').value
         self.enable_scan_matching = self.get_parameter('enable_scan_matching').value
+        self.enable_pre_disconnect_scan_matching = bool(
+            self.get_parameter('enable_pre_disconnect_scan_matching').value
+        )
         self.scan_match_weight = self.get_parameter('scan_match_weight').value
         self.scan_match_max_dist = self.get_parameter('scan_match_max_dist_m').value
         self.use_aruco_docking = self.get_parameter('use_aruco_docking').value
@@ -237,6 +251,8 @@ class RecoveryController(Node):
         self.enable_spatiotemporal_dynamic_control = bool(
             self.get_parameter('enable_spatiotemporal_dynamic_control').value
         )
+        self.astar_deterministic_budget = bool(self.get_parameter('astar_deterministic_budget').value)
+        self.astar_max_expansions_total = int(self.get_parameter('astar_max_expansions_total').value)
         self.enable_cbf_safety_shield = bool(self.get_parameter('enable_cbf_safety_shield').value)
         self.cbf_inner_loop_hz = float(self.get_parameter('cbf_inner_loop_hz').value)
         self.cbf_front_offset_m = float(self.get_parameter('cbf_front_offset_m').value)
@@ -355,6 +371,11 @@ class RecoveryController(Node):
                 phase2b_mode=self.is_phase2b,
                 enable_spatiotemporal_dynamic_control=self.enable_spatiotemporal_dynamic_control,
             )
+            if self.astar_deterministic_budget:
+                self.local_planner.configure_deterministic_astar_budget(
+                    enabled=True,
+                    max_expansions_total=self.astar_max_expansions_total,
+                )
             if self.recovery_strategy == 'proposed_rl':
                 phase4_active = self.enable_cbf_safety_shield or self.enable_dynamic_tracker
                 if self.use_semantic_rl_policy:
@@ -500,6 +521,7 @@ class RecoveryController(Node):
         self.start_scan_pts = None
         self.scan_match_count = 0
         self.aruco_start_time = None
+        self._pre_disconnect_corrector = KeyframeScanOdometryCorrector()
 
         # Waypoint Logging Stack (LIFO: Last-In, First-Out)
         self.waypoint_stack: Deque[Waypoint] = collections.deque()
@@ -517,6 +539,9 @@ class RecoveryController(Node):
 
         # Sensor & Obstacle Flags
         self.obstacle_detected = False
+        self._cmd_lock = threading.Lock()
+        self._cmd_inhibit_event = threading.Event()
+        self._cmd_inhibit_reason = ""
         self.td3_obstacle_detected = False
         self.active_target_wp = None
         self.aruco_docking_complete = False
@@ -953,6 +978,9 @@ class RecoveryController(Node):
             self.current_x = self.raw_odom_x
             self.current_y = self.raw_odom_y
             self.current_theta = self.raw_odom_theta
+            pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+            if pre_corr is not None:
+                pre_corr.reset()
 
         if clear_sensors:
             self.current_gas_level = 0.0
@@ -1167,7 +1195,7 @@ class RecoveryController(Node):
 
         # 1. Local occupancy grid check: reject if segment exits bounds or any cell/8-neighbor has occ >= 0.35
         grid_observed = has_grid
-        if has_grid:
+        if has_grid and lp is not None:
             grid = lp.grid
             steps = max(3, int(math.ceil(dist / max(0.02, 0.5 * grid.res))))
             for s in range(1, steps + 1):
@@ -1459,6 +1487,51 @@ class RecoveryController(Node):
             self._prev_slip_scan_stamp = self.latest_scan_stamp_sec
             self.latest_scan_pts = cur_pts
 
+            if (
+                getattr(self, "enable_pre_disconnect_scan_matching", False)
+                and self.state == SystemState.NORMAL_TELEOP
+                and self.odom_initialized
+                and self._pose_usable()
+            ):
+                pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+                if pre_corr is None:
+                    pre_corr = KeyframeScanOdometryCorrector()
+                    self._pre_disconnect_corrector = pre_corr
+                old_corr = (self.corr_x, self.corr_y, self.corr_th)
+                # Every beam, not the [::2] subset: at half density distant walls lose their surface normals
+                full_mask = (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= 3.5) & np.isfinite(eff_ranges)
+                full_r = eff_ranges[full_mask]
+                full_a = norm_angles[full_mask]
+                ex, ey, eth, updated = pre_corr.update(
+                    self.raw_odom_x,
+                    self.raw_odom_y,
+                    self.raw_odom_theta,
+                    np.column_stack((full_r * np.cos(full_a), full_r * np.sin(full_a))),
+                    spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
+                )
+                if updated:
+                    self.corr_x = pre_corr.corr_x
+                    self.corr_y = pre_corr.corr_y
+                    self.corr_th = pre_corr.corr_th
+                    self.current_x = ex
+                    self.current_y = ey
+                    self.current_theta = eth
+                    self.latest_scan_pose = (ex, ey, eth)
+                    new_corr = (self.corr_x, self.corr_y, self.corr_th)
+                    tracker = getattr(self, "dynamic_tracker", None)
+                    if tracker is not None:
+                        tracker.sync_icp_correction(old_corr, new_corr)
+                    sem_cache = getattr(self, "semantic_cache", None)
+                    if sem_cache is not None:
+                        sem_cache.sync_icp_correction(old_corr, new_corr)
+                    lp = getattr(self, "local_planner", None)
+                    if lp is not None and hasattr(lp, "sync_icp_correction"):
+                        lp.sync_icp_correction(old_corr, new_corr)
+                    cross_sched = getattr(self, "crossing_scheduler", None)
+                    if cross_sched is not None and hasattr(cross_sched, "sync_icp_correction"):
+                        cross_sched.sync_icp_correction(old_corr, new_corr)
+                    self.scan_match_count = getattr(self, "scan_match_count", 0) + 1
+
             if self.start_scan_pts is None and self.odom_initialized:
                 self.start_scan_pts = self.latest_scan_pts.copy()
                 if self.start_pose is not None and self.start_pose.scan_pts is None:
@@ -1492,7 +1565,7 @@ class RecoveryController(Node):
             if rx_sec is not None:
                 self._last_teleop_rx_sec = rx_sec
                 self._last_teleop_nonzero = (abs(v) > 1e-4 or abs(w) > 1e-4)
-            self.pub_cmd_vel.publish(msg)
+            self.publish_cmd_vel_safe(msg)
 
     def cb_dock_complete(self, msg: Bool):
         if not msg.data:
@@ -1951,7 +2024,7 @@ class RecoveryController(Node):
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
                 return True
             else:
                 cross_sched = (
@@ -2285,7 +2358,7 @@ class RecoveryController(Node):
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
 
                 # Structured planner/CBF blackbox diagnostic log (immediate on NORMAL/STUCK/ESCAPE transition,
                 # throttled 1 Hz during STUCK/ESCAPE/CBF-slack and 5 Hz-equivalent -> 5 s in normal cruising)
@@ -2462,7 +2535,7 @@ class RecoveryController(Node):
             cmd.angular.z = max(-self.w_max, min(self.w_max, float(w_cmd)))
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
-            self.pub_cmd_vel.publish(cmd)
+            self.publish_cmd_vel_safe(cmd)
             return True
         return False
 
@@ -2503,7 +2576,7 @@ class RecoveryController(Node):
                 cmd.angular.z = max(-self.w_max, min(self.w_max, angular_speed))
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
             else:
                 # Target heading aligned
                 self.stop_robot()
@@ -2541,7 +2614,7 @@ class RecoveryController(Node):
                 cmd.angular.z = max(-self.w_max, min(self.w_max, self.kp_ang * 0.5 * heading_diff))
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
             else:
                 # Waypoint reached
                 self.stop_robot()
@@ -2662,7 +2735,7 @@ class RecoveryController(Node):
             cmd.angular.z = max(-self.w_max, min(self.w_max, float(w_blend)))
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
-            self.pub_cmd_vel.publish(cmd)
+            self.publish_cmd_vel_safe(cmd)
 
         # 6. Handover to ArUco Visual Docking
         elif self.state == SystemState.HANDOVER_TO_ARUCO:
@@ -2936,6 +3009,9 @@ class RecoveryController(Node):
                 self.corr_x = new_corr_x
                 self.corr_y = new_corr_y
                 self.corr_th = new_corr_th
+                pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+                if pre_corr is not None:
+                    pre_corr.sync_external_correction(self.corr_x, self.corr_y, self.corr_th)
                 new_corr = (self.corr_x, self.corr_y, self.corr_th)
                 if self.dynamic_tracker is not None:
                     self.dynamic_tracker.sync_icp_correction(old_corr, new_corr)
@@ -3064,29 +3140,121 @@ class RecoveryController(Node):
         except Exception:
             pass
 
-    def stop_robot(self):
-        self.last_cmd_v = 0.0
-        self.last_cmd_w = 0.0
-        try:
-            if rclpy.ok():
-                stop_cmd = Twist()
-                self.pub_cmd_vel.publish(stop_cmd)
-        except Exception:
-            pass
+    def _zero_twist(self) -> Any:
+        if Twist is not Any:
+            return Twist()
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            linear=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+            angular=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+        )
+
+    def inhibit_command_output(self, reason: str = "") -> None:
+        """Atomically block non-zero commands BEFORE waiting for _cmd_lock, then emit zero."""
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        if inhibit_ev is None:
+            inhibit_ev = threading.Event()
+            self._cmd_inhibit_event = inhibit_ev
+        inhibit_ev.set()
+        self._cmd_inhibit_reason = str(reason)
+        self.stop_robot()
+
+    def clear_command_inhibit(self) -> None:
+        """Explicitly clear command inhibition on verified re-arm."""
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        if inhibit_ev is not None:
+            inhibit_ev.clear()
+        self._cmd_inhibit_reason = ""
+
+    def publish_cmd_vel_safe(self, cmd: Any) -> bool:
+        """Publish cmd_vel under _cmd_lock, forcing zero if command inhibition is active."""
+        lock = getattr(self, "_cmd_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        with guard:
+            if inhibit_ev is not None and inhibit_ev.is_set():
+                self.last_cmd_v = 0.0
+                self.last_cmd_w = 0.0
+                pub = getattr(self, "pub_cmd_vel", None)
+                if pub is not None:
+                    try:
+                        pub.publish(self._zero_twist())
+                    except Exception as exc:
+                        self.get_logger().error(f"zero cmd_vel was not published: {exc!r}")
+                return False
+            self.pub_cmd_vel.publish(cmd)
+            return True
+
+    def stop_robot(self) -> bool:
+        """Publish a zero command. Returns False when it could not be sent (the base may keep its last command)."""
+        lock = getattr(self, "_cmd_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        with guard:
+            self.last_cmd_v = 0.0
+            self.last_cmd_w = 0.0
+            pub = getattr(self, "pub_cmd_vel", None)
+            if pub is None or (rclpy is not None and not rclpy.ok()):
+                return False
+            try:
+                pub.publish(self._zero_twist())
+            except Exception as exc:
+                self.get_logger().error(f"zero cmd_vel was not published: {exc!r}")
+                return False
+            return True
+
+
+def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = None) -> None:
+    """Signal-shielded shutdown sequence ensuring a second stop signal cannot abort cleanup."""
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_handlers: Dict[signal.Signals, Any] = {}
+    if in_main_thread:
+        for sig in STOP_SIGNALS:
+            try:
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, signal.SIG_IGN)
+            except (ValueError, OSError):
+                pass
+
+    def _stop_or_fail() -> None:
+        if node.stop_robot() is False:
+            raise RuntimeError("zero cmd_vel was not sent: the robot may keep its last command")
+
+    def _default_rclpy_shutdown() -> None:
+        if rclpy is not None and rclpy.ok():
+            rclpy.shutdown()
+
+    shutdown_fn = rclpy_shutdown_fn if rclpy_shutdown_fn is not None else _default_rclpy_shutdown
+    steps = (
+        ("inhibit_command_output", lambda: node.inhibit_command_output("SHUTDOWN")),
+        ("stop_robot", _stop_or_fail),
+        ("deliver_stop", lambda: time.sleep(STOP_DELIVERY_S)),
+        ("destroy_node", node.destroy_node),
+        ("rclpy_shutdown", shutdown_fn),
+    )
+    errors: List[Exception] = []
+    try:
+        for step_name, step_fn in steps:
+            try:
+                step_fn()
+            except Exception as exc:
+                errors.append(exc)
+                try:
+                    node.get_logger().error(f"shutdown step {step_name} failed: {exc!r}")
+                except Exception:
+                    pass
+    finally:
+        for sig, handler in prev_handlers.items():
+            try:
+                # None: the old handler was installed from C and cannot be put back; never stay on SIG_IGN
+                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+            except (ValueError, OSError):
+                pass
+    if errors:
+        raise errors[0]
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = RecoveryController()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
-    finally:
-        node.stop_robot()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_until_stop_signal(RecoveryController, shutdown_controller_safely, args)
 
 
 if __name__ == '__main__':
