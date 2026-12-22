@@ -18,7 +18,7 @@ cannot help when the controller itself dies: cmd_vel_watchdog.py then stops the 
 from __future__ import annotations
 
 from collections import deque
-from math import ceil, cos, hypot, isfinite, sin
+from math import ceil, cos, floor, hypot, inf, isfinite, sin
 from typing import Deque, Optional, Sequence, Tuple
 
 import numpy as np
@@ -58,6 +58,8 @@ SLOWEST_START = (1, 0)
 STOP_S = 0.445      # travel of the bound over speed, at steady speed
 SECTORS = 8         # directions kept for isotropic _keeps_a_way_out()
 SECTORS_DIR = 48    # 7.5 deg sectors for directional per-obstacle safety
+# Places of the view that movers may take: the nearest return of each sector and of each robot disk always fits (#113)
+MOVER_PLACES = MAX_OBSTACLES - SECTORS_DIR - len(DISK_CENTERS_MM)
 
 Code = Tuple[int, int]
 Mover = Tuple[float, float, float, float, float]    # x, y, vx, vy, radius in m and m/s, in the robot's frame
@@ -78,7 +80,8 @@ def obstacle_view(
     In scalar mode (directional=False), keeps the nearest return to each disk, SECTORS directions for
     _keeps_a_way_out(), and the nearest mover per disk. In directional mode (directional=True), covers every
     mover's entire [0, OBSTACLE_HORIZON_S] swept segment with enclosing disks and retains up to MAX_OBSTACLES
-    high-resolution static returns (48 sectors + closest points per disk + near-field points < 0.45 m).
+    high-resolution static returns (48 sectors + closest points per disk + near-field points < 0.45 m). Disks of movers
+    beyond MOVER_PLACES are not listed; the free radius ends in front of them instead.
     """
     r = np.asarray(ranges, dtype=np.float64)
     beam = np.flatnonzero(np.isfinite(r) & (r > 0.0))
@@ -90,7 +93,7 @@ def obstacle_view(
 
     if directional:
         mover_disks: list[Tuple[float, float, float]] = []
-        # Sort movers nearest-first so closest movers always win if capped by MAX_OBSTACLES
+        # Sort movers nearest-first so closest movers always win if capped by MOVER_PLACES
         sorted_movers = sorted(movers, key=lambda m: hypot(m[0] - middle, m[1]) - m[4])
         for mx, my, vx, vy, radius in sorted_movers:
             dx, dy = vx * OBSTACLE_HORIZON_S, vy * OBSTACLE_HORIZON_S
@@ -103,10 +106,12 @@ def obstacle_view(
                 for s_idx in range(n_seg):
                     frac = (s_idx + 0.5) / n_seg
                     mover_disks.append((mx + frac * dx, my + frac * dy, radius + half_step))
-        mover_disks = mover_disks[:MAX_OBSTACLES]
+        unlisted_m = min((hypot(ox, oy) - radius for ox, oy, radius in mover_disks[MOVER_PLACES:]), default=inf)
+        free_radius_mm = max(0, floor(min(float(FREE_RADIUS_MM), 1000 * unlisted_m - 1)))     # -1: rounding
+        mover_disks = mover_disks[:MOVER_PLACES]
         static_budget = MAX_OBSTACLES - len(mover_disks)
         keep: set[int] = set()
-        if len(r) and static_budget > 0:
+        if len(r):
             gap = np.hypot(x - middle, y) - size
             order = np.argsort(gap, kind="stable")
             sector = np.floor((np.arctan2(y, x - middle) / (2 * np.pi) + 0.5) * SECTORS_DIR).astype(int)[order]
@@ -122,10 +127,8 @@ def obstacle_view(
                         keep.add(idx)
                         if len(keep) >= static_budget:
                             break
-            if len(keep) > static_budget:
-                keep = set(sorted(keep, key=lambda k: float(gap[k]))[:static_budget])
         combined = mover_disks + [(float(x[k]), float(y[k]), float(size[k])) for k in sorted(keep)]
-        return ObstacleView(t_ms=t_ms, free_radius_mm=FREE_RADIUS_MM, obstacles=tuple(
+        return ObstacleView(t_ms=t_ms, free_radius_mm=free_radius_mm, obstacles=tuple(
             (round(1000 * ox), round(1000 * oy), ceil(1000 * radius) + 1, 0) for ox, oy, radius in combined))
 
     keep = set()
@@ -303,6 +306,7 @@ class RobustCbfOutput:
 
         Checks both next-tick backup (0, 0) and the slowest reachable continuation command so the robot
         smoothly decelerates near obstacles instead of triggering NO_MARGIN -> 0.6 s LOCKED on 5 Hz scan gaps.
+        Next to an obstacle that the error speed can reach, slowing down is refused and only the retreat goes on (#113).
         """
         handover_next = self.slot_ms + 2 * PERIOD_MS
         after = (code, *(self.gate.previous or ((0, 0),)))
@@ -313,6 +317,8 @@ class RobustCbfOutput:
         if (v, w) == (0, 0):
             v, w = _sign(code[0]), _sign(code[1]) if code[0] == 0 else 0
         s_next = directional_command_safe(view, handover_next, after, (v, w))
+        if s_next is None and s_stop < 0:
+            s_next = directional_command_safe(view, handover_next, after, code)
         if s_next is None:
             return None
         return min(s_stop, s_next)

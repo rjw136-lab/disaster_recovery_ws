@@ -71,6 +71,11 @@ MAX_OBSTACLES = 64
 MAX_COORD_MM = 100_000_000
 FASTEST_CODE = (22, 160)  # stands for an unknown history
 _HALF_PI_URAD = 1_570_796  # floor((pi / 2) * 1e6)
+# From a switch at steady speed to standstill (#113): sample 100 + hold 200 + wait 20 + half of the 250 ms ramp
+STEADY_TRAVEL_MS = 445
+# Slowest retreat that gains on the error speed. In the ramps from and to standstill the mean speed is half the target,
+# so any slower command can end closer to the obstacle than it started (#113).
+RETREAT_UM_S = 2 * E_ERROR_UM_S
 
 
 def _is_natural(x: object) -> bool:
@@ -342,6 +347,28 @@ def _axis_sign(previous: Sequence[Tuple[int, int]], u1: Tuple[int, int], axis: i
     return 1 if has_pos else (-1 if has_neg else 0)
 
 
+def _yaw_error_um(z_mm: int, sv: Optional[int], v_tot_um: int, v_peak_um: int, age_ms: int, cos_lo_u: int) -> int:
+    """What the error speed can add to its own travel E * (age + 600 ms) for the disk centre at z_mm (#113).
+
+    E bounds |dv| + r |dw| with r = 60 mm. A yaw-rate error dw turns the rest of the way as well as the disk around the
+    base, so the disk moves by dw times its lever arm, the distance between the base now and the disk at standstill.
+    With at most D mm still to drive, that arm is at most |z| + (D - k)+, k = 2 |z| cos(turn) if the disk trails behind
+    the base and 0 otherwise. Whatever exceeds r adds E / r * (|z| + (D - k)+ - r)+ to the error speed. D is at most
+    v_tot, falls no faster than v_peak and ends STEADY_TRAVEL_MS after the switch, apart from the tail of the brake ramp
+    (v_peak / 384 s^2). The integral over the time is then exact at steady speed. cos_lo_u: lower bound of cos(turn).
+    """
+    slack_um = 1_000 * (MAX_OFFSET_MM - abs(z_mm))
+    if sv is not None and sv * z_mm < 0:
+        slack_um += 2 * abs(z_mm) * cos_lo_u // 1_000
+    over_um = v_tot_um - slack_um
+    if over_um <= 0:
+        return 0
+    # over * (age + STEADY_TRAVEL_MS - (v_tot + slack) / (2 v_peak)) + v_peak / 384 s^2, times E / r
+    left = max(1_000 * over_um, 2 * v_peak_um * (age_ms + STEADY_TRAVEL_MS) - 1_000 * (v_tot_um + slack_um))
+    area_um_ms = -(-over_um * left // (2 * v_peak_um)) + -(-v_peak_um * 1_000 // 384)
+    return -(-area_um_ms * E_ERROR_UM_S // (MAX_OFFSET_MM * _MICRO))
+
+
 def _half_interval_upper_u(a_num_um: int, b_num_um: int, dist_um: int, c_t_u: int, s_t_u: int) -> int:
     """Exact conservative upper bound (in _MICRO scale) on max_{al in [0, T]} (a*cos(al) + b*sin(al))_+.
 
@@ -372,12 +399,16 @@ def _check_directional_pair(
     sw: Optional[int],
     v_tot_um: int,
     w_tot_urad: int,
-    err_tot_um: int,
+    err_um: int,
+    iso_tot_um: int,
+    retreat_u: int,
     full_turn: bool,
     c_t_u: int,
     s_t_u: int,
 ) -> Optional[int]:
-    """Evaluate max(Bound 1, Bound 2) for one (obstacle, disk) pair. Returns surplus_um or None if unsafe."""
+    """Evaluate max(Bound 1, Bound 2, omnidirectional bound) for one (obstacle, disk) pair. Returns surplus_um or None
+    if unsafe. err_um: travel of the error speed for this disk. retreat_u: part (1e-6) of the commanded speed that has
+    to point away from an obstacle which the error speed could reach."""
     # Bound 1: Supporting hyperplane + half-interval heading envelope (alpha in [0, Theta_tot])
     if dist_um == 0 or full_turn:
         cv_u = _MICRO if sv != 0 else 0
@@ -404,15 +435,10 @@ def _check_directional_pair(
     app_v_um = -(-(cv_u * v_tot_um) // _MICRO)
     app_w_um = -(-(cw_u * abs(z_mm) * w_tot_urad) // (1_000 * _MICRO))
     dir_ctrl_um = app_v_um + app_w_um
-    dir_need_um = dir_ctrl_um + err_tot_um
+    surplus_um = g_ki_um - min(dir_ctrl_um + err_um, iso_tot_um)
 
     # Bound 2: Exact straight-segment distance minus rotation deviation (eliminates tangent-plane pessimism)
-    b2_valid = sv is not None
-    d_seg_um = dist_um
-    rot_dev_um = 0
-    l_star_um = 0
-    if b2_valid:
-        assert sv is not None
+    if sv is not None:
         dx_um = dx * 1_000
         dy_um = dy * 1_000
         l_star_um = min(v_tot_um, max(0, sv * dx_um)) if sv != 0 else 0
@@ -420,23 +446,27 @@ def _check_directional_pair(
         d_seg_um = isqrt(rem_x_um * rem_x_um + dy_um * dy_um)
         arc_u = min(2 * _MICRO, w_tot_urad)
         rot_dev_um = -(-(arc_u * v_tot_um) // _MICRO) + -(-(abs(z_mm) * arc_u) // 1_000)
+        surplus_um = max(surplus_um, d_seg_um - pad_um - rot_dev_um - err_um)
+    if surplus_um >= 0:
+        return surplus_um
 
-    if g_ki_um >= err_tot_um:
-        lb1_surplus_um = g_ki_um - dir_need_um
-        if b2_valid:
-            lb2_surplus_um = d_seg_um - pad_um - rot_dev_um - err_tot_um
-            surplus_um = max(lb1_surplus_um, lb2_surplus_um)
-        else:
-            surplus_um = lb1_surplus_um
-        return surplus_um if surplus_um >= 0 else None
-
-    # Already inside protection/error margin: allow ONLY strictly non-approaching nominal motion.
-    b2_non_approach = b2_valid and (
-        (l_star_um == 0 and rot_dev_um == 0) or (d_seg_um - rot_dev_um >= dist_um + 1)
-    )
-    if dir_ctrl_um == 0 or b2_non_approach:
+    # Not enough room for the error speed outside the protection margin: only nominal motion that never approaches, and
+    # only while the body itself stays out of its reach, or while the robot drives away faster than it (#113).
+    if dir_ctrl_um != 0:
+        return None
+    if g_ki_um + 1_000 * PROTECTION_MM >= err_um or retreat_u == 0:
         return g_ki_um
-    return None
+    if sv is None or sv * dx >= 0 or full_turn:
+        return None
+    side_mm = 0 if sw == 0 else abs(dy) if sw is None else max(0, sv * sw * dy)
+    away_u = (abs(dx) * c_t_u - side_mm * s_t_u) * 1_000 // (dist_um + 1)
+    return g_ki_um if away_u >= retreat_u else None
+
+
+def _retreat_part_u(code_v: int) -> int:
+    """Part (1e-6) of the speed that has to point away: RETREAT_UM_S over the speed. 0 for the brake, which is what a
+    refusal leads to anyway."""
+    return -(-RETREAT_UM_S * _MICRO // (10_000 * abs(code_v))) if code_v else _MICRO + 1
 
 
 def _heading_trig_bounds(w_tot_urad: int) -> Tuple[bool, int, int]:
@@ -449,20 +479,26 @@ def _heading_trig_bounds(w_tot_urad: int) -> Tuple[bool, int, int]:
     return False, c_t_u, s_t_u
 
 
+def _yaw_error_urad(age_ms: int) -> int:
+    """Largest heading error (urad) at standstill when the whole error speed is yaw rate, E / r."""
+    return -(-1_000 * E_ERROR_UM_S * (age_ms + 600) // (1_000 * MAX_OFFSET_MM))
+
+
 def directional_command_safe(
     obs: object,
     handover_ms: int,
     previous: Sequence[Tuple[int, int]],
     u1: Tuple[int, int],
 ) -> Optional[int]:
-    """Check Wolfram/MATLAB-verified max(Bound 1, Bound 2) directional safety per obstacle and disk.
+    """Check Wolfram/MATLAB-verified directional safety, max(Bound 1, Bound 2, omnidirectional), per obstacle and disk.
 
     Bound 1 uses the supporting hyperplane lemma with half-interval heading envelope alpha in [0, Theta_tot].
     Bound 2 uses exact straight-segment distance minus rotation deviation min(2, Theta_tot)*(V_tot + |z_k|).
     When an axis has mixed signs across recent tickets (e.g. steering left->0->right without stopping), that
     axis falls back to its omnidirectional worst-case contribution rather than forcing an unnecessary stop.
-    For obstacles already inside the protection/error margin (g_ki < err_tot), permits ONLY strictly
-    non-approaching nominal motion, enabling safe parallel corridor travel and escape away from rear/side walls.
+    For obstacles already inside the protection/error margin (g_ki < err), permits ONLY strictly non-approaching
+    nominal motion, enabling safe parallel corridor travel and escape away from rear/side walls. The error speed may
+    use up the protection margin then, but not reach the body: closer than that, only a faster retreat passes (#113).
 
     Returns minimum directional surplus (um) if safe, else None.
     """
@@ -488,20 +524,24 @@ def directional_command_safe(
         return None
     min_surplus_um = g_free_um - iso_tot_um
 
-    # 2. Conservative integer trigonometric envelope on |theta| <= w_tot_urad / 1e6
+    # 2. Conservative integer trigonometric envelope on |theta| <= w_tot_urad / 1e6, and the error speed per disk
     full_turn, c_t_u, s_t_u = _heading_trig_bounds(w_tot_urad)
+    cos_lo_u = _heading_trig_bounds(w_tot_urad + _yaw_error_urad(age_ms))[1]
+    v_peak_um = max(_AMP_UM[c[0]] for c in (u1, *previous))
+    err_um = [err_tot_um + _yaw_error_um(z, sv, v_tot_um, v_peak_um, age_ms, cos_lo_u) for z in DISK_CENTERS_MM]
+    retreat_u = 0 if u1 == (0, 0) else _retreat_part_u(u1[0])
 
     # 3. Per-obstacle, per-disk directional approach check
     for ox, oy, rad_mm, future_disp_mm in obs.obstacles:
         pad_um = (SURFACE_PAD_MM + rad_mm + future_disp_mm + obs.error_mm) * 1_000
-        for z_mm in DISK_CENTERS_MM:
+        for z_mm, err_z_um in zip(DISK_CENTERS_MM, err_um):
             dx = ox - z_mm
             dy = oy
             dist_um = isqrt((dx * dx + dy * dy) * _MICRO)
             g_ki_um = dist_um - pad_um
             surplus_ki = _check_directional_pair(
                 z_mm, dx, dy, dist_um, pad_um, g_ki_um,
-                sv, sw, v_tot_um, w_tot_urad, err_tot_um, full_turn, c_t_u, s_t_u,
+                sv, sw, v_tot_um, w_tot_urad, err_z_um, iso_tot_um, retreat_u, full_turn, c_t_u, s_t_u,
             )
             if surplus_ki is None:
                 return None
@@ -552,12 +592,16 @@ def project_safe_command_directional(
         if v_tot > max_v_tot:
             max_v_tot = v_tot
 
-    w_info: Dict[int, Tuple[Optional[int], int, bool, int, int]] = {}
+    v_older = max(_AMP_UM[c[0]] for c in previous)
+    yaw_error_urad = _yaw_error_urad(age_ms)
+
+    w_info: Dict[int, Tuple[Optional[int], int, bool, int, int, int]] = {}
     max_w_tot = 0
     for iw in ws:
         w_tot = dw_urad + -(-_axis_travel_bound_um_ms(previous, (0, iw), 1) // 1_000)
         ft, ct, st = _heading_trig_bounds(w_tot)
-        w_info[iw] = (_axis_sign(previous, (0, iw), 1), w_tot, ft, ct, st)
+        cos_lo = _heading_trig_bounds(w_tot + yaw_error_urad)[1]
+        w_info[iw] = (_axis_sign(previous, (0, iw), 1), w_tot, ft, ct, st, cos_lo)
         if w_tot > max_w_tot:
             max_w_tot = w_tot
 
@@ -584,7 +628,7 @@ def project_safe_command_directional(
             w_peak = max(_AMP_UM[iw], old_w_amp) + left_w
             if 1_000 * v_peak + HALF_TRACK_MM * w_peak > WHEEL_LIMIT_NM_S:
                 continue
-            _, w_tot, _, _, _ = w_info[iw]
+            w_tot = w_info[iw][1]
             if v_tot + -(-(MAX_OFFSET_MM * w_tot) // 1_000) + err_tot_um > g_free_um:
                 continue
             feasible_wheel.append(((_tracking_loss(request_um, (iv, iw)), abs(iv), abs(iw)), (iv, iw)))
@@ -592,12 +636,16 @@ def project_safe_command_directional(
 
     for _, cand in feasible_wheel:
         sv, v_tot = v_info[cand[0]]
-        sw, w_tot, ft, ct, st = w_info[cand[1]]
+        sw, w_tot, ft, ct, st, cos_lo = w_info[cand[1]]
+        v_peak = max(v_older, _AMP_UM[cand[0]])
+        err_z = {z: err_tot_um + _yaw_error_um(z, sv, v_tot, v_peak, age_ms, cos_lo) for z in DISK_CENTERS_MM}
+        iso_tot = v_tot + -(-(MAX_OFFSET_MM * w_tot) // 1_000) + err_tot_um
+        retreat = _retreat_part_u(cand[0])
         ok = True
         for g_ki_um, z_mm, dx, dy, dist_um, pad_um in active_pairs:
             if _check_directional_pair(
                 z_mm, dx, dy, dist_um, pad_um, g_ki_um,
-                sv, sw, v_tot, w_tot, err_tot_um, ft, ct, st,
+                sv, sw, v_tot, w_tot, err_z[z_mm], iso_tot, retreat, ft, ct, st,
             ) is None:
                 ok = False
                 break
@@ -843,20 +891,12 @@ class VariableRobustCBFGate:
         kept = (code, *previous)
         oldest = kept[HISTORY_TICKETS - 1:]
         if oldest:  # everything beyond the last weight counts as one ticket with the largest speed on each axis
-            merged_axes = []
-            for axis in (0, 1):
-                vals = [c[axis] for c in oldest]
-                amp = max(abs(x) for x in vals)
-                if amp == 0:
-                    merged_axes.append(0)
-                elif all(x >= 0 for x in vals):
-                    merged_axes.append(amp)
-                elif all(x <= 0 for x in vals):
-                    merged_axes.append(-amp)
-                else:
-                    # Mixed signs in merged tail: oppose newest sign so _axis_sign() conservatively sees None
-                    merged_axes.append(-amp if code[axis] >= 0 else amp)
-            kept = (*kept[:HISTORY_TICKETS - 1], (merged_axes[0], merged_axes[1]))
+            ends = [sorted((max(0, *(c[axis] for c in oldest)), min(0, *(c[axis] for c in oldest))), key=abs)
+                    for axis in (0, 1)]
+            other, largest = ((v, w) for v, w in zip(*ends))
+            kept = (*kept[:HISTORY_TICKETS - 1], largest)
+            if other != (0, 0):     # largest speed the other way: no more travel, but the sign has to be known (#113)
+                kept = (*kept, other)
         self.previous = kept
         self.state = "RUN"
         return Decision(kind="ACCEPT", reason="EXACT", code=code, surplus_um=g_out_um)

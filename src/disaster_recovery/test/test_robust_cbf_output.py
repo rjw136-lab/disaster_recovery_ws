@@ -5,6 +5,7 @@
 2. The scan reduced to one obstacle per robot disk gives the same room as all its points; movers keep moving.
 3. The robot slows down in front of a wall, does not stop again and again, and can always leave it.
 4. In the controller: off by default and then without any effect; the teleop relay is never filtered.
+5. Directional mode: many movers never push the walls out of the view, and none of them is left out (#113).
 """
 
 from __future__ import annotations
@@ -403,6 +404,50 @@ def test_directional_obstacle_view_covers_multiple_movers_and_respects_cap() -> 
     # Both rear mover and front mover swept segments must be present (rear=1 disk, front=2 disks)
     assert any(ox < -250 for ox, _, _, _ in view.obstacles)
     assert any(200 <= ox <= 500 and rad >= 210 for ox, _, rad, _ in view.obstacles)
+
+
+@pytest.mark.parametrize("speed, count", [(0.0, 64), (0.5, 8), (0.5, 32), (0.5, 40), (1.6, 4), (1.6, 16)])
+def test_many_movers_never_hide_a_wall_or_each_other(speed: float, count: int) -> None:
+    """Movers took all 64 places of the view, and the robot drove at full speed towards a wall 0.2 m ahead (#113)."""
+    from disaster_recovery.variable_robust_cbf import MAX_OBSTACLES, directional_command_safe
+
+    ranges = [math.inf] * 360
+    for beam in range(-60, 61):     # wall 0.2 m in front of base_link, 0 deg is index 180
+        ranges[180 + beam] = 0.232 / math.cos(beam * INCREMENT)
+    bearings = [math.pi / 2 + math.pi * k / (count - 1) for k in range(count)]      # beside and behind, driving away
+    movers = [(0.9 * math.cos(b), 0.9 * math.sin(b), speed * math.cos(b), speed * math.sin(b), 0.15) for b in bearings]
+    steady = ((15, 0),) * 3
+    alone = obstacle_view(1000, ranges, -math.pi, INCREMENT, -0.032, directional=True)
+    assert directional_command_safe(alone, 1200, steady, (15, 0)) is None
+    view = obstacle_view(1000, ranges, -math.pi, INCREMENT, -0.032, movers, directional=True)
+    assert len(view.obstacles) <= MAX_OBSTACLES
+    assert directional_command_safe(view, 1200, steady, (15, 0)) is None
+
+    # Every mover, now and at the end of the horizon, is one of the obstacles or beyond the free radius
+    for x, y, vx, vy, radius in movers:
+        for seconds in (0.0, 0.7):
+            px, py = 1000 * (x + vx * seconds), 1000 * (y + vy * seconds)
+            listed = any(math.hypot(px - ox, py - oy) + 1000 * radius <= r + 0.51 for ox, oy, r, _ in view.obstacles)
+            assert listed or math.hypot(px, py) - 1000 * radius >= view.free_radius_mm
+
+
+def test_directional_output_leaves_a_wall_that_the_error_speed_can_reach() -> None:
+    """Behind the robot is a wall, 5 mm from its body. It drives away without a stop, but does not turn there (#113)."""
+    for wish, moves in (((0.10, 0.0), True), ((0.02, 0.0), False), ((0.0, 0.3), False)):
+        out, x, accepted = RobustCbfOutput(directional=True), 0.0, 0
+        for k in range(12):
+            now = 1000 + 100 * k
+            out.begin_tick(now)
+            ranges = [math.inf] * 360
+            for beam in range(-60, 61):     # rear wall: 98 + 5 mm behind the rear disk, plus the range error of 17 mm
+                ranges[beam % 360] = (0.060 + 0.103 + 0.017 - 0.032 + x) / math.cos(beam * INCREMENT)
+            view = obstacle_view(now, ranges, -math.pi, INCREMENT, -0.032, directional=True)
+            if out.request(*wish, view, 0, at_rest=(out.active == (0.0, 0.0))):
+                accepted += 1
+            else:
+                out.stop()
+            x += 0.1 * out.active[0]
+        assert accepted == (12 if moves else 0), (wish, accepted, out.reason)
 
 
 def test_directional_output_smoothly_decelerates_without_no_margin_chatter() -> None:

@@ -9,6 +9,8 @@ Verifies:
 6. The strengthened bound covers command updates that are interrupted while the speed changes, also across tickets
    (#110): checked against a 1 ms actuator simulation, including the real gate.
 7. An older view costs the way that the released commands can have driven since then, not a fixed speed (#111).
+8. Directional mode keeps its promise under the whole error speed E (#113): no creep towards an obstacle inside the
+   margin, both signs of merged old tickets, and yaw-rate errors that turn the rest of the way.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from __future__ import annotations
 import math
 import random
 from typing import List, Sequence, Set, Tuple
+
+import pytest
 
 from disaster_recovery.variable_robust_cbf import (
     HISTORY_TICKETS,
@@ -402,6 +406,10 @@ def test_directional_cbf_permits_parallel_corridor_and_rear_escape_while_blockin
     g_rear = compute_surface_gap_um(rear_wall, 1100, ((0, 0),))
     assert g_rear is not None and g_rear < 0
     assert directional_command_safe(rear_wall, 1100, ((0, 0),), (7, 0)) is not None
+    assert directional_command_safe(rear_wall, 1100, ((0, 0),), (-3, 0)) is None
+    # The body is 5 mm from this wall and the error speed is worth 14 mm: a spin may touch it, but not at 20 mm (#113)
+    assert directional_command_safe(rear_wall, 1100, ((0, 0),), (0, 30)) is None
+    rear_wall = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((-195, 0, 15, 0),), error_mm=2)
     assert directional_command_safe(rear_wall, 1100, ((0, 0),), (0, 30)) is not None
     assert directional_command_safe(rear_wall, 1100, ((0, 0),), (0, -30)) is not None
     assert directional_command_safe(rear_wall, 1100, ((0, 0),), (-3, 0)) is None
@@ -564,3 +572,132 @@ def test_directional_command_safe_zero_violations_in_2d_se2_actuator_simulation(
             else:
                 assert min_d[z] >= init_d[z] - 1e-4, (codes, ox, oy, z, min_d[z], init_d[z])
     assert checked >= 150
+
+
+def _drive_beside_a_post(post_x_mm: int, wish_um: Tuple[int, int], ticks: int) -> Tuple[float, int]:
+    """Closed loop with a 200 ms old view of one post (radius 10 mm) on the x axis. While the wheels move, the whole
+    error speed of 20 mm/s pushes the robot towards the post. Returns the smallest body gap in mm and how many
+    commands were accepted."""
+    path = [(0.0, 0.0, 0.0)]
+    codes = [(0, 0)] * HISTORY_TICKETS
+    accepted = 0
+    least = math.inf
+    for k in range(ticks):
+        x, y, th = path[max(0, 100 * (k - 2))]
+        dx, dy = post_x_mm - x, -y
+        seen = (round(math.cos(th) * dx + math.sin(th) * dy), round(math.cos(th) * dy - math.sin(th) * dx), 11, 0)
+        now = 1000 + 100 * k
+        view = ObstacleView(t_ms=now - 100 * min(k, 2), free_radius_mm=3400, obstacles=(seen,))
+        got = project_safe_command_directional("auto", codes[-1], wish_um, view, now + 100, tuple(codes[-2::-1][:6]))
+        accepted += got is not None
+        x, y, th = path[-1]
+        for ms in range(1, 101):
+            part = min(1.0, ms / 80)
+            v, w = (a + (b - a) * part for a, b in zip(codes[-2], codes[-1]))
+            away = math.hypot(post_x_mm - x, y)
+            push = 0.020 / away if (v, w) != (0.0, 0.0) else 0.0
+            th += w * 1e-5
+            x += 0.01 * v * math.cos(th) + push * (post_x_mm - x)
+            y += 0.01 * v * math.sin(th) - push * y
+            path.append((x, y, th))
+            for z in (-60, 20):
+                least = min(least, math.hypot(post_x_mm - x - z * math.cos(th), y + z * math.sin(th)) - 98 - 10)
+        codes.append(got[0] if got is not None else (0, 0))
+    return least, accepted
+
+
+@pytest.mark.parametrize("post_x_mm, wish_um", [
+    (-60 - 108 - 41, (10_000, 0)),      # drive away from a post behind, slower than the error speed
+    (-60 - 108 - 41, (15_000, 0)),
+    (20 + 108 + 45, (0, 30_000)),       # turn on the spot in front of a post
+    (20 + 108 + 45, (0, 100_000)),
+])
+def test_motion_that_the_error_speed_can_outrun_never_reaches_the_obstacle(
+    post_x_mm: int, wish_um: Tuple[int, int]
+) -> None:
+    """Such commands passed for ever inside the 40 mm margin, and the body went 23 to 38 mm into the post (#113)."""
+    least, accepted = _drive_beside_a_post(post_x_mm, wish_um, 80)
+    assert least > 0.0
+    assert 0 < accepted < 80
+
+
+def test_retreat_faster_than_the_error_speed_is_possible_from_any_gap() -> None:
+    """Twice the error speed: the ramps from and to standstill have half the speed of the target on average."""
+    for gap_mm in (1, 5, 20, 41):
+        least, accepted = _drive_beside_a_post(-60 - 108 - gap_mm, (50_000, 0), 40)
+        assert accepted == 40
+        assert least > gap_mm - 1.0
+    near = ObstacleView(t_ms=1000, free_radius_mm=3400, obstacles=((-60 - 98 - 15 - 5, 0, 15, 0),))
+    for speed, moves in ((1, False), (3, False), (5, True), (7, True)):
+        assert (directional_command_safe(near, 1100, ((0, 0),), (speed, 0)) is not None) is moves
+    # While it drives away, the brake that the gate keeps ready is no reason to stop
+    assert directional_command_safe(near, 1100, ((7, 0), (0, 0)), (0, 0)) is not None
+
+
+@pytest.mark.parametrize("wishes, axis, post", [
+    ([(-7, 1), (0, 1), (7, 1), (14, 1), (15, 1), (15, 1), (8, 1), (1, 1)] + [(0, 1)] * 6, 0, (155, 0, 15, 0)),
+    ([(7, 1), (0, 1), (-7, 1), (-7, 1), (-7, 1)] + [(0, 1)] * 6, 0, (155, 0, 15, 0)),
+    ([(1, -31), (1, 0), (1, 31), (1, 54), (1, 54), (1, 31)] + [(1, 0)] * 6, 1, (-95, -155, 15, 0)),
+    ([(1, 31), (1, 0), (1, -31), (1, -54), (1, -54), (1, -31)] + [(1, 0)] * 6, 1, (-95, -155, 15, 0)),
+])
+def test_merged_old_tickets_keep_both_signs(
+    wishes: List[Tuple[int, int]], axis: int, post: Tuple[int, int, int, int]
+) -> None:
+    """Older tickets count as one. When the newest six are 0 on an axis, the gate took one sign for the whole history,
+    although the robot had driven both ways, and allowed a way towards the obstacle on the other side (#113)."""
+    gate = VariableRobustCBFGate(directional=True)
+    assert gate.arm(0, 1, "auto", True)
+    codes: List[Tuple[int, int]] = [(0, 0)]
+    for k, wish in enumerate(wishes):
+        gate.push("auto", 1, 100 * k, *((c + 0.2 * ((c > 0) - (c < 0))) / 100 for c in wish))
+        decision = gate.tick(100 * k, _clear_view(100 * k, 90_000), 0)
+        assert decision.code == wish
+        codes.append(wish)
+    assert min(c[axis] for c in codes) < 0 < max(c[axis] for c in codes)
+    # Same verdict as with the full history, and the same size of the bounds
+    for u1 in ((0, 0), codes[-1]):
+        assert travel_bound_pm(gate.previous, u1) >= travel_bound_pm(codes[::-1], u1)
+        for age in (100, 300, 600):
+            view = ObstacleView(t_ms=1000, free_radius_mm=90_000, obstacles=(post,))
+            assert directional_command_safe(view, 1000 + age, codes[::-1], u1) is None
+            assert directional_command_safe(view, 1000 + age, gate.previous, u1) is None
+    assert min(c[axis] for c in gate.previous) == min(c[axis] for c in codes)
+    assert max(c[axis] for c in gate.previous) == max(c[axis] for c in codes)
+
+
+def _least_gap_with_yaw_error(v_mm_s: float, age_ms: int, yaw_ms: int, post: Tuple[int, int], z_mm: int) -> float:
+    """Straight drive at a steady speed, stop as late as the model allows. The error speed E = |dv| + 60 mm |dw| =
+    20 mm/s acts from the scan to the standstill: yaw_ms of it as yaw rate, then as slip towards the post."""
+    x = y = th = 0.0
+    full = age_ms + 100 + 200 + 20
+    least = math.inf
+    for t in range(age_ms + 600):
+        v = v_mm_s * min(1.0, max(0.0, 1.0 - (t + 0.5 - full) / 250))
+        th += 20.0 / 60.0 * 1e-3 if t < yaw_ms else 0.0
+        x += v * math.cos(th) * 1e-3
+        y += v * math.sin(th) * 1e-3
+        dx, dy = post[0] - x - z_mm * math.cos(th), post[1] - y - z_mm * math.sin(th)
+        away = math.hypot(dx, dy)
+        if t >= yaw_ms:
+            x, y, away = x + 0.020 * dx / away, y + 0.020 * dy / away, away - 0.020
+        least = min(least, away)
+    return least
+
+
+@pytest.mark.parametrize("age_ms, post_x_mm", [(100, 102), (200, 114), (300, 132), (400, 144), (500, 162), (600, 174)])
+def test_yaw_rate_error_stays_within_the_protection_margin(age_ms: int, post_x_mm: int) -> None:
+    """Yaw rate as error turns the rest of the way: a post beside it came up to 14.8 mm into the margin (#113)."""
+    previous, code = ((15, 0),) * HISTORY_TICKETS, (15, 0)
+    radius, checked = 20, 0
+    for post_y_mm in range(150, 260):
+        view = ObstacleView(t_ms=1000, free_radius_mm=90_000, obstacles=((post_x_mm, post_y_mm, radius, 0),))
+        if directional_command_safe(view, 1000 + age_ms, previous, code) is None:
+            continue
+        checked += 1
+        for z_mm in (-60, 20):
+            for yaw_ms in range(0, age_ms + 601, 50):
+                least = _least_gap_with_yaw_error(150.0, age_ms, yaw_ms, (post_x_mm, post_y_mm), z_mm)
+                assert least >= 98 + 40 + radius + view.error_mm, (post_y_mm, z_mm, yaw_ms, least)
+        if checked == 3:
+            break
+    assert checked == 3
