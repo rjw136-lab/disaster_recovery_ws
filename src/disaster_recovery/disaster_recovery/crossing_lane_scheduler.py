@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 import numpy as np
 
-from disaster_recovery.dynamic_tracker import predict_track_trajectory
+from disaster_recovery.dynamic_tracker import predict_track_sweep, predict_track_trajectory
 from disaster_recovery.recovery_math import normalize_angle
 
 
@@ -100,9 +100,10 @@ class CrossingLaneScheduler:
             np.arange(0, self.launch_search_steps + self.rollout_steps + 1, dtype=np.float64) * self.rollout_dt
         )
         self._s_grid = self._taus_full[:k_cross]
+        # (rollout step, launch step) -> prediction index
         self._win_idx = (
-            np.arange(k_launch, dtype=np.int64)[:, None]
-            + np.arange(k_cross, dtype=np.int64)[None, :]
+            np.arange(k_cross, dtype=np.int64)[:, None]
+            + np.arange(k_launch, dtype=np.int64)[None, :]
         )
 
         self._mode: str = "INACTIVE"
@@ -367,6 +368,40 @@ class CrossingLaneScheduler:
 
         return (efx, efy), (elx, ely), float(x_r), float(y_r)
 
+    @staticmethod
+    def _occupied_samples(
+        wx: np.ndarray, wy: np.ndarray, row_len: int, grid: Any, occ: np.ndarray, level: float
+    ) -> np.ndarray:
+        """Indices of the samples of a (rotated) rectangle lying in a cell of `grid` with `occ` at or above `level`.
+
+        wx and wy hold the rectangle row by row, `row_len` samples each.
+        """
+        n = int(grid.n)
+        ix = np.floor(wx / float(grid.res)) - int(grid.origin_ix)
+        iy = np.floor(wy / float(grid.res)) - int(grid.origin_iy)
+        # Coordinates change monotonically along rows and columns, so the corners bound them all
+        corners = [(ix.item(k), iy.item(k)) for k in (0, row_len - 1, -row_len, -1)]
+        if all(0 <= cx < n and 0 <= cy < n for cx, cy in corners):
+            return cast(np.ndarray, (occ.take((ix * n + iy).astype(np.intp)) >= level).nonzero()[0])
+        inside = ((ix >= 0) & (ix < n) & (iy >= 0) & (iy < n)).nonzero()[0]
+        cells = (ix[inside] * n + iy[inside]).astype(np.intp)
+        return cast(np.ndarray, inside[occ.take(cells) >= level])
+
+    @staticmethod
+    def _on_dynamic_trail(px: np.ndarray, py: np.ndarray, confirmed_tracks: Sequence[Any]) -> np.ndarray:
+        """Which points lie on the footprint of a track or on the discs sampled along its observed trail."""
+        on_trail = np.zeros(px.shape, dtype=bool)
+        for trk in confirmed_tracks:
+            r_base = max(0.10, float(getattr(trk, "radius", 0.15)))
+            discs = [(float(getattr(trk, "x", 0.0)), float(getattr(trk, "y", 0.0)), (r_base + 0.04) * (r_base + 0.04))]
+            hist = getattr(trk, "pos_history", ())
+            for hi in range(0, len(hist), max(1, len(hist) // 8)):
+                discs.append((float(hist[hi][1]), float(hist[hi][2]), (r_base + 0.025) ** 2))
+            for cx, cy, r2 in discs:
+                dx, dy = px - cx, py - cy
+                on_trail |= (dx * dx + dy * dy) <= r2
+        return on_trail
+
     def _measure_lateral_lanes(
         self,
         pc: Tuple[float, float],
@@ -402,53 +437,25 @@ class CrossingLaneScheduler:
         x_hi_tube = max(0.24, r_obs + 0.06)
         x_vals = np.arange(x_lo_tube, x_hi_tube + 1e-6, 0.04, dtype=np.float64)
 
-        wx = pcx + x_vals[:, None] * efx + y_vals[None, :] * elx
-        wy = pcy + x_vals[:, None] * efy + y_vals[None, :] * ely
-        occ_2d = np.zeros(wx.shape, dtype=bool)
-
-        # Build confirmed dynamic-obstacle footprint + observed-trail mask for local_grid.occ
-        # (moving cylinders decay slowly in local_grid.occ; masking observed physical obstacle
-        # footprints prevents moving trails from posing as fake static gate walls while never
-        # erasing real static pillars).
-        dyn_disk = np.zeros(wx.shape, dtype=bool)
-        for trk in confirmed_tracks:
-            tx = float(getattr(trk, "x", 0.0))
-            ty = float(getattr(trk, "y", 0.0))
-            r_base = max(0.10, float(getattr(trk, "radius", 0.15)))
-            trad = r_base + 0.04
-            dx_d = wx - tx
-            dy_d = wy - ty
-            dyn_disk |= (dx_d * dx_d + dy_d * dy_d) <= (trad * trad)
-            hist = getattr(trk, "pos_history", ())
-            if hist:
-                n_h = len(hist)
-                stride_h = max(1, n_h // 8)
-                trad_h2 = (r_base + 0.025) ** 2
-                for hi in range(0, n_h, stride_h):
-                    _, hx, hy = hist[hi]
-                    dyn_disk |= ((wx - float(hx)) ** 2 + (wy - float(hy)) ** 2) <= trad_h2
+        # Tube samples in world coordinates, one row of len(y_vals) samples per x: only the column of a blocked
+        # sample matters below
+        wx = ((pcx + x_vals * efx)[:, None] + y_vals * elx).ravel()
+        wy = ((pcy + x_vals * efy)[:, None] + y_vals * ely).ravel()
+        blocked_y = np.zeros(len(y_vals), dtype=bool)
 
         # Source 1: DynamicObstacleTracker static_occ (already dynamic-masked)
         if dynamic_tracker is not None and getattr(dynamic_tracker, "grid_initialized", False):
-            s_res = float(dynamic_tracker.res)
-            s_n = int(dynamic_tracker.n)
-            six = np.floor(wx / s_res).astype(np.int32) - int(dynamic_tracker.origin_ix)
-            siy = np.floor(wy / s_res).astype(np.int32) - int(dynamic_tracker.origin_iy)
-            inb = (six >= 0) & (six < s_n) & (siy >= 0) & (siy < s_n)
-            six_c = np.clip(six, 0, s_n - 1)
-            siy_c = np.clip(siy, 0, s_n - 1)
-            occ_2d |= inb & (dynamic_tracker.static_occ[six_c, siy_c] >= 0.50)
+            hits = self._occupied_samples(wx, wy, len(y_vals), dynamic_tracker, dynamic_tracker.static_occ, 0.50)
+            blocked_y[hits % len(y_vals)] = True
 
-        # Source 2: Local occupancy grid (excluding dynamic obstacle disk & observed trail)
+        # Source 2: Local occupancy grid, except samples on a confirmed dynamic obstacle's footprint or observed trail
+        # (moving cylinders decay slowly in local_grid.occ; masking observed physical obstacle footprints prevents
+        # moving trails from posing as fake static gate walls while never erasing real static pillars)
         if local_grid is not None and getattr(local_grid, "initialized", False):
-            l_res = float(local_grid.res)
-            l_n = int(local_grid.n)
-            lix = np.floor(wx / l_res).astype(np.int32) - int(local_grid.origin_ix)
-            liy = np.floor(wy / l_res).astype(np.int32) - int(local_grid.origin_iy)
-            inb_l = (lix >= 0) & (lix < l_n) & (liy >= 0) & (liy < l_n)
-            lix_c = np.clip(lix, 0, l_n - 1)
-            liy_c = np.clip(liy, 0, l_n - 1)
-            occ_2d |= inb_l & (local_grid.occ[lix_c, liy_c] >= 0.45) & (~dyn_disk)
+            hits = self._occupied_samples(wx, wy, len(y_vals), local_grid, local_grid.occ, 0.45)
+            if hits.size:
+                hits = hits[~self._on_dynamic_trail(wx[hits], wy[hits], confirmed_tracks)]
+                blocked_y[hits % len(y_vals)] = True
 
         # Source 3: Current LiDAR scan points in crossing tube (excluding instantaneous dynamic disks)
         if scan_pts is not None and len(scan_pts) > 0:
@@ -472,11 +479,11 @@ class CrossingLaneScheduler:
                 if np.any(in_tube):
                     y_bins = np.rint((gy_s[in_tube] + n_half * dy_step) / dy_step).astype(np.int32)
                     y_bins = np.clip(y_bins, 0, len(y_vals) - 1)
-                    occ_2d[0, y_bins] = True
+                    blocked_y[y_bins] = True
 
-        blocked_y = np.any(occ_2d, axis=0)
+        blocked = blocked_y.tolist()
         seed_idx = n_half  # y == 0.0
-        if blocked_y[seed_idx]:
+        if blocked[seed_idx]:
             free_idxs = np.flatnonzero(~blocked_y)
             if len(free_idxs) == 0:
                 return ((0.0,), (0.0, 0.0, False, False)) if return_opening else (0.0,)
@@ -486,10 +493,10 @@ class CrossingLaneScheduler:
             seed_idx = near_i
 
         i_lo = seed_idx
-        while i_lo > 0 and not blocked_y[i_lo - 1]:
+        while i_lo > 0 and not blocked[i_lo - 1]:
             i_lo -= 1
         i_hi = seed_idx
-        while i_hi < (len(y_vals) - 1) and not blocked_y[i_hi + 1]:
+        while i_hi < (len(y_vals) - 1) and not blocked[i_hi + 1]:
             i_hi += 1
 
         # Wall face sits between the outermost free sample and first blocked sample
@@ -586,22 +593,26 @@ class CrossingLaneScheduler:
         dy_s = centers_search[:, 1] - pcy
         ox_g = dx_s * efx + dy_s * efy
         oy_g = dx_s * elx + dy_s * ely
-        ox_win = ox_g[self._win_idx]  # (K, K)
-        oy_win = oy_g[self._win_idx]
 
         dx_n = centers_now[:, 0] - pcx
         dy_n = centers_now[:, 1] - pcy
         ox_now = dx_n * efx + dy_n * efy
         oy_now = dx_n * elx + dy_n * ely
 
+        # The robot never moves back during a launch, so the steps before x_exit are the first n_act ones
         x_rob_s = x_launch_start + v_use * self._s_grid
-        active_s = x_rob_s <= (x_exit + 0.15)
-        active_s[0] = True
+        n_act = max(1, int(np.count_nonzero(x_rob_s <= (x_exit + 0.15))))
+        x_act = x_rob_s[:n_act]
+        req_act = req_dist[:n_act]
+        ox_now_act, oy_now_act = ox_now[:n_act], oy_now[:n_act]
 
         # Realistic differential-drive lateral convergence speed during an unaligned launch
         max_lat_shift = (0.45 * v_use) * self._s_grid
-        dx2_win = (x_rob_s[None, :] - ox_win) ** 2
-        dx2_now_std = (x_rob_s - ox_now) ** 2
+        win = self._win_idx[:n_act]
+        dx2_win = x_act[:, None] - ox_g.take(win)
+        dx2_win *= dx2_win
+        oy_win = oy_g.take(win)
+        dx2_now_std = (x_act - ox_now_act) ** 2
 
         results: List[Dict[str, float]] = []
         for y_lane in lane_candidates:
@@ -618,8 +629,8 @@ class CrossingLaneScheduler:
             # Future launches (aligned to y_l)
             dy_win = y_l - oy_win
             dists_all = np.sqrt(dx2_win + dy_win * dy_win)
-            margins_all = np.where(active_s[None, :], dists_all - req_dist[None, :], np.inf)
-            raw_masked = np.where(active_s[None, :], dists_all, np.inf)
+            min_raw_j = dists_all.min(axis=0)
+            min_margin_j = (dists_all - req_act[:, None]).min(axis=0)
 
             # Immediate launch (j=0) respects differential-drive lateral rate limit
             dy_rem = y_l - y_r
@@ -628,22 +639,18 @@ class CrossingLaneScheduler:
                 # Penalize forward progress slightly during steep diagonal transition
                 diag_scale = max(0.70, math.cos(math.atan2(min(abs(dy_rem), 0.30), 0.45)))
                 x_rob_now = x_launch_start + (v_use * diag_scale) * self._s_grid
-                act_now = x_rob_now <= (x_exit + 0.15)
-                act_now[0] = True
-                dx_n_c = x_rob_now - ox_now
-                dy_n_c = y_rob_now - oy_now
+                n_now = max(1, int(np.count_nonzero(x_rob_now <= (x_exit + 0.15))))
+                dx_n_c = (x_rob_now - ox_now)[:n_now]
+                dy_n_c = (y_rob_now - oy_now)[:n_now]
                 d_now = np.sqrt(dx_n_c * dx_n_c + dy_n_c * dy_n_c)
-                margin_now = float(np.where(act_now, d_now - req_dist, np.inf).min())
-                raw_now = float(np.where(act_now, d_now, np.inf).min())
+                margin_now = float((d_now - req_dist[:n_now]).min())
             else:
-                dy_n_s = y_l - oy_now
+                dy_n_s = y_l - oy_now_act
                 d_now = np.sqrt(dx2_now_std + dy_n_s * dy_n_s)
-                margin_now = float(np.where(active_s, d_now - req_dist, np.inf).min())
-                raw_now = float(np.where(active_s, d_now, np.inf).min())
+                margin_now = float((d_now - req_act).min())
+            raw_now = float(d_now.min())
 
-            min_margin_j = margins_all.min(axis=1)
-            min_raw_j = raw_masked.min(axis=1)
-            safe_js = np.flatnonzero(min_margin_j[j_min:] >= 0.0)
+            safe_js = (min_margin_j[j_min:] >= 0.0).nonzero()[0]
             if len(safe_js) > 0:
                 j_best = int(safe_js[0]) + j_min
                 t_launch = float(t_base + j_best * self.rollout_dt)
@@ -801,9 +808,9 @@ class CrossingLaneScheduler:
             if not getattr(trk, "is_confirmed", False):
                 continue
             pred = (
-                dynamic_tracker.predict_trajectory(trk, (0.0,))
-                if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_trajectory")
-                else predict_track_trajectory(trk, (0.0,))
+                dynamic_tracker.predict_sweep(trk)
+                if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_sweep")
+                else predict_track_sweep(trk)
             )
             r_obs = max(0.10, float(getattr(trk, "radius", 0.15)))
             tid = getattr(trk, "track_id", None)
