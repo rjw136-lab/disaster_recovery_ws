@@ -194,6 +194,7 @@ class RecoveryController(Node):
         self.declare_parameter('enable_spatiotemporal_dynamic_control', True)
         self.declare_parameter('astar_deterministic_budget', False)
         self.declare_parameter('astar_max_expansions_total', 24000)
+        self.declare_parameter('astar_max_expansions_per_tick', 0)  # deterministic mode only, 0 = no cap
 
     def _read_parameters(self):
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
@@ -253,6 +254,7 @@ class RecoveryController(Node):
         )
         self.astar_deterministic_budget = bool(self.get_parameter('astar_deterministic_budget').value)
         self.astar_max_expansions_total = int(self.get_parameter('astar_max_expansions_total').value)
+        self.astar_max_expansions_per_tick = int(self.get_parameter('astar_max_expansions_per_tick').value)
         self.enable_cbf_safety_shield = bool(self.get_parameter('enable_cbf_safety_shield').value)
         self.cbf_inner_loop_hz = float(self.get_parameter('cbf_inner_loop_hz').value)
         self.cbf_front_offset_m = float(self.get_parameter('cbf_front_offset_m').value)
@@ -375,6 +377,7 @@ class RecoveryController(Node):
                 self.local_planner.configure_deterministic_astar_budget(
                     enabled=True,
                     max_expansions_total=self.astar_max_expansions_total,
+                    max_expansions_per_tick=self.astar_max_expansions_per_tick or None,
                 )
             if self.recovery_strategy == 'proposed_rl':
                 phase4_active = self.enable_cbf_safety_shield or self.enable_dynamic_tracker

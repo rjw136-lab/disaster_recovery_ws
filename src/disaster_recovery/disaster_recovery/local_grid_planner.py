@@ -933,14 +933,28 @@ class ProposedRecoveryPlanner:
         shortcut_fraction: float = 0.55,
         pass1_fraction: float = 0.60,
         fallback_expansions: int = 4000,
+        max_expansions_per_tick: Optional[int] = None,
     ) -> None:
-        """Enable or configure wall-clock-free deterministic expansion-budget A* mode."""
+        """Enable or configure wall-clock-free deterministic expansion-budget A* mode.
+
+        A tick expands at most max_expansions_total cells plus the tight pass's half of fallback_expansions.
+        max_expansions_per_tick caps that sum: if it is larger, all budgets shrink by the same factor (#107).
+        """
         if max_expansions_total <= 0 or max_expansions_per_candidate <= 0:
             raise ValueError("deterministic A* expansion budgets must be positive")
         if fallback_expansions < 0:
             raise ValueError("fallback_expansions must be non-negative")
         if not (0.0 < shortcut_fraction <= 1.0) or not (0.0 < pass1_fraction <= 1.0):
             raise ValueError("deterministic budget fractions must lie in (0, 1]")
+        if max_expansions_per_tick is not None:
+            if max_expansions_per_tick <= 0:
+                raise ValueError("max_expansions_per_tick must be positive")
+            worst_tick = max_expansions_total + (fallback_expansions + 1) // 2
+            if worst_tick > max_expansions_per_tick:
+                max_expansions_per_candidate = max(
+                    1, max_expansions_per_candidate * max_expansions_per_tick // worst_tick)
+                fallback_expansions = fallback_expansions * max_expansions_per_tick // worst_tick
+                max_expansions_total = max_expansions_per_tick - (fallback_expansions + 1) // 2
         self.deterministic_astar_budget = bool(enabled)
         self.deterministic_max_expansions_total = int(max_expansions_total)
         self.deterministic_max_expansions_per_candidate = int(max_expansions_per_candidate)

@@ -7,6 +7,7 @@ Verifies that when deterministic_astar_budget=True:
 3. Pass 2 (tight C-space pass) triggers deterministically without consulting wall clock.
 4. Default mode (deterministic_astar_budget=False) preserves existing wall-clock behavior, including a 65 ms budget
    that starts before the first cost map is built.
+5. The optional per-tick cap bounds all searches of one tick together, fallbacks included (#107).
 """
 
 from __future__ import annotations
@@ -17,9 +18,11 @@ from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pytest
+import rclpy
 
 from disaster_recovery import local_grid_planner as lgp
 from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner
+from disaster_recovery.recovery_controller import RecoveryController
 from disaster_recovery.recovery_types import Waypoint
 
 
@@ -241,3 +244,91 @@ def test_deterministic_pass2_tight_corridor_invariant_to_clock(monkeypatch: pyte
     assert path_ij is not None and len(path_ij) > 0
     assert chosen_idx == 0
     assert planner.last_used_tight_pass is True
+
+
+def _plan_out_of_a_sealed_room(planner: ProposedRecoveryPlanner) -> Tuple[Optional[List[Tuple[int, int]]], int]:
+    """Plan from inside a closed 3.6 m x 3.6 m room: every search runs dry. Returns (path, expansions of the tick)."""
+    side = np.linspace(-1.8, 1.8, 180)
+    edge = np.full_like(side, 1.8)
+    walls = np.vstack([np.column_stack(pair) for pair in ((side, edge), (side, -edge), (edge, side), (-edge, side))])
+    planner.observe(0.0, 0.0, 0.0, walls.astype(np.float32))
+    wps = deque(Waypoint(2.5, y, 0.0) for y in (-1.5, -0.9, -0.3, 0.3, 0.9, 1.5))
+    path_ij = planner._step_plan_path(
+        rx=0.0, ry=0.0, waypoint_stack=wps, now_sec=10.0,
+        semantic_obstacles=None, semantic_hazards=None, dynamic_obstacles=None,
+    )[2]
+    return path_ij, planner.last_astar_expansions
+
+
+def test_total_budget_alone_does_not_bound_a_tick() -> None:
+    """Why the cap exists: the fallback budget comes on top of max_expansions_total and does not shrink with it."""
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(enabled=True, max_expansions_total=3000)
+    path_ij, expansions = _plan_out_of_a_sealed_room(planner)
+    assert path_ij is None
+    assert expansions > 3000
+
+
+@pytest.mark.parametrize("cap", [1, 2, 777, 3000, 12000])
+def test_per_tick_cap_bounds_all_searches_of_a_tick(cap: int) -> None:
+    """Shortcuts, blocked top, fallback and tight pass together never expand more cells than the cap."""
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(enabled=True, max_expansions_per_tick=cap)
+    path_ij, expansions = _plan_out_of_a_sealed_room(planner)
+    assert path_ij is None
+    assert 0.9 * cap - 1 <= expansions <= cap
+    half_fallback = planner.deterministic_fallback_expansions - planner.deterministic_fallback_expansions // 2
+    assert planner.deterministic_max_expansions_total + half_fallback == cap
+
+
+def test_per_tick_cap_keeps_the_proportions_of_the_budgets() -> None:
+    """A tenth of the default worst case (26000 cells) leaves a tenth of each budget."""
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(enabled=True, max_expansions_per_tick=2600)
+    assert planner.deterministic_max_expansions_total == 2400
+    assert planner.deterministic_max_expansions_per_candidate == 1000
+    assert planner.deterministic_fallback_expansions == 400
+
+
+@pytest.mark.parametrize("cap", [None, 26000, 100000])
+def test_cap_above_the_worst_case_changes_nothing(cap: Optional[int]) -> None:
+    """No cap, or one the default budgets already respect, keeps the default budgets."""
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(enabled=True, max_expansions_per_tick=cap)
+    assert planner.deterministic_max_expansions_total == 24000
+    assert planner.deterministic_max_expansions_per_candidate == 10000
+    assert planner.deterministic_fallback_expansions == 4000
+
+
+@pytest.mark.parametrize("cap", [0, -5])
+def test_per_tick_cap_must_be_positive(cap: int) -> None:
+    """A cap without any search is a configuration mistake, not a way to switch the planner off."""
+    with pytest.raises(ValueError):
+        ProposedRecoveryPlanner().configure_deterministic_astar_budget(enabled=True, max_expansions_per_tick=cap)
+
+
+def test_controller_parameter_sets_the_cap() -> None:
+    """astar_max_expansions_per_tick: 0 (default) means no cap; it reaches the planner in deterministic mode only."""
+    expected = {
+        (): (False, 24000, 4000),
+        ("astar_max_expansions_per_tick:=2600",): (False, 24000, 4000),
+        ("astar_deterministic_budget:=true",): (True, 24000, 4000),
+        ("astar_deterministic_budget:=true", "astar_max_expansions_per_tick:=2600"): (True, 2400, 400),
+    }
+    for options, want in expected.items():
+        args = ["--ros-args", "-p", "recovery_strategy:=proposed"]
+        for option in options:
+            args += ["-p", option]
+        rclpy.init(args=args)
+        try:
+            node = RecoveryController()
+            planner = node.local_planner
+            assert planner is not None
+            assert (
+                planner.deterministic_astar_budget,
+                planner.deterministic_max_expansions_total,
+                planner.deterministic_fallback_expansions,
+            ) == want
+            node.destroy_node()
+        finally:
+            rclpy.shutdown()
