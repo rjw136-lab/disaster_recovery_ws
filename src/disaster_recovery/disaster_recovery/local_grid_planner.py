@@ -1396,7 +1396,7 @@ class ProposedRecoveryPlanner:
         # Pass A: Check candidates WITHOUT relaxing blocked goal cells first so a rock-buried
         # stack-top breadcrumb (m-1) does not lure the robot against the front face of debris
         # when an earlier trailing breadcrumb (m-2, m-3, ...) is clearly reachable.
-        blocked_top_candidates = []
+        blocked_top_candidates: List[int] = []
         path, idx = self._astar_pass_a(
             rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat, astar_budget,
             axial_core_mask, astar_hw, pass_a_groups, blocked_top_candidates
@@ -2505,6 +2505,8 @@ class ProposedRecoveryPlanner:
             self.last_astar_expansions = 0
         else:
             self.last_used_tight_pass = False
+            # The 65 ms budget includes the first cost map. Deterministic mode must never read the clock.
+            total_deadline = math.inf if self.deterministic_astar_budget else time.perf_counter() + 0.065
             hard_blocked, soft_cost = self.grid.build_cost_maps(
                 rx,
                 ry,
@@ -2562,7 +2564,6 @@ class ProposedRecoveryPlanner:
                         self.last_used_tight_pass = True
                 self.last_astar_expansions = int(exp_counter[0])
             else:
-                total_deadline = time.perf_counter() + 0.065
                 pass1_deadline = min(total_deadline, time.perf_counter() + 0.035)
                 path_ij, chosen_idx = self._plan_topological_astar(
                     rx,

@@ -5,14 +5,15 @@ Verifies that when deterministic_astar_budget=True:
    tight-pass selection, or expansion counts.
 2. Shortcut candidates cannot starve trailing breadcrumbs under a fixed expansion budget.
 3. Pass 2 (tight C-space pass) triggers deterministically without consulting wall clock.
-4. Default mode (deterministic_astar_budget=False) preserves existing wall-clock behavior.
+4. Default mode (deterministic_astar_budget=False) preserves existing wall-clock behavior, including a 65 ms budget
+   that starts before the first cost map is built.
 """
 
 from __future__ import annotations
 
 import math
 from collections import deque
-from typing import List
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -112,6 +113,54 @@ def test_default_wall_clock_mode_still_times_out_under_clock_jump(monkeypatch: p
         semantic_obstacles=None, semantic_hazards=None, dynamic_obstacles=None,
     )
     assert path_ij is None and idx is None
+
+
+def _plan_with_slow_cost_maps(monkeypatch: pytest.MonkeyPatch, cost_map_sec: float) -> Optional[List[Tuple[int, int]]]:
+    """Default-mode plan on a fake clock: 3 ms per clock read, plus cost_map_sec inside every cost map build."""
+    clock = {"now": 100.0}
+
+    def perf_counter() -> float:
+        clock["now"] += 0.003
+        return clock["now"]
+
+    planner = ProposedRecoveryPlanner()
+    wps = _build_corridor_scene(planner)
+    build_cost_maps = planner.grid.build_cost_maps
+
+    def slow_build_cost_maps(*args: Any, **kwargs: Any) -> Any:
+        clock["now"] += cost_map_sec
+        return build_cost_maps(*args, **kwargs)
+
+    monkeypatch.setattr(planner.grid, "build_cost_maps", slow_build_cost_maps)
+    monkeypatch.setattr(lgp.time, "perf_counter", perf_counter)
+    path_ij = planner._step_plan_path(
+        rx=2.0, ry=0.0, waypoint_stack=wps, now_sec=10.0,
+        semantic_obstacles=None, semantic_hazards=None, dynamic_obstacles=None,
+    )[2]
+    return path_ij
+
+
+def test_default_mode_charges_first_cost_map_to_total_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 65 ms default budget starts before the first cost map, so a 70 ms build leaves nothing for A*."""
+    assert _plan_with_slow_cost_maps(monkeypatch, cost_map_sec=0.0)
+    assert _plan_with_slow_cost_maps(monkeypatch, cost_map_sec=0.070) is None
+
+
+def test_deterministic_mode_never_reads_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deterministic planning must not even read perf_counter, so no deadline can creep into its result."""
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(enabled=True)
+    wps = _build_corridor_scene(planner)
+
+    def forbidden_clock() -> float:
+        raise AssertionError("deterministic A* read the wall clock")
+
+    monkeypatch.setattr(lgp.time, "perf_counter", forbidden_clock)
+    path_ij = planner._step_plan_path(
+        rx=2.0, ry=0.0, waypoint_stack=wps, now_sec=10.0,
+        semantic_obstacles=None, semantic_hazards=None, dynamic_obstacles=None,
+    )[2]
+    assert path_ij
 
 
 def test_deterministic_budget_prevents_shortcut_starvation_of_trailing_waypoints() -> None:
