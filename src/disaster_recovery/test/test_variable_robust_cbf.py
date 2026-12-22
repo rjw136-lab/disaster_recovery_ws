@@ -10,14 +10,7 @@ Verifies:
 
 from __future__ import annotations
 
-import math
-
-import pytest
-
 from disaster_recovery.variable_robust_cbf import (
-    E_ERROR_UM_S,
-    MAX_OFFSET_MM,
-    Decision,
     ObstacleView,
     VariableRobustCBFGate,
     backup_stop_pm,
@@ -133,7 +126,7 @@ def test_fail_closed_on_stale_view_reversal_clock_fault_and_invalid_inputs() -> 
 
 
 def test_320_preregistered_seeds_match_independent_brute_force() -> None:
-    """8 seeds x 40 commands = 320 cases: project_safe_command matches independent exhaustive search with 0 mismatches."""
+    """8 seeds x 40 commands = 320 cases: project_safe_command matches an independent exhaustive search."""
     import random
     from disaster_recovery.variable_robust_cbf import (
         HALF_TRACK_MM,
@@ -186,15 +179,16 @@ def test_320_preregistered_seeds_match_independent_brute_force() -> None:
         for _ in range(40):
             mode = rng.choice(("web", "auto"))
             neg_cap, pos_cap, turn_cap = MODE_LIMITS_UM[mode]
-            old = (rng.randint(-neg_cap // 10_000, pos_cap // 10_000), rng.randint(-turn_cap // 10_000, turn_cap // 10_000))
+            old_v = rng.randint(-neg_cap // 10_000, pos_cap // 10_000)
+            old = (old_v, rng.randint(-turn_cap // 10_000, turn_cap // 10_000))
             v_req = rng.randint(0, pos_cap) if old[0] >= 0 else rng.randint(-neg_cap, 0)
             w_req = rng.randint(0, turn_cap) if old[1] >= 0 else rng.randint(-turn_cap, 0)
             g_um = rng.randint(0, 250_000)
             got = project_safe_command(mode, old, (v_req, w_req), g_um)
             exp = brute_force(mode, old, (v_req, w_req), g_um)
-            assert got == exp, f"Mismatch at seed_idx={s_idx} mode={mode} old={old} req={(v_req,w_req)} g={g_um}: {got} != {exp}"
+            case = f"seed_idx={s_idx} mode={mode} old={old} req={(v_req, w_req)} g={g_um}"
+            assert got == exp, f"Mismatch at {case}: {got} != {exp}"
             if got is not None:
                 assert tightened_b_prime_pm(old, got) <= g_um * 1_000_000
             total += 1
     assert total == 320
-

@@ -3178,32 +3178,34 @@ class RecoveryController(Node):
                 if pub is not None:
                     try:
                         pub.publish(self._zero_twist())
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self.get_logger().error(f"zero cmd_vel was not published: {exc!r}")
                 return False
             self.pub_cmd_vel.publish(cmd)
             return True
 
-    def stop_robot(self):
+    def stop_robot(self) -> bool:
+        """Publish a zero command. Returns False when it could not be sent (the base may keep its last command)."""
         lock = getattr(self, "_cmd_lock", None)
         guard = lock if lock is not None else nullcontext()
         with guard:
             self.last_cmd_v = 0.0
             self.last_cmd_w = 0.0
             pub = getattr(self, "pub_cmd_vel", None)
-            if pub is None:
-                return
+            if pub is None or (rclpy is not None and not rclpy.ok()):
+                return False
             try:
-                if rclpy is None or rclpy.ok():
-                    pub.publish(self._zero_twist())
-            except Exception:
-                pass
+                pub.publish(self._zero_twist())
+            except Exception as exc:
+                self.get_logger().error(f"zero cmd_vel was not published: {exc!r}")
+                return False
+            return True
 
 
 def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = None) -> None:
     """Signal-shielded shutdown sequence ensuring a second SIGINT/SIGTERM cannot abort cleanup."""
     in_main_thread = threading.current_thread() is threading.main_thread()
-    prev_handlers: Dict[int, Any] = {}
+    prev_handlers: Dict[signal.Signals, Any] = {}
     if in_main_thread:
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -3212,6 +3214,10 @@ def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = Non
             except (ValueError, OSError):
                 pass
 
+    def _stop_or_fail() -> None:
+        if node.stop_robot() is False:
+            raise RuntimeError("zero cmd_vel was not sent: the robot may keep its last command")
+
     def _default_rclpy_shutdown() -> None:
         if rclpy is not None and rclpy.ok():
             rclpy.shutdown()
@@ -3219,7 +3225,7 @@ def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = Non
     shutdown_fn = rclpy_shutdown_fn if rclpy_shutdown_fn is not None else _default_rclpy_shutdown
     steps = (
         ("inhibit_command_output", lambda: node.inhibit_command_output("SHUTDOWN")),
-        ("stop_robot", node.stop_robot),
+        ("stop_robot", _stop_or_fail),
         ("destroy_node", node.destroy_node),
         ("rclpy_shutdown", shutdown_fn),
     )
@@ -3237,7 +3243,8 @@ def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = Non
     finally:
         for sig, handler in prev_handlers.items():
             try:
-                signal.signal(sig, handler)
+                # None: the old handler was installed from C and cannot be put back; never stay on SIG_IGN
+                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
             except (ValueError, OSError):
                 pass
     if errors:
@@ -3245,11 +3252,20 @@ def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = Non
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # rclpy's own handlers close the ROS context at once, and then the stop command can no longer be sent.
+    # Here a signal is only recorded: the loop ends after the current callback, with the context still open,
+    # and repeated signals cannot interrupt the stop sequence.
+    received_signals: List[int] = []
+    rclpy.init(args=args, signal_handler_options=rclpy.signals.SignalHandlerOptions.NO)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda signum, _frame: received_signals.append(signum))
     node = RecoveryController()
+    executor = rclpy.get_global_executor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        while rclpy.ok() and not received_signals:
+            executor.spin_once(timeout_sec=0.1)
+    except rclpy.executors.ExternalShutdownException:
         pass
     finally:
         shutdown_controller_safely(node)
