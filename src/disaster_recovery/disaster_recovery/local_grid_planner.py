@@ -20,6 +20,7 @@ from functools import lru_cache
 from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 
+from disaster_recovery import recovery_math
 from disaster_recovery.dynamic_tracker import predict_track_centers, predict_track_sweep, take_cells_or_zero
 # Normalize angle to [-pi, pi] in O(1); NaN for non-finite input.
 from disaster_recovery.recovery_math import normalize_angle as _normalize_angle
@@ -719,6 +720,15 @@ def _astar_2d_counted(
         hard_flat = np.asarray(hard_blocked, dtype=bool).tobytes()
     if soft_flat is None:
         soft_flat = _flat_costs(soft_cost)
+    if recovery_math.FAST_PATHS is not None:
+        found, cost, n_expanded = recovery_math.fast_astar(
+            recovery_math.FAST_PATHS, hard_flat, soft_flat, (n_x, n_y), start_ij, goal_ij, max_expansions, deadline,
+            float(heuristic_weight) * 1.0001,
+        )
+        if expansion_counter is not None:
+            expansion_counter[0] += n_expanded
+        return found, cost
+
     inf_val = float("inf")
     g_score: Dict[int, float] = {}      # touched cells only: a tick makes a dozen searches, most of them short
     g_known = g_score.get

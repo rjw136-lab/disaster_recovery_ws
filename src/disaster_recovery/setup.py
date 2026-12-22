@@ -1,4 +1,4 @@
-from setuptools import find_packages, setup
+from setuptools import Extension, find_packages, setup
 import os
 from glob import glob
 
@@ -21,6 +21,11 @@ setup(
         (os.path.join('share', package_name, 'models', 'turtlebot3_burger'), glob('models/turtlebot3_burger/*')),
         (os.path.join('share', package_name, 'web'), glob('web/*.html') + glob('web/*.css')),
     ],
+    # Same results as the Python versions, which the node uses when there was no compiler (recovery_math.py)
+    ext_modules=[Extension(
+        package_name + '._fast_paths', [package_name + '/fast_paths.c'],
+        extra_compile_args=['-O2', '-ffp-contract=off'], optional=True,
+    )],
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='Jong Woo Ro',

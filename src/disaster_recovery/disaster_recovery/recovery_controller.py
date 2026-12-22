@@ -72,6 +72,7 @@ from disaster_recovery.cbf_safety_shield import DEFAULT_LIDAR_OFFSET_X, Discrete
 from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
 from disaster_recovery.stop_signals import STOP_DELIVERY_S, STOP_SIGNALS, run_until_stop_signal
 from disaster_recovery.recovery_math import (
+    FAST_PATHS,
     normalize_angle,
     normalize_angles,
     apply_motor_deadzone,
@@ -625,6 +626,8 @@ class RecoveryController(Node):
         control_period_s = 1.0 / max(1.0, float(self.cbf_inner_loop_hz))
         self.timer = self.create_timer(control_period_s, self.control_loop)
 
+        if FAST_PATHS is None:
+            self.get_logger().warn("Compiled search and scan matching not found, using the slow Python versions (#117)")
         self.get_logger().info("Recovery Controller Node Initialized. Awaiting sensors and heartbeat...")
 
     # -----------------------------------------------------------------------------

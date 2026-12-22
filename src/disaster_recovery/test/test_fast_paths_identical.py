@@ -1,17 +1,42 @@
-"""The faster search, matching, visibility check and grid shift give exactly what the plain versions give (#116)."""
+"""The faster search, matching, visibility check and grid shift give what the plain versions give (#116, #117)."""
+import ctypes
 import heapq
 import math
+import subprocess
+import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pytest
 
+from disaster_recovery import recovery_math
 from disaster_recovery.dynamic_tracker import take_cells_or_zero
 from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner, _astar_2d_counted
 from disaster_recovery.scan_matching import _nearest_points
 
 _STEPS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+
+
+@pytest.fixture(scope="session")
+def compiled(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
+    """The C version, built from the sources the way colcon builds it."""
+    out = tmp_path_factory.mktemp("fast_paths")
+    subprocess.run(
+        [sys.executable, "setup.py", "build_ext", "--build-lib", str(out / "lib"), "--build-temp", str(out / "tmp")],
+        cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True,
+    )
+    (library,) = (out / "lib" / "disaster_recovery").glob("_fast_paths*.so")
+    return recovery_math.load_fast_paths(str(library))
+
+
+@pytest.fixture(params=["python", "C"])
+def version(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, compiled: ctypes.CDLL) -> str:
+    """Run the test with the Python version and with the C version."""
+    monkeypatch.setattr(recovery_math, "FAST_PATHS", compiled if request.param == "C" else None)
+    return str(request.param)
 
 
 def plain_astar(
@@ -57,7 +82,7 @@ def plain_astar(
 
 
 @pytest.mark.parametrize("seed", range(40))
-def test_search_is_the_plain_search(seed: int) -> None:
+def test_search_is_the_plain_search(seed: int, version: str) -> None:
     """Same path, cost and expansions: walls, soft halos, starts on the rim or inside a wall, small budgets."""
     rng = np.random.default_rng(seed)
     shape = (int(rng.integers(5, 45)), int(rng.integers(5, 45)))
@@ -66,7 +91,7 @@ def test_search_is_the_plain_search(seed: int) -> None:
     if seed % 2:
         soft[:] = 0.0                               # equal costs everywhere: many ties
     for budget in (1, 15, 5000):
-        for weight in (1.0, 1.25, 1.75):
+        for weight in (1.0, 1.25, 1.75, 1 / 1.0001):      # the last one: equal f with different g
             start, goal = (tuple(int(v) for v in rng.integers(0, shape)) for _ in range(2))
             if hard[goal] or start == goal:
                 continue
@@ -78,6 +103,38 @@ def test_search_is_the_plain_search(seed: int) -> None:
             assert (path, cost, count[0]) == plain_astar(
                 hard, soft, (start[0], start[1]), (goal[0], goal[1]), budget, weight
             )
+
+
+def test_flooding_a_full_size_map_is_the_plain_search(version: str) -> None:
+    """150 x 150 cells with a walled-in goal: every free cell is searched and the open list outgrows its first size."""
+    rng = np.random.default_rng(5)
+    hard, soft = np.zeros((150, 150), dtype=bool), (rng.random((150, 150)) * 5.5).astype(np.float32)
+    hard[139:144, 139:144] = True
+    hard[141, 141] = False
+    count = [0]
+    path, cost = _astar_2d_counted(
+        hard, soft, (75, 75), (141, 141), max_expansions=10 ** 6, heuristic_weight=1.0, expansion_counter=count)
+    assert (path, cost, count[0]) == plain_astar(hard, soft, (75, 75), (141, 141), 10 ** 6, 1.0)
+    assert count[0] == 150 * 150 - 25
+
+
+def test_search_stops_at_the_deadline(version: str) -> None:
+    """A deadline that has passed stops the search before the first cell, a far one changes nothing."""
+    free, count, past = np.zeros((40, 40)), [0], time.perf_counter() - 1
+    late = _astar_2d_counted(free > 0, free, (0, 0), (39, 39), deadline=past, expansion_counter=count)
+    assert (late, count) == ((None, math.inf), [0])
+    in_time = _astar_2d_counted(free > 0, free, (0, 0), (39, 39), deadline=time.perf_counter() + 60)
+    assert in_time == _astar_2d_counted(free > 0, free, (0, 0), (39, 39)) and in_time[0] is not None
+
+
+def test_wrong_sizes_are_refused(compiled: ctypes.CDLL) -> None:
+    """The C code trusts the sizes it is given, so the wrapper checks them."""
+    with pytest.raises(ValueError):
+        recovery_math.fast_astar(compiled, bytes(99), [0.0] * 100, (10, 10), (0, 0), (9, 9), 50, None, 1.0)
+    with pytest.raises(ValueError):
+        recovery_math.fast_nearest(compiled, np.zeros(3), np.zeros(2), np.zeros(4), np.zeros(4))
+    with pytest.raises(ValueError):
+        recovery_math.fast_nearest(compiled, np.zeros(3), np.zeros(3), np.zeros(0), np.zeros(0))
 
 
 def plain_visible(grid: Any, rx: float, ry: float, wp: Any) -> bool:
@@ -118,7 +175,7 @@ def test_breadcrumb_visible_is_the_plain_check() -> None:
     assert 60 < sum(answers) < 540
 
 
-def test_nearest_points_is_the_plain_formula() -> None:
+def test_nearest_points_is_the_plain_formula(version: str) -> None:
     """Same index (the first of equal ones) and distance, and old content of the work arrays does not matter."""
     rng = np.random.default_rng(4)
     work_x, work_y = np.full((170, 180), np.nan), np.full((170, 180), np.nan)

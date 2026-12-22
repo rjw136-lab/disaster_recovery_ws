@@ -4,6 +4,8 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from disaster_recovery import recovery_math
+
 
 def icp_match_2d(
     src_pts,
@@ -230,6 +232,8 @@ def _nearest_points(
     array takes 259 kB, and new ones for every step of every iteration made 670 page faults, a third of the time of a
     match on a Pi 4.
     """
+    if recovery_math.FAST_PATHS is not None:
+        return recovery_math.fast_nearest(recovery_math.FAST_PATHS, qx, qy, ref_x, ref_y)
     np.subtract(qx[:, np.newaxis], ref_x, out=work_x)
     np.subtract(qy[:, np.newaxis], ref_y, out=work_y)
     np.multiply(work_x, work_x, out=work_x)

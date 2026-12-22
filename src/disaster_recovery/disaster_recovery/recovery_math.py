@@ -1,7 +1,10 @@
 """Angle wrapping, quaternion yaw, motor deadzone compensation, the RL blend gate and the LaserScan range limits of
-the recovery controller."""
+the recovery controller, and its two heaviest loops in C."""
+import ctypes
+import importlib.util
 import math
-from typing import Any, Optional, Tuple
+from array import array
+from typing import Any, List, Optional, Sequence, Tuple, cast
 
 import numpy as np
 
@@ -168,3 +171,67 @@ def scan_angles_finite_f32(
             return False
         last = a_min_f32 + np.float32(n_rays - 1) * inc_f32
         return bool(np.isfinite(last))
+
+
+def load_fast_paths(path: str) -> ctypes.CDLL:
+    """
+    Open fast_paths.c compiled: the A* search and the nearest-point search, bit for bit as in Python (#117).
+
+    colcon builds it as disaster_recovery._fast_paths (setup.py). Without it, for example when the sources run without
+    a build, FAST_PATHS is None and the callers use their Python versions: same results, but on the Raspberry Pi a full
+    search then takes far longer than a control tick. It sits in this module because local_grid_planner may import no
+    other one for it (test_s2_api.py).
+    """
+    lib = ctypes.CDLL(path)
+    ptr, i32, i64, f64 = ctypes.c_void_p, ctypes.c_int32, ctypes.c_int64, ctypes.c_double
+    lib.fp_astar.argtypes = [ctypes.c_char_p, ptr, i32, i32, i32, i32, i64, f64, f64, ptr, ptr, ptr]
+    lib.fp_astar.restype = i64
+    lib.fp_nearest.argtypes = [ptr, ptr, i64, ptr, ptr, i64, ptr, ptr]
+    lib.fp_nearest.restype = None
+    return lib
+
+
+def _find_fast_paths() -> Optional[ctypes.CDLL]:
+    spec = importlib.util.find_spec("disaster_recovery._fast_paths")
+    return load_fast_paths(spec.origin) if spec is not None and spec.origin else None
+
+
+FAST_PATHS = _find_fast_paths()
+
+
+def fast_astar(
+    lib: ctypes.CDLL, hard: Sequence[int], soft: Sequence[float], shape: Tuple[int, int], start: Tuple[int, int],
+    goal: Tuple[int, int], max_expansions: int, deadline: Optional[float], weight: float,
+) -> Tuple[Optional[List[Tuple[int, int]]], float, int]:
+    """(path, cost, expansions). hard and soft are flat, row by row; start and goal lie inside, goal is not hard."""
+    n_x, n_y = shape
+    hard_bytes: bytes = hard if isinstance(hard, bytes) else bytes(bytearray(hard))
+    costs = cast("array[float]", soft) if isinstance(soft, array) and soft.typecode == "d" else array("d", soft)
+    if not len(hard_bytes) == len(costs) == n_x * n_y:
+        raise ValueError(f"maps of {len(hard_bytes)} and {len(costs)} cells for a grid of {n_x} x {n_y}")
+    cells = (ctypes.c_int32 * (n_x * n_y))()
+    length, cost = ctypes.c_int32(), ctypes.c_double()
+    expansions = lib.fp_astar(
+        hard_bytes, costs.buffer_info()[0], n_x, n_y, start[0] * n_y + start[1], goal[0] * n_y + goal[1],
+        max_expansions, float("inf") if deadline is None else deadline, weight,
+        cells, ctypes.byref(length), ctypes.byref(cost),
+    )
+    if expansions < 0:
+        raise MemoryError("A* search")
+    path = [(c // n_y, c % n_y) for c in reversed(cells[:length.value])]
+    return path or None, cost.value, expansions
+
+
+def fast_nearest(
+    lib: ctypes.CDLL, qx: np.ndarray, qy: np.ndarray, ref_x: np.ndarray, ref_y: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Index of the nearest reference point of each query point (finite coordinates), and its distance (m)."""
+    qx, qy, ref_x, ref_y = (np.ascontiguousarray(a, dtype=np.float64) for a in (qx, qy, ref_x, ref_y))
+    if not (qx.shape == qy.shape == (len(qx),) and ref_x.shape == ref_y.shape == (len(ref_x),) and len(ref_x)):
+        raise ValueError("point coordinates must be 1-D, of equal length, with at least one reference point")
+    index, distance = np.empty(len(qx), dtype=np.int64), np.empty(len(qx))
+    lib.fp_nearest(
+        qx.ctypes.data, qy.ctypes.data, len(qx), ref_x.ctypes.data, ref_y.ctypes.data, len(ref_x),
+        index.ctypes.data, distance.ctypes.data,
+    )
+    return index, distance
