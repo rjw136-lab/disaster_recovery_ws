@@ -34,8 +34,11 @@ Key Behaviors:
 
 import os
 import math
+import signal
+import threading
 import time
 import collections
+from contextlib import nullcontext
 from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 try:
@@ -532,6 +535,9 @@ class RecoveryController(Node):
 
         # Sensor & Obstacle Flags
         self.obstacle_detected = False
+        self._cmd_lock = threading.Lock()
+        self._cmd_inhibit_event = threading.Event()
+        self._cmd_inhibit_reason = ""
         self.td3_obstacle_detected = False
         self.active_target_wp = None
         self.aruco_docking_complete = False
@@ -1550,7 +1556,7 @@ class RecoveryController(Node):
             if rx_sec is not None:
                 self._last_teleop_rx_sec = rx_sec
                 self._last_teleop_nonzero = (abs(v) > 1e-4 or abs(w) > 1e-4)
-            self.pub_cmd_vel.publish(msg)
+            self.publish_cmd_vel_safe(msg)
 
     def cb_dock_complete(self, msg: Bool):
         if not msg.data:
@@ -2009,7 +2015,7 @@ class RecoveryController(Node):
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
                 return True
             else:
                 cross_sched = (
@@ -2343,7 +2349,7 @@ class RecoveryController(Node):
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
 
                 # Structured planner/CBF blackbox diagnostic log (immediate on NORMAL/STUCK/ESCAPE transition,
                 # throttled 1 Hz during STUCK/ESCAPE/CBF-slack and 5 Hz-equivalent -> 5 s in normal cruising)
@@ -2520,7 +2526,7 @@ class RecoveryController(Node):
             cmd.angular.z = max(-self.w_max, min(self.w_max, float(w_cmd)))
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
-            self.pub_cmd_vel.publish(cmd)
+            self.publish_cmd_vel_safe(cmd)
             return True
         return False
 
@@ -2561,7 +2567,7 @@ class RecoveryController(Node):
                 cmd.angular.z = max(-self.w_max, min(self.w_max, angular_speed))
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
             else:
                 # Target heading aligned
                 self.stop_robot()
@@ -2599,7 +2605,7 @@ class RecoveryController(Node):
                 cmd.angular.z = max(-self.w_max, min(self.w_max, self.kp_ang * 0.5 * heading_diff))
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
             else:
                 # Waypoint reached
                 self.stop_robot()
@@ -2720,7 +2726,7 @@ class RecoveryController(Node):
             cmd.angular.z = max(-self.w_max, min(self.w_max, float(w_blend)))
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
-            self.pub_cmd_vel.publish(cmd)
+            self.publish_cmd_vel_safe(cmd)
 
         # 6. Handover to ArUco Visual Docking
         elif self.state == SystemState.HANDOVER_TO_ARUCO:
@@ -3125,15 +3131,109 @@ class RecoveryController(Node):
         except Exception:
             pass
 
+    def _zero_twist(self) -> Any:
+        if Twist is not Any:
+            return Twist()
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            linear=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+            angular=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+        )
+
+    def inhibit_command_output(self, reason: str = "") -> None:
+        """Atomically block non-zero commands BEFORE waiting for _cmd_lock, then emit zero."""
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        if inhibit_ev is None:
+            inhibit_ev = threading.Event()
+            self._cmd_inhibit_event = inhibit_ev
+        inhibit_ev.set()
+        self._cmd_inhibit_reason = str(reason)
+        self.stop_robot()
+
+    def clear_command_inhibit(self) -> None:
+        """Explicitly clear command inhibition on verified re-arm."""
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        if inhibit_ev is not None:
+            inhibit_ev.clear()
+        self._cmd_inhibit_reason = ""
+
+    def publish_cmd_vel_safe(self, cmd: Any) -> bool:
+        """Publish cmd_vel under _cmd_lock, forcing zero if command inhibition is active."""
+        lock = getattr(self, "_cmd_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        with guard:
+            if inhibit_ev is not None and inhibit_ev.is_set():
+                self.last_cmd_v = 0.0
+                self.last_cmd_w = 0.0
+                pub = getattr(self, "pub_cmd_vel", None)
+                if pub is not None:
+                    try:
+                        pub.publish(self._zero_twist())
+                    except Exception:
+                        pass
+                return False
+            self.pub_cmd_vel.publish(cmd)
+            return True
+
     def stop_robot(self):
-        self.last_cmd_v = 0.0
-        self.last_cmd_w = 0.0
-        try:
-            if rclpy.ok():
-                stop_cmd = Twist()
-                self.pub_cmd_vel.publish(stop_cmd)
-        except Exception:
-            pass
+        lock = getattr(self, "_cmd_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        with guard:
+            self.last_cmd_v = 0.0
+            self.last_cmd_w = 0.0
+            pub = getattr(self, "pub_cmd_vel", None)
+            if pub is None:
+                return
+            try:
+                if rclpy is None or rclpy.ok():
+                    pub.publish(self._zero_twist())
+            except Exception:
+                pass
+
+
+def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = None) -> None:
+    """Signal-shielded shutdown sequence ensuring a second SIGINT/SIGTERM cannot abort cleanup."""
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_handlers: Dict[int, Any] = {}
+    if in_main_thread:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, signal.SIG_IGN)
+            except (ValueError, OSError):
+                pass
+
+    def _default_rclpy_shutdown() -> None:
+        if rclpy is not None and rclpy.ok():
+            rclpy.shutdown()
+
+    shutdown_fn = rclpy_shutdown_fn if rclpy_shutdown_fn is not None else _default_rclpy_shutdown
+    steps = (
+        ("inhibit_command_output", lambda: node.inhibit_command_output("SHUTDOWN")),
+        ("stop_robot", node.stop_robot),
+        ("destroy_node", node.destroy_node),
+        ("rclpy_shutdown", shutdown_fn),
+    )
+    errors: List[Exception] = []
+    try:
+        for step_name, step_fn in steps:
+            try:
+                step_fn()
+            except Exception as exc:
+                errors.append(exc)
+                try:
+                    node.get_logger().error(f"shutdown step {step_name} failed: {exc!r}")
+                except Exception:
+                    pass
+    finally:
+        for sig, handler in prev_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+    if errors:
+        raise errors[0]
 
 
 def main(args=None):
@@ -3144,10 +3244,7 @@ def main(args=None):
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
-        node.stop_robot()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_controller_safely(node)
 
 
 if __name__ == '__main__':
