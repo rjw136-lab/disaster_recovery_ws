@@ -369,9 +369,12 @@ class RecoveryController(Node):
                 unstuck_min_disp_m=self.unstuck_min_disp_m,
                 phase2b_mode=self.is_phase2b,
                 enable_spatiotemporal_dynamic_control=self.enable_spatiotemporal_dynamic_control,
-                deterministic_astar_budget=self.astar_deterministic_budget,
-                deterministic_max_expansions_total=self.astar_max_expansions_total,
             )
+            if self.astar_deterministic_budget:
+                self.local_planner.configure_deterministic_astar_budget(
+                    enabled=True,
+                    max_expansions_total=self.astar_max_expansions_total,
+                )
             if self.recovery_strategy == 'proposed_rl':
                 phase4_active = self.enable_cbf_safety_shield or self.enable_dynamic_tracker
                 if self.use_semantic_rl_policy:

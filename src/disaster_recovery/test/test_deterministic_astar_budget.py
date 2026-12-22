@@ -52,10 +52,11 @@ def _build_corridor_scene(planner: ProposedRecoveryPlanner) -> deque:
 
 def test_deterministic_mode_invariant_to_adversarial_wall_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Adversarial perf_counter jumps (+5.0 s per call) must NOT change deterministic A* output."""
-    p_normal = ProposedRecoveryPlanner(
-        deterministic_astar_budget=True,
-        deterministic_max_expansions_total=12000,
-        deterministic_max_expansions_per_candidate=4000,
+    p_normal = ProposedRecoveryPlanner()
+    p_normal.configure_deterministic_astar_budget(
+        enabled=True,
+        max_expansions_total=12000,
+        max_expansions_per_candidate=4000,
     )
     wps_normal = _build_corridor_scene(p_normal)
     _, _, path_ref, idx_ref, _, _ = p_normal._step_plan_path(
@@ -77,10 +78,11 @@ def test_deterministic_mode_invariant_to_adversarial_wall_clock(monkeypatch: pyt
 
     monkeypatch.setattr(lgp.time, "perf_counter", adversarial_perf_counter)
 
-    p_jitter = ProposedRecoveryPlanner(
-        deterministic_astar_budget=True,
-        deterministic_max_expansions_total=12000,
-        deterministic_max_expansions_per_candidate=4000,
+    p_jitter = ProposedRecoveryPlanner()
+    p_jitter.configure_deterministic_astar_budget(
+        enabled=True,
+        max_expansions_total=12000,
+        max_expansions_per_candidate=4000,
     )
     wps_jitter = _build_corridor_scene(p_jitter)
     _, _, path_jit, idx_jit, _, _ = p_jitter._step_plan_path(
@@ -103,7 +105,7 @@ def test_default_wall_clock_mode_still_times_out_under_clock_jump(monkeypatch: p
         return ticks["t"]
 
     monkeypatch.setattr(lgp.time, "perf_counter", huge_jump)
-    p_default = ProposedRecoveryPlanner(deterministic_astar_budget=False)
+    p_default = ProposedRecoveryPlanner()
     wps = _build_corridor_scene(p_default)
     _, _, path_ij, idx, _, _ = p_default._step_plan_path(
         rx=2.0, ry=0.0, waypoint_stack=wps, now_sec=10.0,
@@ -114,11 +116,12 @@ def test_default_wall_clock_mode_still_times_out_under_clock_jump(monkeypatch: p
 
 def test_deterministic_budget_prevents_shortcut_starvation_of_trailing_waypoints() -> None:
     """Blocked early shortcuts must not starve reachable trailing breadcrumbs."""
-    planner = ProposedRecoveryPlanner(
-        deterministic_astar_budget=True,
-        deterministic_max_expansions_total=6000,
-        deterministic_max_expansions_per_candidate=2000,
-        deterministic_shortcut_fraction=0.55,
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(
+        enabled=True,
+        max_expansions_total=6000,
+        max_expansions_per_candidate=2000,
+        shortcut_fraction=0.55,
     )
     # Build an impermeable wall at x=1.0 separating early waypoints from robot at x=2.0
     pts: List[List[float]] = []
@@ -161,10 +164,11 @@ def test_deterministic_pass2_tight_corridor_invariant_to_clock(monkeypatch: pyte
 
     monkeypatch.setattr(lgp.time, "perf_counter", jump_clock)
 
-    planner = ProposedRecoveryPlanner(
-        deterministic_astar_budget=True,
-        deterministic_max_expansions_total=16000,
-        deterministic_max_expansions_per_candidate=6000,
+    planner = ProposedRecoveryPlanner()
+    planner.configure_deterministic_astar_budget(
+        enabled=True,
+        max_expansions_total=16000,
+        max_expansions_per_candidate=6000,
     )
     # Full-width wall at x=1.0 with narrow opening at y in (-0.08, +0.08):
     # At res=0.04, normal inflation (0.085 m -> 2.125 cells) seals y=0,

@@ -716,7 +716,7 @@ _NEIGHBORS_8 = (
 )
 
 
-def astar_2d(
+def _astar_2d_counted(
     hard_blocked: np.ndarray,
     soft_cost: np.ndarray,
     start_ij: Tuple[int, int],
@@ -825,6 +825,32 @@ def astar_2d(
     return None, inf_val
 
 
+def astar_2d(
+    hard_blocked: np.ndarray,
+    soft_cost: np.ndarray,
+    start_ij: Tuple[int, int],
+    goal_ij: Tuple[int, int],
+    max_expansions: int = 3500,
+    deadline: Optional[float] = None,
+    heuristic_weight: float = 1.0,
+    hard_flat: Optional[list] = None,
+    soft_flat: Optional[list] = None,
+) -> Tuple[Optional[List[Tuple[int, int]]], float]:
+    """8-connected 2D A* planner avoiding corners and soft obstacle halos."""
+    return _astar_2d_counted(
+        hard_blocked,
+        soft_cost,
+        start_ij,
+        goal_ij,
+        max_expansions=max_expansions,
+        deadline=deadline,
+        heuristic_weight=heuristic_weight,
+        hard_flat=hard_flat,
+        soft_flat=soft_flat,
+        expansion_counter=None,
+    )
+
+
 class ProposedRecoveryPlanner:
     """
     Integrated Layer-2 planner:
@@ -845,27 +871,15 @@ class ProposedRecoveryPlanner:
         unstuck_min_disp_m: float = 0.06,
         phase2b_mode: bool = False,
         enable_spatiotemporal_dynamic_control: bool = True,
-        deterministic_astar_budget: bool = False,
-        deterministic_max_expansions_total: int = 24000,
-        deterministic_max_expansions_per_candidate: int = 10000,
-        deterministic_shortcut_fraction: float = 0.55,
-        deterministic_pass1_fraction: float = 0.60,
-        deterministic_fallback_expansions: int = 4000,
     ):
         self.phase2b_mode = bool(phase2b_mode)
         self.enable_spatiotemporal_dynamic_control = bool(enable_spatiotemporal_dynamic_control)
-        if deterministic_max_expansions_total <= 0 or deterministic_max_expansions_per_candidate <= 0:
-            raise ValueError("deterministic A* expansion budgets must be positive")
-        if deterministic_fallback_expansions < 0:
-            raise ValueError("deterministic_fallback_expansions must be non-negative")
-        if not (0.0 < deterministic_shortcut_fraction <= 1.0) or not (0.0 < deterministic_pass1_fraction <= 1.0):
-            raise ValueError("deterministic budget fractions must lie in (0, 1]")
-        self.deterministic_astar_budget = bool(deterministic_astar_budget)
-        self.deterministic_max_expansions_total = int(deterministic_max_expansions_total)
-        self.deterministic_max_expansions_per_candidate = int(deterministic_max_expansions_per_candidate)
-        self.deterministic_shortcut_fraction = float(deterministic_shortcut_fraction)
-        self.deterministic_pass1_fraction = float(deterministic_pass1_fraction)
-        self.deterministic_fallback_expansions = int(deterministic_fallback_expansions)
+        self.deterministic_astar_budget: bool = False
+        self.deterministic_max_expansions_total: int = 24000
+        self.deterministic_max_expansions_per_candidate: int = 10000
+        self.deterministic_shortcut_fraction: float = 0.55
+        self.deterministic_pass1_fraction: float = 0.60
+        self.deterministic_fallback_expansions: int = 4000
         self.last_astar_expansions: int = 0
         self.grid = RollingLocalGrid(
             size_m=size_m,
@@ -936,6 +950,29 @@ class ProposedRecoveryPlanner:
         self.last_stuck_reason: str = "NONE"
         self.last_min_lidar_dist: float = 3.5
         self.last_escape_escalated: bool = False
+
+    def configure_deterministic_astar_budget(
+        self,
+        enabled: bool = True,
+        max_expansions_total: int = 24000,
+        max_expansions_per_candidate: int = 10000,
+        shortcut_fraction: float = 0.55,
+        pass1_fraction: float = 0.60,
+        fallback_expansions: int = 4000,
+    ) -> None:
+        """Enable or configure wall-clock-free deterministic expansion-budget A* mode."""
+        if max_expansions_total <= 0 or max_expansions_per_candidate <= 0:
+            raise ValueError("deterministic A* expansion budgets must be positive")
+        if fallback_expansions < 0:
+            raise ValueError("fallback_expansions must be non-negative")
+        if not (0.0 < shortcut_fraction <= 1.0) or not (0.0 < pass1_fraction <= 1.0):
+            raise ValueError("deterministic budget fractions must lie in (0, 1]")
+        self.deterministic_astar_budget = bool(enabled)
+        self.deterministic_max_expansions_total = int(max_expansions_total)
+        self.deterministic_max_expansions_per_candidate = int(max_expansions_per_candidate)
+        self.deterministic_shortcut_fraction = float(shortcut_fraction)
+        self.deterministic_pass1_fraction = float(pass1_fraction)
+        self.deterministic_fallback_expansions = int(fallback_expansions)
 
     def observe(
         self,
@@ -1216,6 +1253,76 @@ class ProposedRecoveryPlanner:
         iy = max(1, min(self.grid.n - 2, iy))
         return ix, iy
 
+    def _plan_topological_astar_deterministic(
+        self,
+        rx: float,
+        ry: float,
+        waypoint_list: list,
+        hard_blocked: np.ndarray,
+        soft_cost: np.ndarray,
+        allow_shortcuts: bool,
+        expansion_budget: int,
+        fallback_expansion_budget: int,
+        expansion_counter: List[int],
+    ) -> Tuple[Optional[List[Tuple[int, int]]], Optional[int]]:
+        """Wall-clock-free deterministic topological A* using fixed expansion budgets."""
+        if not waypoint_list:
+            return None, None
+        start_ij = self.grid.world_to_grid(rx, ry)
+        m = len(waypoint_list)
+        hard_flat = hard_blocked.ravel().tolist()
+        soft_flat = soft_cost.ravel().tolist()
+        candidates = self._astar_candidates(rx, ry, waypoint_list, allow_shortcuts, m)
+
+        astar_budget = self.deterministic_max_expansions_per_candidate
+        axial_band_active = bool(
+            self.enable_spatiotemporal_dynamic_control
+            and getattr(self.grid, "_last_axial_band_active", False)
+        )
+        axial_core_mask = (
+            getattr(self.grid, "_last_axial_core_mask", None) if axial_band_active else None
+        )
+        astar_hw = 1.25 if axial_band_active else 1.75
+        free_search_r = max(10, int(round(0.80 / self.grid.res)))
+        start_exp = expansion_counter[0]
+
+        if allow_shortcuts:
+            shortcut_cands = [idx for idx in candidates if idx < m - 2]
+            trailing_cands = [idx for idx in candidates if idx >= m - 2]
+            shortcut_exp = (
+                max(1, int(round(expansion_budget * self.deterministic_shortcut_fraction)))
+                if trailing_cands
+                else expansion_budget
+            )
+            pass_a_det_groups = [
+                (shortcut_cands, shortcut_exp),
+                (trailing_cands, expansion_budget),
+            ]
+        else:
+            pass_a_det_groups = [(candidates, expansion_budget)]
+
+        blocked_top_candidates: List[int] = []
+        path, idx = self._astar_pass_a_deterministic(
+            rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat,
+            astar_budget, axial_core_mask, astar_hw, pass_a_det_groups, blocked_top_candidates,
+            start_exp, expansion_counter,
+        )
+        if path is not None:
+            return path, idx
+
+        pass_b_limit = start_exp + expansion_budget + fallback_expansion_budget
+        path, idx = self._astar_pass_b_deterministic(
+            waypoint_list, hard_blocked, soft_cost, start_ij, hard_flat, soft_flat,
+            astar_budget, astar_hw, blocked_top_candidates, pass_b_limit, expansion_counter,
+        )
+        if path is not None:
+            return path, idx
+
+        return self._astar_fallback_deterministic(
+            rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat,
+            astar_budget, astar_hw, free_search_r, pass_b_limit, expansion_counter,
+        )
+
     def _plan_topological_astar(
         self,
         rx: float,
@@ -1226,15 +1333,23 @@ class ProposedRecoveryPlanner:
         allow_shortcuts: bool = True,
         deadline: Optional[float] = None,
         fallback_budget_sec: float = 0.004,
-        expansion_budget: Optional[int] = None,
-        fallback_expansion_budget: Optional[int] = None,
-        expansion_counter: Optional[List[int]] = None,
     ) -> Tuple[Optional[List[Tuple[int, int]]], Optional[int]]:
         """
         Evaluate breadcrumbs from earliest (closest to base camp, idx 0) up to latest,
         selecting the earliest safe reachable breadcrumb inside the local grid.
         Returns (grid_path, selected_stack_index) or (None, None).
         """
+        if self.deterministic_astar_budget:
+            counter = [0]
+            res = self._plan_topological_astar_deterministic(
+                rx, ry, waypoint_list, hard_blocked, soft_cost, allow_shortcuts,
+                self.deterministic_max_expansions_total,
+                self.deterministic_fallback_expansions,
+                counter,
+            )
+            self.last_astar_expansions = counter[0]
+            return res
+
         if not waypoint_list:
             return None, None
 
@@ -1245,11 +1360,7 @@ class ProposedRecoveryPlanner:
 
         candidates = self._astar_candidates(rx, ry, waypoint_list, allow_shortcuts, m)
 
-        astar_budget = (
-            self.deterministic_max_expansions_per_candidate
-            if (self.deterministic_astar_budget or expansion_budget is not None)
-            else 10000
-        )
+        astar_budget = 10000
         axial_band_active = bool(
             self.enable_spatiotemporal_dynamic_control
             and getattr(self.grid, "_last_axial_band_active", False)
@@ -1259,56 +1370,6 @@ class ProposedRecoveryPlanner:
         )
         astar_hw = 1.25 if axial_band_active else 1.75
         free_search_r = max(10, int(round(0.80 / self.grid.res)))
-        use_deterministic = bool(self.deterministic_astar_budget or expansion_budget is not None)
-
-        if use_deterministic:
-            total_pass_budget = int(
-                expansion_budget if expansion_budget is not None else self.deterministic_max_expansions_total
-            )
-            fb_exp_budget = int(
-                fallback_expansion_budget
-                if fallback_expansion_budget is not None
-                else self.deterministic_fallback_expansions
-            )
-            counter = expansion_counter if expansion_counter is not None else [0]
-            start_exp = counter[0]
-
-            if allow_shortcuts:
-                shortcut_cands = [idx for idx in candidates if idx < m - 2]
-                trailing_cands = [idx for idx in candidates if idx >= m - 2]
-                shortcut_exp = (
-                    max(1, int(round(total_pass_budget * self.deterministic_shortcut_fraction)))
-                    if trailing_cands
-                    else total_pass_budget
-                )
-                pass_a_det_groups = [
-                    (shortcut_cands, shortcut_exp),
-                    (trailing_cands, total_pass_budget),
-                ]
-            else:
-                pass_a_det_groups = [(candidates, total_pass_budget)]
-
-            blocked_top_candidates: List[int] = []
-            path, idx = self._astar_pass_a_deterministic(
-                rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat,
-                astar_budget, axial_core_mask, astar_hw, pass_a_det_groups, blocked_top_candidates,
-                start_exp, counter,
-            )
-            if path is not None:
-                return path, idx
-
-            pass_b_limit = start_exp + total_pass_budget + fb_exp_budget
-            path, idx = self._astar_pass_b_deterministic(
-                waypoint_list, hard_blocked, soft_cost, start_ij, hard_flat, soft_flat,
-                astar_budget, astar_hw, blocked_top_candidates, pass_b_limit, counter,
-            )
-            if path is not None:
-                return path, idx
-
-            return self._astar_fallback_deterministic(
-                rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat,
-                astar_budget, astar_hw, free_search_r, pass_b_limit, counter,
-            )
 
         t_start = time.perf_counter()
         plan_deadline = deadline if deadline is not None else (t_start + 0.035)
@@ -1405,7 +1466,7 @@ class ProposedRecoveryPlanner:
 
                 rem_cands = max(1, n_cands - c_i)
                 cand_budget = min(astar_budget, max(1, rem_grp // rem_cands))
-                path, _cost = astar_2d(
+                path, _cost = _astar_2d_counted(
                     hard_blocked, soft_cost, start_ij, goal_ij,
                     max_expansions=cand_budget, deadline=None,
                     heuristic_weight=astar_hw,
@@ -1455,7 +1516,7 @@ class ProposedRecoveryPlanner:
             )
             if free_goal is None:
                 continue
-            path, _cost = astar_2d(
+            path, _cost = _astar_2d_counted(
                 hard_blocked, soft_cost, start_ij, free_goal,
                 max_expansions=min(astar_budget, rem), deadline=None,
                 heuristic_weight=astar_hw,
@@ -1501,7 +1562,7 @@ class ProposedRecoveryPlanner:
                 continue
             rem_cands = max(1, n_fb - fb_i)
             cand_budget = min(astar_budget, max(1, rem // rem_cands))
-            path, _ = astar_2d(
+            path, _ = _astar_2d_counted(
                 hard_blocked, soft_cost, start_ij, free_goal,
                 max_expansions=cand_budget, deadline=None,
                 heuristic_weight=astar_hw,
@@ -2460,7 +2521,7 @@ class ProposedRecoveryPlanner:
                 pass1_exp_budget = max(1, int(round(total_exp_budget * self.deterministic_pass1_fraction)))
                 fb_pass1 = self.deterministic_fallback_expansions // 2
                 fb_pass2 = self.deterministic_fallback_expansions - fb_pass1
-                path_ij, chosen_idx = self._plan_topological_astar(
+                path_ij, chosen_idx = self._plan_topological_astar_deterministic(
                     rx,
                     ry,
                     wp_list,
@@ -2484,7 +2545,7 @@ class ProposedRecoveryPlanner:
                         waypoint_list=(wp_list if has_confirmed_dyn else None),
                     )
                     pass2_exp_budget = max(1, total_exp_budget - exp_counter[0])
-                    path_t, chosen_t = self._plan_topological_astar(
+                    path_t, chosen_t = self._plan_topological_astar_deterministic(
                         rx,
                         ry,
                         wp_list,
