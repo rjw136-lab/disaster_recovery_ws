@@ -402,6 +402,8 @@ python3 scripts/host/start.py --stop     # 로봇과 PC를 끄고 정말 꺼졌�
 
 > [!WARNING]
 > "✅ 로봇과 PC가 모두 꺼진 것을 확인했습니다"가 나와야 꺼진 것이다. "⚠️ 로봇이 아직 켜져 있을 수 있습니다"가 나오면 다가가거나 들기 전에 로봇에서 `bash scripts/rpi/stop_all.sh`를 직접 실행한다. 켜진 로봇은 PC 신호가 끊긴 지 3초 뒤 스스로 복귀를 시작한다.
+>
+> 관제 PC가 로봇에 SSH로 접속할 수 있어야 끌 수 있다. Tailscale을 쓰면 로그인 승인이 만료될 수 있으므로, 몰기 직전에 `ssh lab@<로봇 주소>`가 승인 없이 접속되는지 확인한다.
 
 `start.py`도 저장소가 `/home/lab/disaster_recovery_ws`에 있다고 가정한다. 다른 곳에 두었거나 로봇 주소가 다르면 파일 앞쪽의 값을 고친다.
 
