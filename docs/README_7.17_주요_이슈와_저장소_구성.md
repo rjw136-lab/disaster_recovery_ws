@@ -73,7 +73,7 @@ IMX219의 640×480 크롭 모드에서 ArUco까지의 3D 거리를 짧게 추정
 |Option 2에서 실드가 정책 오류를 가리고 `0.88` 혼합이 남았다. 평가 시드 선택과 `has_nearby_sem`의 이산 전환도 점검했다.|PPO 실드 개입 비용과 `hard_sem`을 도입했다. `81f8b4c`에서 `w_blend = (0.88 + 0.12 × hard_sem) × sem_gate`다. 두 게이트가 1에 가까워지면 위험을 피하는 조향을 거의 1의 비중으로 쓴다. 0에 가까워지는 값은 원래 조향의 비중 `1 − w_blend`다. `VAL_SEEDS(10000..10119)`와 `TEST_SEEDS(20000..20119)`를 나누고 `recovery_controller.py`의 `sem_prox ∈ [0, 1]`를 연속으로 바꿨다.|
 |초기 Phase 3의 3-Ch 미세조정 `v3`가 비시맨틱 환경에서 기존 엄격 통과 87/150회(58.0%)였다.|**Option 2**는 Phase 2-B 백본을 동결하고 Pre-Tanh Zero-Gated Residual과 후단 25-ray Safety Shield를 썼다. `Ch1=Ch2=0`일 때 비교 입력의 `max_abs_diff = 0.0`이었다. 이후 Clean 150회에서는 `phase2b_strict_clean`과 Option 2가 각각 96/150회(64.0%)였지만 전략별로 단독 통과한 시행이 14회씩 있었다. [§3.1][r16]과 [이력](../README.md#phase-history)을 참조하라.|
 |Phase 2 고정 블렌딩(`0.70·RL`)의 `house` 협소 문틀 진동·지체|섹터 여유 거리·협소 패스 여부 기반 **Clearance-Gated Blending** 및 `ESCAPE` 중 시계열 버퍼 유지로 재학습 없이 **`48/50 (96.0%)`**, `house` `8/10 → 9/10`|
-|Phase 1 `house` 약 `0.28 m` 틈새 과차단 & Phase 2 RL 수렴 정체·앙상블 상쇄|`_virtual_obstacles` `±0.03 m`/9s 튜닝으로 **5대 환경 `49/50 (98.0%)`** 달성. Phase 2 V100 **`ret_norm=25` + `nav_dist` + 선택적 DAgger 증류**로 `sim`/`real_tb3` ONNX 추출 및 **공식 Gazebo S2S `47/50 (94.0%)`** 기록 (`#30`-`#36`)|
+|Phase 1 `house` 약 `0.28 m` 틈새 과차단 & Phase 2 RL 수렴 정체·앙상블 상쇄|`_virtual_obstacles` `±0.03 m`/9s 튜닝으로 **5개 환경 `49/50 (98.0%)`** 달성. Phase 2 V100 **`ret_norm=25` + `nav_dist` + 선택적 DAgger 증류**로 `sim`/`real_tb3` ONNX 추출 및 **공식 Gazebo S2S `47/50 (94.0%)`** 기록 (`#30`-`#36`)|
 |붕괴 건물 교착 및 다회차 `corr_y` 오프셋 누적|`/recovery/reset_episode`로 제어기 상태 초기화 및 `RollingLocalGrid(0.04m) + 2D A* + 위상 지름길 + ESCAPE` 도입|
 |저상 장애물·벽 너머 단축 및 전방 밀착 정지|진입(`NORMAL_TELEOP`) 선행 관측, 실내 벽 너머 단축 차단, 전방 unpin 및 `_virtual_obstacles` 가상 접촉 장벽 추가|
 |병렬 벤치마크 포트 충돌 및 `/home/lab` 경로 하드코딩|`--gz-port`/`--ros-domain-id` 워커별 격리 및 7개 파일 동적 경로 탐색 전환|
@@ -144,8 +144,8 @@ disaster_recovery_ws/
 │   │   ├── run_comp5_semantic_rescue.py # 동일 맵 6단계 Semantic Rescue 비교 하네스
 │   │   ├── overlay_gazebo_hud.py        # 3D 쇼케이스 통일 4단계 텔레메트리 HUD 오버레이
 │   │   ├── record_3d_evidence.py        # Gazebo 3D + RViz2(slam_toolbox /map) 30 FPS .mp4/.png 증거 캡처기
-│   │   ├── plot_ab_comparison.py        # 5대 환경 맵·KPI·10회 궤적 비교 시각화 생성기
-│   │   ├── summarize_all_benchmarks.py  # 15대 시나리오 통합 집계기
+│   │   ├── plot_ab_comparison.py        # 5개 환경 맵·KPI·10회 궤적 비교 시각화 생성기
+│   │   ├── summarize_all_benchmarks.py  # 15개 시나리오 통합 집계기
 │   │   ├── analyze_failure_modes.py     # 전략별 실패 유형 분해 분석기
 │   │   ├── refresh_visual_evidence.sh   # 대표 3D 증거 영상 일괄 재녹화
 │   │   ├── start_novnc_gui.sh           # 브라우저(noVNC) 기반 GPU 가속 Gazebo/RViz2 원격 GUI

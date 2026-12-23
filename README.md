@@ -27,39 +27,11 @@
 
 ---
 
-TurtleBot3 Burger로 실내 재난 현장을 탐사하고, 관제 PC와의 통신이 끊기면 Raspberry Pi 4에서 복귀 경로와 속도를 계산하는 연구다. 목표는 얇은 장애물, 낮은 장애물, 탐사 뒤 새로 생긴 장애물을 피해 **출발 위치와 방향을 회복하는 것**이다. ArUco 표지를 보고 마지막 위치를 맞추는 도킹은 따로 평가한다.
+TurtleBot3 Burger로 실내 재난 현장을 탐사하고, 관제 PC와의 통신이 끊기면 Raspberry Pi 4에서 복귀 경로와 속도를 계산하는 프로젝트다. 목표는 얇은 장애물, 낮은 장애물, 탐사 뒤 새로 생긴 장애물을 피해 **출발 위치와 방향을 회복하는 것**이다. ArUco 표지를 보고 마지막 위치를 맞추는 도킹은 따로 평가한다.
 
-### 2026-12-23 복귀 코드와 로봇 현황
+실물 로봇을 바닥에서 반복 주행해 복귀 성공률을 잰 적은 아직 없다. 알려진 한계는 [§7.16](#716-phase-4의-잔여-한계와-하드웨어-검증-범위-5항목)과 [§7.18](#return-20261223)에 있다.
 
-2026-12-22–23에 바뀐 내용이다. 자세한 조건과 한계는 [§7.18](#return-20261223)에 있다. 그 앞의 절은 각 절에 적힌 날짜의 기록이다.
-
-|구분|지금 상태|읽을 때 주의할 점|
-|-|-|-|
-|복귀 위치 보정|복귀 중에도 레이저 스캔을 맞춰 바퀴 미끄러짐을 고친다. 결함을 고치는 데 쓰지 않은 45개 시드에서 엄격 복귀가 **16 → 26건**으로 늘었다(p = 0.031).|시뮬레이션 결과다. 집 환경은 5 → 2건으로 나빠졌다. 바닥에서 비교하기 전이라 **기본값은 꺼짐**이다.|
-|가변 Robust CBF|제어기에 연결하고 결함 4개를 고쳤다.|켜면 복귀 성공이 줄어든다. **기본값은 꺼짐**이다.|
-|Pi 4B 계산 시간|탐색과 스캔 정합의 반복 계산을 C로 바꿨다. 실차 설정은 탐색을 한 주기 2,000칸으로 제한한다.|YOLO와 함께 돌리면 100 ms를 넘는 주기가 아직 조금 있다(736주기 중 3번).|
-|멈춤과 복구|제어기가 강제로 끝나거나 스캔이 한 번도 없으면 바퀴를 멈춘다. 시작할 때 LiDAR 스캔이 없으면 USB 전원을 껐다 켠다.|주행 중에 LiDAR가 멈추면 로봇은 그 자리에 선 채 남는다.|
-|로봇 설치|`337fd2e`를 위치 보정과 ArUco 도킹을 끈 채 설치하고, 바퀴를 띄워 확인했다.|**바닥에서 복귀 성능을 잰 적은 아직 없다.**|
-
-### 2026-12-16 연구 현황
-
-**자료 기준 시각은 2026-12-16 02:15 KST다.** 진행 중인 연구는 이때까지 기록한 상태로 구분했다.
-
-|구분|확인한 결과|읽을 때 주의할 점|
-|-|-|-|
-|[저장소의 Phase 4][r1]|`main`의 문서 기준은 `0238ad4`, 제어 코드 기준은 `adc2b1c`다. 12월 11일에 원격 명령, 경유지, 학습 환경, 속도 필터를 교정했다.|[기존 Gazebo 평가][r2]의 <strong>126/150회(84.0%)</strong>는 이 교정 전의 성적이다.|
-|[계측과 실험 하네스][r3]|과거에는 거리와 레이저 값으로 접촉을 추정했다. 확인용 장면의 실제 접촉 3건 중 2건을 찾아냈다.|같은 주행 조건을 만들고 접촉을 직접 기록하도록 시험 장치를 바꿨다. 이전 성공률을 새 판정에 대입할 수 없다.|
-|[Stage 1–6 연구 후보][r4]·[R8 개발 시험][r5]|House와 Crossfire의 같은 탐사 이력을 전략별로 재생했다. Phase 4는 두 환경에서, Baseline은 House에서 엄격 복귀 조건을 통과했다.|Crossfire Baseline이 추정한 출발점까지의 거리는 0.093 m, 물리 엔진으로 잰 거리는 6.891 m였다. 환경마다 개발 시드 하나로 두 전략을 비교했다.|
-|[R8 본실험][r6]|**12월 15일 21:12 KST에 내부 프로토콜을 고정하고 실행을 시작했다.** 15개 환경 × 10개 시드 × 5개 전략에 750슬롯을 배정했다.|초기 보고의 `FAIL`·`BLOCKED`·0회는 착수 전 상태다. 외부 사전등록은 하지 않았다. 전체 결과는 미확정이다.|
-|[Pi 제어기](#r8-pi)·[온보드 YOLO][r7]|Pi 단독 재생 149주기의 최대 계산 시간은 76.621 ms였다. 별도 YOLO 동시 시험에서 100 ms를 넘긴 기록은 일반 재생 4/2,433회, 비상 기동 부하 23/298회였다.|구성 요소별로 빠르게 실행돼도 함께 실행할 때 기한을 넘길 수 있다. 실제 주행 중 성공률은 이 자료로 알 수 없다.|
-|[Robust CBF][r8]·[독립 검산](#robust-pi)|센서가 다음 값을 보낼 때까지 필요한 간격을 식으로 구했다. 모든 조건을 지키는 명령이 있는지 확인하고 Pi에서 계산 시간을 쟀다.|기존 R8 기록 252행의 실물 안전 판정은 모두 `UNKNOWN`이다. 제어기에 기본 적용하지 않았다.|
-|[후속 Soft CBF 후보][r9]·[수치·환경 교차 검증][r10]|Pi 코어를 나눠 YOLO와 제어기를 함께 실행했다. 예정 시각부터 반환까지 100 ms를 넘긴 주기는 일반 재생에서 dev4·dev6 모두 0/811회, 비상 기동에서 각각 10/149회·0/149회였다.|조건별로 한 번씩 기록했다. 비상 기동 39주기에서 명령이 달랐다. 실차 검증은 남아 있다.|
-
-**어느 코드를 읽어야 하는가.** 지금(2026-12-23) GitHub `main`의 코드는 로봇에 설치한 `337fd2e`와 같다. 그 뒤 커밋은 문서만 바꿨다. 12월 16일 현황은 당시 로컬 `main`의 `0238ad4`를 설명한다. 2026-12-15에 확인한 GitHub `main` `3793862`에 5개 커밋을 더한 상태다. `0238ad4`의 마지막 커밋은 문서 변경이라 복귀 제어기는 `adc2b1c`와 같다. [실행 구성](#launch-profiles)을 먼저 확인하라.
-
-**연구 범위.** Phase는 복귀 알고리즘이 발전한 순서다. Stage와 R은 후속 검토 단계와 교정 차수를 가리킨다. Git 이력에 있는 구현과 다른 작업 공간에서 진행한 후속 연구를 구분한다. R8 후보, 독립 검산 코드, 실험 원본 전체는 이 저장소에 포함되지 않는다. 실물 TurtleBot3의 반복 복귀 성공률과 연속적인 무접촉 주행은 미검증이다.
-
-#### 통신 단절 전후의 동작
+### 통신 단절 전후의 동작
 
 1. 원격으로 조종할 때 바퀴 회전으로 추정한 위치와 방향, 레이저 스캔을 경유지마다 저장한다. 제어기가 받은 마지막 연결 신호(Heartbeat)에서 **3.0 s 초과** 또는 가스 위험도 **0.40 이상**이면 비상 정지와 복귀 전환을 시작한다. MQ-2의 배선과 실물 검증은 남아 있다.
 2. 마지막에 기록한 경유지부터 되짚는다(LIFO). 로봇을 따라 움직이는 격자 지도 `RollingLocalGrid`에서 2D A\*가 길을 찾는다. Semantic A\*를 켜면 저상 장애물·조난자·가스 구역도 경로 비용에 반영한다.
@@ -134,15 +106,15 @@ TurtleBot3 Burger로 실내 재난 현장을 탐사하고, 관제 PC와의 통�
 
 ### 목차
 
-|핵심 아키텍처·Phase 4 연구 성과|진화 검증·실행·하드웨어·참고|
+|구조·알고리즘·실험 결과|버전 비교·실행·하드웨어·참고|
 |:-|:-|
-|1. [시스템 개요 및 Phase 4 통합 아키텍처][r1]<br>2. [Phase 4 핵심 알고리즘 (5대 기술 축)][r22]<br>3. [Phase 4 통합 실험 결과 및 3D 영상][r2]<br>4. [알고리즘 진화(Baseline→Phase 4) 및 Phase 3 비퇴행 검증](#4-알고리즘-진화baseline--phase-4-및-phase-3-비퇴행-검증)|5. [빠른 시작 (설치·시뮬레이션·Phase 4 벤치마크 재현·테스트)](#5-빠른-시작-설치--시뮬레이션--phase-4-벤치마크-재현--테스트)<br>6. [하드웨어 구성 및 ROS 2 인터페이스](#6-하드웨어-구성-및-ros-2-인터페이스)<br>7. [알려진 한계 및 해결 이슈][r21]<br>8. [관련 문서·선행 특허·참고 문헌·라이선스](#8-관련-문서--선행-특허--참고-문헌--라이선스)|
+|1. [시스템 개요 및 Phase 4 통합 아키텍처][r1]<br>2. [Phase 4 알고리즘][r22]<br>3. [Phase 4 통합 실험 결과 및 3D 영상][r2]<br>4. [알고리즘 변화(Baseline→Phase 4) 및 Phase 3 비퇴행 검증](#4-알고리즘-변화baseline--phase-4-및-phase-3-비퇴행-검증)|5. [빠른 시작 (설치·시뮬레이션·Phase 4 벤치마크 재현·테스트)](#5-빠른-시작-설치--시뮬레이션--phase-4-벤치마크-재현--테스트)<br>6. [하드웨어 구성 및 ROS 2 인터페이스](#6-하드웨어-구성-및-ros-2-인터페이스)<br>7. [알려진 한계 및 해결 이슈][r21]<br>8. [관련 문서·선행 특허·참고 문헌·라이선스](#8-관련-문서--선행-특허--참고-문헌--라이선스)|
 
 ---
 
 ## 1. 시스템 개요 및 Phase 4 통합 아키텍처
 
-### 1.1 개발 목적 및 현황
+### 1.1 개발 목적과 변경 이력
 
 지진이나 건물 붕괴로 통신이 끊긴 실내에서 복귀할 방법을 연구했다. 연기, 유해가스, 새로 떨어진 잔해와 경로를 가로지르는 물체를 고려한다. 아래 5개 목표에서 구현 범위와 평가 결과를 나눠 읽어야 한다.
 
@@ -183,7 +155,7 @@ ArUco ID 0의 한 변은 시뮬레이션·실차 모두 `0.10 m`(`10.0 cm`)다. 
 
 > **역할 분담**　로봇이 스스로 복귀 속도와 경로를 정하도록 설계했다[^brooks1986]. 통신이 끊기면 관제 영상 전송과 원격 조종이 중단되고, 관제 PC에서 새로 찾은 물체 정보도 받지 못한다. 저장된 관측과 로컬 센서를 이용하며, 선택한 설정에서만 온보드 YOLO가 새 정보를 보탠다. [실물 인식 조건][r7]과 [시간 측정](#r8-pi)을 함께 확인하라.
 
-#### 연구 단계별 변경 이력
+#### 변경 이력
 
 더 이른 변경은 [`CHANGELOG.md`](CHANGELOG.md)에서 확인하라. `#44`와 같은 번호는 트러블슈팅 기록의 항목 번호다.
 
@@ -379,7 +351,7 @@ flowchart LR
 
 <a id="phase-docking"></a>
 
-### 1.3 상태 머신 (`recovery_controller`) 및 핵심 제어 법칙
+### 1.3 상태 머신 (`recovery_controller`) 및 제어 법칙
 
 제어기가 한 번 실행될 때마다 먼저 통신이 돌아왔는지, 시작 조건을 갖췄는지, 원격 조종과 비상 정지를 어떻게 처리할지 확인한다. `proposed`·`proposed_rl`에서 지역 계획기를 쓸 수 있으면 `_tick_proposed_recovery()`가 다음 명령을 결정한다. 아래 회전·직진·TD3 분기는 주로 Baseline에서 실행한다. **같은 상태 이름만 보고 어느 알고리즘이 속도를 정했는지 판단할 수 없다.**
 
@@ -419,7 +391,7 @@ stateDiagram-v2
 - 복귀가 끝나기 전에 통신이 돌아와도 원격 조종으로 전환될 수 있다. 최근 Heartbeat가 0.5 s 미만이고 가스가 임계 미만인 상태를 1.2 s 초과 유지해야 한다. 가스로 시작한 복귀는 완료 전 자동 취소 대상에서 제외한다. 완료했거나 `clear_stack_on_link_restore`가 켜졌거나 원점까지 거리가 도킹 시작 거리 이내이면 스택을 초기화한다.
 - 원점 도달 반경은 Sim 0.10 m, 실차 0.12 m다. 하이브리드 추종과 지역 계획기의 `ARRIVED` 처리에는 도킹 요청(0.50 m 이내)보다 도달 반경 검사를 먼저 하는 경로가 있다. 경유지가 없거나 도킹을 끄거나 기다리는 시간이 끝나도 완료 상태가 될 수 있다. `MISSION_COMPLETE`만으로 물리 위치·방향·접촉·도킹을 판정하지 않는다.
 
-**핵심 제어 법칙 (`recovery_params.yaml`을 적용한 Baseline)**
+**제어 법칙 (`recovery_params.yaml`을 적용한 Baseline)**
 
 $v$는 선속도(m/s), $\omega$는 각속도(rad/s), $d$는 목표까지 거리, $e_\theta$는 목표 방향과 현재 방향의 차이다. $\mathrm{clamp}$와 $\mathrm{clip}$은 하한과 상한을 적용한다.
 
@@ -444,7 +416,7 @@ $v$는 선속도(m/s), $\omega$는 각속도(rad/s), $d$는 목표까지 거리,
 
 ---
 
-## 2. Phase 4 핵심 알고리즘 (5대 기술 축)
+## 2. Phase 4 알고리즘
 
 > 📄 **설계와 검증의 근거**
 > - **설계 문서**　[`docs/Phase4_재검증_연구설계_및_구현계획.md`][r31]
@@ -517,7 +489,7 @@ Tesla V100 32GB에서 트랙별 3시드 × 22.12M(정확히 22,118,400) = 66.36M
 - [R8 제어기](#r8-pi), [YOLO 동시 실행][r7], [Robust CBF](#robust-pi)는 서로 다른 코드와 부하다. 평균이나 p99를 합해 한 주기의 기한 충족 여부를 판단하지 않는다.
 
 <details>
-<summary><strong>[PNG] · [GIF] Phase 4 V100 Dual-Track 4-Ch CPPO 학습 곡선 및 단계별 롤아웃 진화 (10종) 펼쳐보기</strong></summary>
+<summary><strong>[PNG] · [GIF] Phase 4 V100 Dual-Track 4-Ch CPPO 학습 곡선 및 단계별 롤아웃 변화 (10종) 펼쳐보기</strong></summary>
 
 **(1) V100 학습 곡선**
 
@@ -525,7 +497,7 @@ Tesla V100 32GB에서 트랙별 3시드 × 22.12M(정확히 22,118,400) = 66.36M
 |:-:|:-:|
 |<img src="docs/images/evidence_phase4_v4_4_full/phase4_cppo_learning_curves_sim.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Sim">|<img src="docs/images/evidence/phase4_cppo_learning_curves_real_tb3.png" width="100%" alt="[PNG] Phase 4 CPPO Learning Curves Real TB3 (v3)">|
 
-**(2) Sim 트랙 단계별 롤아웃 진화**
+**(2) Sim 트랙 단계별 롤아웃 변화**
 
 upd는 학습 갱신 횟수다. 롤아웃은 그 시점의 정책으로 한 번 주행한 기록이다.
 
@@ -533,7 +505,7 @@ upd는 학습 갱신 횟수다. 롤아웃은 그 시점의 정책으로 한 번 
 |:-:|:-:|:-:|:-:|
 |<img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_early_upd25.gif" width="100%" alt="[GIF] Phase 4 Sim Early upd 25">|<img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_mid_upd150.gif" width="100%" alt="[GIF] Phase 4 Sim Mid upd 150">|<img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_cbf_on_upd207.gif" width="100%" alt="[GIF] Phase 4 Sim CBF ON upd 207">|<img src="docs/images/evidence_phase4_v4_4_full/phase4_sim_final_student.gif" width="100%" alt="[GIF] Phase 4 Sim Final Student">|
 
-**(3) Real TB3 트랙 단계별 롤아웃 진화**
+**(3) Real TB3 트랙 단계별 롤아웃 변화**
 
 곡선은 위의 Real v3이고 아래 단계별 GIF는 `evidence_phase4_v4_4_full`의 별도 Real v4.4다. 아래 Real v4.4의 파일은 해시 첫 부분이 `cb552b0d`라서 위 표의 Real v3와 구분할 수 있다. Real v4.4는 `cbf_v_min=-0.06`, 574.2 KiB로, 당시 TEST 도달률은 CBF OFF / ON 82.0% / 74.5%, Safe SR은 76.5% / 72.5%였다. `upd`는 학습 갱신 횟수다. 한 장면을 보여 주는 영상은 다회 통계의 분모에 더하지 않는다.
 
@@ -892,7 +864,7 @@ COCO 사전학습 YOLO26n을 Tesla V100에서 100에폭 학습했다. `imgsz 416
 
 <a id="phase-comparison"></a>
 
-### 3.1 Phase 4 Sim 150-Trial 전수 벤치마크 (4자 종합 집계표 · 15대 시나리오별 세부 비교표)
+### 3.1 Phase 4 Sim 150-Trial 벤치마크 (4자 종합 집계표 · 15개 시나리오별 세부 비교표)
 
 15개 시나리오에서 각각 10회씩 실행한 네 전략을 비교한다. 같은 이름의 환경이라도 시험 묶음이 다르면 잔해 위치와 탐사 경로가 다르다.
 
@@ -928,7 +900,7 @@ COCO 사전학습 YOLO26n을 Tesla V100에서 100에폭 학습했다. `imgsz 416
 
 > 위 두 아틀라스 PNG는 벤치마크에 도입된 순서대로 매긴 옛 시나리오 번호(`#11 U-Pocket` – `#15 Smoke`)를 쓴다. 아래 성적표(`#1` – `#15`)는 시나리오 이름의 알파벳순이다.
 
-**15대 시나리오별 세부 비교표 (각 10 Trials)**
+**15개 시나리오별 세부 비교표 (각 10 Trials)**
 
 각 칸은 `도착 횟수 / 엄격 무충돌 성공 횟수`다. 마지막 열은 Option 2(Phase 3)의 값이다.
 
@@ -1030,11 +1002,11 @@ COCO 사전학습 YOLO26n을 Tesla V100에서 100에폭 학습했다. `imgsz 416
 
 |묶음|제어기|구성|시행|Strict Pass|Arrival|충돌 (`coll`)<br>(`debris`/`lidar`)|Pass 평균 시간<br>(전체 평균)|Pass 평균오차|
 |:-|:-|:-|:-:|:-:|:-:|:-:|:-:|:-:|
-|동적 2대 맵|초기 통합|동적 2대 맵 × Sim/Real-ONNX|**40**|**`30/40` (`75.0%`)**|**`35/40` (`87.5%`)**|**`8` (`0`/`8`)**|**`82.81 s`**|**`7.53 cm`**|
-|동적 2대 맵|최종 안정화|`opt1_fix_*` (Sim `8/10`·`7/10`, Real-ONNX `7/10`·`9/10`. 각각 crossfire·gauntlet 순)|**40**|**`31/40` (`77.5%`)**|**`34/40` (`85.0%`)**|**`6` (`0`/`6`)**|**`83.43 s` (`96.42 s`)**|**`7.38 cm`**|
-|강건성 3대 맵|초기 통합<br>(두 합계에 공통)|강건성 3대 맵 × Sim/Real-ONNX|**60**|**`59/60` (`98.3%`)**|**`59/60` (`98.3%`)**|**`0` (`0`/`0`)**|**`90.82 s`**|**`5.70 cm`**|
-|**전체 100회**|초기 통합|**5대 맵 × Sim/Real-ONNX (`stepB4_gate1` + `gate2`)**|**100**|**`89/100` (`89.0%`)**|**`94/100` (`94.0%`)**|**`8` (`0`/`8`)**|**`88.12 s`**|**`6.31 cm`**|
-|**전체 100회**|최종 안정화|**5대 맵 × Sim/Real-ONNX (`opt1_fix` + `gate2`)**|**100**|**`90/100` (`90.0%`)**|**`93/100` (`93.0%`)**|**`6` (`0`/`6`)**|**`88.27 s` (`92.86 s`)**|**`6.28 cm`**|
+|동적 2개 맵|초기 통합|동적 2개 맵 × Sim/Real-ONNX|**40**|**`30/40` (`75.0%`)**|**`35/40` (`87.5%`)**|**`8` (`0`/`8`)**|**`82.81 s`**|**`7.53 cm`**|
+|동적 2개 맵|최종 안정화|`opt1_fix_*` (Sim `8/10`·`7/10`, Real-ONNX `7/10`·`9/10`. 각각 crossfire·gauntlet 순)|**40**|**`31/40` (`77.5%`)**|**`34/40` (`85.0%`)**|**`6` (`0`/`6`)**|**`83.43 s` (`96.42 s`)**|**`7.38 cm`**|
+|강건성 3개 맵|초기 통합<br>(두 합계에 공통)|강건성 3개 맵 × Sim/Real-ONNX|**60**|**`59/60` (`98.3%`)**|**`59/60` (`98.3%`)**|**`0` (`0`/`0`)**|**`90.82 s`**|**`5.70 cm`**|
+|**전체 100회**|초기 통합|**5개 맵 × Sim/Real-ONNX (`stepB4_gate1` + `gate2`)**|**100**|**`89/100` (`89.0%`)**|**`94/100` (`94.0%`)**|**`8` (`0`/`8`)**|**`88.12 s`**|**`6.31 cm`**|
+|**전체 100회**|최종 안정화|**5개 맵 × Sim/Real-ONNX (`opt1_fix` + `gate2`)**|**100**|**`90/100` (`90.0%`)**|**`93/100` (`93.0%`)**|**`6` (`0`/`6`)**|**`88.27 s` (`92.86 s`)**|**`6.28 cm`**|
 
 **i9-10900X 시뮬레이션 호스트에서 측정한 값**
 
@@ -1046,11 +1018,11 @@ COCO 사전학습 YOLO26n을 Tesla V100에서 100에폭 학습했다. `imgsz 416
 
 제어기는 시뮬레이션 시간으로 1초에 10번(10 Hz) 계산하게 설정했다. 시험기는 4배 가속을 설정한 뒤 실제 시간으로 `/status` 메시지를 얼마나 자주 받았는지 `ctrl_hz`에 기록했다. 150회 중 27회는 이 최솟값이 10 Hz 미만이었다. 이 지표로 기한 준수나 Pi 주행 지연을 판단할 수 없다.
 
-### 3.3 동적 2대 맵 (40회) 대조군 · Phase 4 최종 안정화 회귀 비교 (양측 Fisher 정확 검정)
+### 3.3 동적 2개 맵 (40회) 대조군 · Phase 4 최종 안정화 회귀 비교 (양측 Fisher 정확 검정)
 
 대조군 A는 Phase 3(Option 2)의 Sim 20회다. 대조군 B는 Phase 4에서 시공간 회피 기능을 묶어 끈 40회다. 두 모델의 결과를 합친 수치는 경향을 살피기 위한 값이다.
 
-|비교 구성 (동적 2대 맵 40회)|Sim 트랙<br>(`crossfire`/`gauntlet`)|Real-ONNX 트랙(Sim 속도)<br>(`crossfire`/`gauntlet`)|합계 Strict Pass|충돌 (`coll`)|대조군 대비 양측 Fisher `p`|
+|비교 구성 (동적 2개 맵 40회)|Sim 트랙<br>(`crossfire`/`gauntlet`)|Real-ONNX 트랙(Sim 속도)<br>(`crossfire`/`gauntlet`)|합계 Strict Pass|충돌 (`coll`)|대조군 대비 양측 Fisher `p`|
 |:-|:-:|:-:|:-:|:-:|:-:|
 |**Phase 3 (Option 2)** (Sim 20T)|`0/10`/`4/10`|—/—|`4/20` (`20.0%`)|`16/20`|기준 대조군 A|
 |**Phase 4 Ablation(시공간 OFF·CBF·`Ch3` 활성)** (`stepB4_ablation_off_*`)<br>Harmonic IMM 적합·레인 스케줄러·A\* 동적/축방향 스윕 비용·정면 접근 판정 일괄 비활성|`0/10`/`2/10`|`1/10`/`4/10`|`7/40` (`17.5%`)|`30/40`|기준 대조군 B|
@@ -1103,11 +1075,11 @@ COCO 사전학습 YOLO26n을 Tesla V100에서 100에폭 학습했다. `imgsz 416
 
 ---
 
-### 3.5 Phase 4 3D E2E 시맨틱 증빙 및 3D/2D 쇼케이스 GIF
+### 3.5 Phase 4 3D E2E 시맨틱 영상 및 3D/2D GIF
 
 E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번에 돌린 기록이라는 뜻이다.
 
-#### (1) Phase 4 시맨틱 3D E2E 증빙 (Phase 4 (Real-ONNX, Sim 속도 프로파일) Trial #10 · Seed 3336 · 10-Trial 로그 `38.0 s / 3.42 cm` · 3D E2E 녹화 런 `37.8 s / 5.12 cm`)
+#### (1) Phase 4 시맨틱 3D E2E 영상 (Phase 4 (Real-ONNX, Sim 속도 프로파일) Trial #10 · Seed 3336 · 10-Trial 로그 `38.0 s / 3.42 cm` · 3D E2E 녹화 런 `37.8 s / 5.12 cm`)
 
 아래 3D 영상은 10회차와 같은 시드 3336으로 다시 실행해 녹화했다. 10회 중 10번째 기록의 저상 물체·가스 중심 최소 거리는 0.6898 m와 0.7043 m였다. 별도 녹화의 `phase4_real_trial10_e2e_metrics.json`에서는 0.6899 m와 0.7035 m였다. 반올림한 두 값은 비슷하지만 시간과 오차가 다르다.
 
@@ -1124,7 +1096,7 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
 
 </details>
 
-#### (2) Phase 4 3D 통일 HUD 및 2D 보완 쇼케이스 GIF
+#### (2) Phase 4 3D 통일 HUD 및 2D 보완 GIF
 
 아래 수치는 [초기 동적 Sim](benchmark_results/stepB4_gate1_sim/)·[Real-ONNX](benchmark_results/stepB4_gate1_real/) 및 [강건성 Sim](benchmark_results/stepB4_gate2_sim/)·[Real-ONNX](benchmark_results/stepB4_gate2_real/)의 시행 기록에서 가져왔다. 같은 시드로 영상을 다시 만들거나 제어기를 고쳐 다시 달리면 수치도 달라진다.
 
@@ -1134,10 +1106,10 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
 |동적 교차 협곡 Sim 2228|55.2 s·4.54 cm·0.252 m|최종 안정화 61.1 s·13.68 cm·0.144 m|
 |동적 통로 Real-ONNX 2733|117.2 s·2.25 cm·0.134 m|최종 안정화 102.2 s·3.91 cm·0.120 m|
 
-> 동적 교차 협곡(`dynamic_crossfire_alley + Sim`, Seed 2228 · `55.2 s` · 오차 `4.54 cm` · `min_scan 0.252 m`)의 3D 쇼케이스 GIF는 바로 아래 **(3) Before vs After 비교 표**에 있다.
+> 동적 교차 협곡(`dynamic_crossfire_alley + Sim`, Seed 2228 · `55.2 s` · 오차 `4.54 cm` · `min_scan 0.252 m`)의 3D GIF는 바로 아래 **(3) Before vs After 비교 표**에 있다.
 
 <details>
-<summary><strong>[GIF 3D/2D] Phase 4 추가 시나리오 쇼케이스 GIF 5종 펼쳐보기 (연막 · U자 함정 · 정면 왕복 · 붕괴)</strong></summary>
+<summary><strong>[GIF 3D/2D] Phase 4 추가 시나리오 GIF 5종 펼쳐보기 (연막 · U자 함정 · 정면 왕복 · 붕괴)</strong></summary>
 
 |`[GIF 3D]` `smoke_lidar_corruption + Real-ONNX`<br>(Seed 2834·`71.7 s`·오차 `4.42 cm`·`min_scan 0.198 m`)|`[GIF 3D]` `u_pocket_trap + Sim`<br>(Seed 2834·`93.1 s`·오차 `1.93 cm`·`min_scan 0.143 m`)|`[GIF 3D]` `dynamic_gauntlet + Real-ONNX`<br>(Seed 2733·`117.2 s`·오차 `2.25 cm`·`min_scan 0.134 m`)|
 |:-:|:-:|:-:|
@@ -1165,7 +1137,7 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
 
 `dynamic_crossfire_alley`의 통과 시점 선택 원리는 [2D 측면 레인 · IMM 위상 스케줄링 인터랙티브 시뮬레이터][r35]에서 직접 확인할 수 있다.
 
-**과거 대비 핵심 차이점**
+**과거 대비 차이점**
 
 1. **동적 예측**　`CV+Harmonic IMM`으로 0.15 s 간격 30단계, 총 4.5 s의 움직임을 예측한다.
 2. **횡단 전략**　1D 중앙선 경로에서 2D 측면 레인을 고른 뒤 미리 정렬하고 출발 시각을 정하는 방식으로 바뀌었다. 그림의 ±0.38 m는 한 배치에서 나온 예다. 실제 후보는 통로 폭과 물체 운동 범위에 따라 달라진다.
@@ -1173,9 +1145,9 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
 
 ---
 
-## 4. 알고리즘 진화(Baseline → Phase 4) 및 Phase 3 비퇴행 검증
+## 4. 알고리즘 변화(Baseline → Phase 4) 및 Phase 3 비퇴행 검증
 
-### 4.1 알고리즘 6단계 진화 비교표
+### 4.1 알고리즘 6단계 비교표
 
 로봇이 지나온 길을 되짚다가 막히면 눈앞의 장애물을 피해 가도록 했다. 이 방법으로는 새로 막힌 통로를 벗어나기 어려웠다. 그래서 주변 지도로 길을 다시 찾게 했다. 이후에는 학습 모델과 경로 계획기가 서로 다른 쪽으로 꺾으려는 문제, 레이저보다 낮은 물체, 움직이는 기둥을 차례로 다뤘다.
 
@@ -1229,7 +1201,7 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
 
 `79a73f8`, `6bd2bbf`, `cf8f7e2`, `81f8b4c`의 이전 5단계 기록에서 Phase 3의 복귀 시간은 각각 11.26·11.76·11.39·12.06 s였다. Phase 2-B도 가운데 두 기록에서는 통과했다. 파일 이름은 같아도 시험 내용이 바뀌었다. 이 시간들을 현재 표와 빼서 개선 폭을 구할 수 없다. [§3.5][r40]의 Gazebo·YOLO26n·RViz2 영상 `docs/images/evidence_v4/phase4_real_trial10_e2e_3d.gif`과 키프레임 3장은 Real-ONNX의 별도 실행이다.
 
-> 📌 **15대 시나리오 150-Trial 4자 전수 비교표**(`Baseline` · `Phase 2-B` · `Phase 3` · `Phase 4 (Sim)`)는 [§3.1](#31-phase-4-sim-150-trial-전수-벤치마크-4자-종합-집계표--15대-시나리오별-세부-비교표)에 있다.
+> 📌 **15개 시나리오 150-Trial 4자 비교표**(`Baseline` · `Phase 2-B` · `Phase 3` · `Phase 4 (Sim)`)는 [§3.1](#31-phase-4-sim-150-trial-벤치마크-4자-종합-집계표--15개-시나리오별-세부-비교표)에 있다.
 
 ---
 
@@ -1238,9 +1210,9 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
 ### 4.3 Phase 3 · Phase 2-B 상세 검증 아카이브
 
 <details>
-<summary><strong>Phase 3 병목 진단 · Non-Regression 증빙 펼쳐보기</strong></summary>
+<summary><strong>Phase 3 병목 진단 · Non-Regression 기록 펼쳐보기</strong></summary>
 
-#### (1) 핵심 병목 진단 (Known Bottlenecks)
+#### (1) 병목 진단 (Known Bottlenecks)
 
 1. **출력 보존과 주행 결과를 나눠 본다.** Phase 3 Option 2는 Phase 2-B의 1채널 신경망 가중치를 고정했다. `Ch1=Ch2=0`인 시험 입력에서 `max_abs_diff = 0.0`이었다. Gazebo에서는 두 모델 모두 엄격 통과가 `96/150 = 64.0%`였다. 낙석 위치가 같은 시행끼리 대조하면 양쪽이 함께 통과한 경우는 82건이다. 함께 실패한 경우는 40건이고 한쪽만 통과한 경우가 각각 14건이다. 물리 엔진의 실행 편차가 28건을 모두 설명한다는 근거는 없다.
 2. **도착과 엄격 통과 사이의 차이.** 도착은 Phase 2-B 140/150(93.3%), Phase 3 141/150(94.0%)이었다. Phase 3 실패 54건 중 9건은 미도착, 45건은 25 cm 이내 도착 후에도 주행 중 충돌 판정으로 탈락했다. `lidar_collision`은 53건(`scan_all_min <= 0.121 m`인 검사 누계 4회 이상), `debris_collision`은 8건이며 7건은 겹친다. 문틀·코너의 측면 스침을 의심해 후속 연구에서 접촉 계측을 따로 검증했다. 이 수치로 실제 접촉 위치나 방향을 확정할 수 없다.
@@ -1250,7 +1222,7 @@ E2E(End-to-End)는 탐사 출발부터 기지 복귀까지 전 과정을 한 번
    - Phase 4 경로는 한쪽 거리도 전달한다. 앞선 비중이 0에 가까울 때와 이미 열려 있을 때 문턱을 다르게 둔다(`alpha_valve_deadband` 기본 0.02 m, 각각 +0.02 m와 −0.02 m). RL 비중이 0이어도 제어 상태나 CBF의 안전 보정에 따라 최종 명령은 바뀐다.
 4. **정면 급접근과 측면 교차.** 구형 보호 분기 또는 `enable_dynamic_headon_hold`가 켜지면 정면 급접근에 잠시 멈추는 `DYNAMIC_HOLD`를 쓴다. 두 관측 간격은 0.03–0.50 s, 명령과 실측 각속도 절댓값은 둘 다 0.35 rad/s 미만, 전방 거리 변화율은 −0.25 m/s 미만, 전방 거리는 0.20–0.55 m여야 한다. 진입 후 1.2 s 이내에 전방 거리가 0.20–0.60 m인 동안 정지하고 진입부터 4.0 s 동안 재발동을 막는다. 이 조건만으로는 옆에서 다가오는 물체가 언제 경로를 가로지를지 알 수 없다. `dynamic_crossfire_alley`는 두 모델 모두 0/10, `dynamic_gauntlet`은 각각 2/10, 4/10이었다. Phase 4에서 추적과 측면 회피를 도입한 배경이다.
 
-#### (2) Non-Regression `dynamic_gauntlet #01` 주행 증빙
+#### (2) Non-Regression `dynamic_gauntlet #01` 주행 기록
 
 |`[GIF]` `dynamic_gauntlet #01` 단독 3D 녹화 런 (`49.7s`, 오차 `8.0cm`, 원시 JSON 미보존)|`[PNG]` 장애물 조우 (`encounter`)|`[PNG]` 기지 복귀 완주 (`outcome`)|
 |:-:|:-:|:-:|
@@ -1317,7 +1289,7 @@ sequenceDiagram
 </details>
 
 <details>
-<summary><strong>Phase 3 기술 상세 (2)　Option 2 이중 게이트 세부 수식 · V100 학습 검증 · 3D 진화 GIF 펼쳐보기</strong></summary>
+<summary><strong>Phase 3 기술 상세 (2)　Option 2 이중 게이트 세부 수식 · V100 학습 검증 · 3D 변화 GIF 펼쳐보기</strong></summary>
 
 #### (2) 비퇴행 설계와 이중 게이트 수식
 
@@ -1400,7 +1372,7 @@ GIF 3개는 보관된 `phase3_sim_evolution_meta.json`의 시드 10118을 쓴다
 </details>
 
 <details>
-<summary><strong>극한 3대 시나리오 5단계 비교 GIF · Phase 2-B 3D Dual-View 및 초기 학습 곡선 아카이브 펼쳐보기</strong></summary>
+<summary><strong>어려운 시나리오 3개의 5단계 비교 GIF · Phase 2-B 3D Dual-View 및 초기 학습 곡선 아카이브 펼쳐보기</strong></summary>
 
 연막에 의한 LiDAR 오염(`smoke_lidar_corruption`), 가로지르는 이동 기둥(`dynamic_crossfire_alley`), U자 함정(`u_pocket_trap`)을 Phase 3 시점의 다섯 전략으로 비교했다. Phase 4의 3D 영상은 [§3.5][r40]에 있다.
 
@@ -1593,7 +1565,7 @@ GIF 3개는 보관된 `phase3_sim_evolution_meta.json`의 시드 10118을 쓴다
 
 ## 5. 빠른 시작 (설치 · 시뮬레이션 · Phase 4 벤치마크 재현 · 테스트)
 
-### 5.1 Phase 4 벤치마크 및 3D 증빙 재현
+### 5.1 Phase 4 벤치마크 및 3D 영상 재현
 
 **실행 범위.** 처음 설치하는 경우 §5.2의 설치·빌드를 먼저 마치고 저장소 루트에서 실행하라. 아래는 ROS 2 Humble·Gazebo 11에 맞춘 **주 저장소 시험기의 사용 예**다. 지금 이 명령을 실행하면 새 시험이 된다. 같은 숫자를 시드로 넣어도 저장한 궤적이 그대로 나오지는 않는다. 별도 R8 평가는 §7.7의 정해진 절차를 쓴다.
 
@@ -1888,8 +1860,8 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_onboard_yolo_node.py` *(온보드 YOLO 3단계, rclpy)*|**`19/19 PASS`**|YAML=노드 기본값(`camera_roll_deg` 포함)·BLAS env 선설정·미보정·모델 없음·잘못된 회전→`DISABLED`·워커 스레드 추론 블로킹 중 heartbeat 복귀·복귀 창 발행 억제·`IDLE` 구독 해제·허위 `stale_frame` 없음·10회 연속 예외 `DISABLED`(조기 드롭 미초기화)·`tf`/`decode`/빈 JPEG/`header.stamp` 드롭·열 감속·Ch1/Ch2+`corr_se2` `SemanticObjectCache` 계약·비대칭 회전값 270°(반시계 90°) 회전 및 발행|
 |`test_onboard_yolo_fit.py` *(온보드 YOLO 3단계)*|**`8/8 PASS`**|바닥 테이프로 높이·피치·요·롤 4-DOF 복원(수평 초기값 지평선 위 표시 포함)·반 픽셀 잡음·왜곡+270° 회전 맞춤·CSV 열 검사·3 cm 초과/근거리 표시 없음/3점 미만 실패(exit 1)·원본 사진 표시 회전|
 |`test_onboard_yolo_replay.py` *(온보드 YOLO 3단계)*|**`9/9 PASS`**|처리 주기 선택·수집 세션 구조 및 `stamp_sec=0` 시 `recv_time` 폴백·3번째 프레임 발행 배선·`odom_frame`·`camera_roll_deg` 반영·출력 4종·미보정 거부·비대칭 회전값 270°(반시계 90°) 회전 및 발행|
-|`test_plot_scenario_routes_atlas.py` *(증빙 재작도)*|**`3/3 PASS`**|`_clean` 3단계 아틀라스 로더의 저장소 `benchmark_results` 경로 고정·15시나리오 시드 일치 검증 및 시드·잔해 불일치 즉시 거부(`#60`)|
-|`test_replot_learning_curves.py` *(증빙 재작도)*|**`3/3 PASS`**|저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3`·v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`)|
+|`test_plot_scenario_routes_atlas.py` *(다시 그린 그림)*|**`3/3 PASS`**|`_clean` 3단계 아틀라스 로더의 저장소 `benchmark_results` 경로 고정·15시나리오 시드 일치 검증 및 시드·잔해 불일치 즉시 거부(`#60`)|
+|`test_replot_learning_curves.py` *(다시 그린 그림)*|**`3/3 PASS`**|저장소 이력 JSON + 요약 JSON 기반 `replot_learning_curves.py` 재작도 SHA-256 일치(Phase 4 v3 `real_tb3`·v4.4 `sim`) 및 시드·지표 불일치 즉시 거부(`#60`)|
 |`test_semantic_rl_env.py`|**`9/9 PASS`**|Phase 3 3-Ch 환경|
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
@@ -3514,7 +3486,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 - 미국 10번은 iRobot의 출원이다. 명세서에 `retrotraverse`가 언급되나 청구항 1은 두 로봇 차량과 연결 구조를 다룬다. 기존 표의 Foster-Miller·QinetiQ·TALON 귀환 전용 특허라는 설명을 수정했다. 12번의 최초 출원인은 유럽원자력공동체(Euratom)다. 기존 자료의 NavVis 표기도 수정했다.
 
 <details>
-<summary><strong>핵심 선행 특허 13개 패밀리 (14개 문헌) 비교표 펼쳐보기</strong></summary>
+<summary><strong>주요 선행 특허 13개 패밀리 (14개 문헌) 비교표 펼쳐보기</strong></summary>
 
 |#|문헌 (최초 출원인·공보 연도)|기술 내용|이 프로젝트의 구현과 한계|
 |:-:|:-|:-|:-|
@@ -3701,7 +3673,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 [r19]: benchmark_results/rpi4_cbf_qp_latency_benchmark.json
 [r20]: benchmark_results/host_i9_10900x_cbf_qp_latency_benchmark.json
 [r21]: #7-알려진-한계-및-해결-이슈
-[r22]: #2-phase-4-핵심-알고리즘-5대-기술-축
+[r22]: #2-phase-4-알고리즘
 [r23]: #gas-circuit
 [r24]: docs/TROUBLESHOOTING_REPORT.md
 [r25]: src/disaster_recovery/config/recovery_params.yaml
@@ -3719,7 +3691,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 [r37]: benchmark_results/integrated_15scenarios_comparison.json
 [r38]: src/disaster_recovery/worlds/disaster_semantic_rescue_world.world
 [r39]: scripts/host/run_phase3_semantic_suite.py
-[r40]: #35-phase-4-3d-e2e-시맨틱-증빙-및-3d2d-쇼케이스-gif
+[r40]: #35-phase-4-3d-e2e-시맨틱-영상-및-3d2d-gif
 [r41]: docs/차세대_고도화_시맨틱_SLAM_및_RL_재학습_계획.md
 [r42]: https://jkros.org/_PR/view/?aidx=45107&bidx=4174
 [r43]: docs/붕괴건물_15회_자율복귀_벤치마크_분석보고서.md
