@@ -1644,6 +1644,15 @@ ros2 pkg executables disaster_recovery
 
 **실험실의 통합 실행 경로.** 당시 Tailscale 접속 예는 `ssh lab@100.91.141.24`였다. 이 주소와 계정은 현장 설정이다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`를 사용하면 [통합 스크립트](scripts/rpi/start_all.sh)가 `$HOME/ros_tailscale.sh`를 읽는다. 이 외부 설정 파일은 저장소에 없다. 기존 프로세스를 정리한 뒤 아래 1–3단계를 시작하며 기본값은 `robot_onboard_real.launch.py enable_phase4:=true`다. Tailscale 원격 링크는 100,000 µs마다 한 장(목표 10 FPS)에 JPEG 품질 40을 요청한다. 로컬 링크에서는 66,666 µs마다 한 장(약 15 FPS)에 품질 70을 요청한다.
 
+**LiDAR 자동 복구.** 이 스크립트는 LiDAR를 켠 뒤 15초 안에 `/scan`이 오는지 확인한다. 오지 않으면 Pi의 USB 전원을 10초 동안 껐다 켜고 다시 확인한다. 최대 두 번 한다. 그래도 스캔이 없으면 경고를 남기고 나머지 노드를 시작한다. 이때는 조종만 할 수 있다. 통신이 끊기면 로봇은 멈춘 채 복귀하지 않는다(`#119`). Raspberry Pi 4에만 맞춘 기능이며, Pi마다 아래 설정이 한 번 필요하다. 이 설정은 USB 전원을 끄고 켜는 명령 네 개만 비밀번호 없이 허용한다.
+
+```bash
+sudo apt install uhubctl
+U=/usr/sbin/uhubctl
+echo "$USER ALL=(root) NOPASSWD: $U -l 2 -a off, $U -l 1-1 -a off, $U -l 1-1 -a on, $U -l 2 -a on" | sudo tee /etc/sudoers.d/020_uhubctl
+sudo chmod 0440 /etc/sudoers.d/020_uhubctl && sudo visudo -c
+```
+
 **로봇을 멈추는 방법.** SSH가 끊겨도 로봇 노드는 계속 실행된다. SSH 창을 닫아도 로봇은 멈추지 않는다. 멈추려면 실행한 터미널에서 `Ctrl+C`를 누르거나 Pi에서 `bash scripts/rpi/stop_all.sh`를 실행하라. 화면에 나오던 출력은 Pi의 `/tmp/start_all.log`에 남는다.
 
 `--phase2b`는 실차 설정에서 `enable_phase4:=false`로 바꾼다. `--baseline`은 `robot_onboard.launch.py`를 쓴다. 실차 설정에서는 모델 디렉터리 존재 여부에 따라 온보드 YOLO까지 시작할 수 있다. `--no-onboard-yolo`로 끌 수 있다. 세부 우선순위는 [온보드 검증][r7]을 참조하라.
@@ -1752,7 +1761,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_semantic_rl_env.py`|**`9/9 PASS`**|Phase 3 3-Ch 환경|
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
-|`test_start_all_script.py`|**`5/5 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)|
+|`test_start_all_script.py`|**`10/10 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
 |`test_pre_demo_fixes.py`|**`46/46 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
@@ -3535,7 +3544,7 @@ disaster_recovery_ws/
         ├── test_web_hud.cjs             # Chrome에서 관제 화면과 연결 단절·복구 검사
         ├── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
         ├── test_cmd_vel_watchdog.py     # /cmd_vel 감시 노드 (#108)
-        └── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108)
+        └── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121)
 ```
 
 </details>

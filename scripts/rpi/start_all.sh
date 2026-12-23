@@ -28,11 +28,63 @@ fi
 pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
 sleep 1
 
+cleanup() {
+    echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
+    kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
+    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
+    echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
+    exit 0
+}
+trap cleanup SIGINT SIGTERM
+
+start_bringup() {
+    ros2 launch turtlebot3_bringup robot.launch.py > /tmp/bringup.log 2>&1 &
+    BRINGUP_PID=$!
+}
+
+stop_bringup() {
+    kill $BRINGUP_PID 2>/dev/null
+    pkill -f 'robot.launch|turtlebot3_ros|hlds_laser|robot_state_publisher' 2>/dev/null
+    for _ in 1 2 3 4 5; do pgrep -f 'turtlebot3_ros|hlds_laser' > /dev/null || break; sleep 1; done
+}
+
+scan_arrives() {    # --foreground: Ctrl+C가 기다리는 동안에도 듣게 한다
+    timeout --foreground 15 ros2 topic echo --once --no-daemon --qos-reliability best_effort --field header \
+        /scan sensor_msgs/msg/LaserScan > /dev/null 2>&1
+}
+
+# Raspberry Pi 4의 USB 포트 네 개(허브 1-1과 2)를 함께 껐다 켠다. OpenCR과 오디오도 잠깐 끊긴다.
+usb_power_cycle() (
+    trap '' INT TERM    # 도중에 Ctrl+C를 눌러도 전원이 꺼진 채 끝나지 않는다
+    sudo -n uhubctl -l 2 -a off || exit 1    # uhubctl이 없거나 비밀번호 없는 권한이 없다
+    sudo -n uhubctl -l 1-1 -a off
+    sleep 10
+    sudo -n uhubctl -l 1-1 -a on
+    sudo -n uhubctl -l 2 -a on
+) > /dev/null
+
 echo "============================================================"
 echo "  🐢 [1/3] TurtleBot3 로봇 Bringup 구동 중 (모터, 라이다, 센서)..."
-ros2 launch turtlebot3_bringup robot.launch.py > /tmp/bringup.log 2>&1 &
-BRINGUP_PID=$!
-sleep 4
+start_bringup
+
+# LiDAR(LDS-01)가 켜져도 데이터를 보내지 않을 때가 있다. 재부팅으로는 안 풀리고 USB 전원을 껐다 켜면 풀린다 (#120, #121)
+USB_CYCLES=0
+until scan_arrives; do
+    if [ "$USB_CYCLES" -ge 2 ]; then
+        echo "  ⚠ LiDAR: USB 전원을 두 번 껐다 켜도 스캔이 없습니다. 통신이 끊겨도 로봇이 멈춘 채 자율 복귀를 하지 않습니다. 케이블을 확인하세요."
+        break
+    fi
+    USB_CYCLES=$((USB_CYCLES + 1))
+    echo "  🔌 LiDAR 스캔이 없어 USB 전원을 껐다 켭니다 (${USB_CYCLES}/2)..."
+    stop_bringup
+    if ! usb_power_cycle; then
+        echo "  ⚠ LiDAR: 스캔이 없는데 USB 전원을 제어할 수 없습니다. uhubctl과 sudoers 설정을 확인하세요 (README '통합 실행 경로')."
+        start_bringup
+        break
+    fi
+    for _ in $(seq 15); do [ -e /dev/ttyUSB0 ] && [ -e /dev/ttyACM0 ] && break; sleep 1; done
+    start_bringup
+done
 
 # 심링크로 호출돼도 SCRIPT_DIR/SCRIPT_WS가 저장소 실제 위치를 가리키도록 해석
 _src="${BASH_SOURCE[0]}"
@@ -173,15 +225,6 @@ echo "  🎮 로봇 모터(/cmd_vel), 라이다(/scan), 카메라, 오디오 모
 echo "  🛑 종료하려면 언제든지 키보드 [Ctrl + C]를 누르세요."
 echo "  📡 SSH가 끊겨도 계속 동작합니다. 다시 접속해 끄려면 stop_all.sh, 로그는 ${START_LOG}"
 echo "============================================================"
-
-cleanup() {
-    echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
-    kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
-    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
-    echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
-    exit 0
-}
-trap cleanup SIGINT SIGTERM
 
 WS_DIR=""
 for cand in "$SCRIPT_WS" "$HOME/ws/disaster_recovery_ws" "$HOME/disaster_recovery_ws"; do

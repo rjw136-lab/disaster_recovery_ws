@@ -1,6 +1,7 @@
-"""scripts/rpi/start_all.sh has to survive the loss of its SSH session and still end on Ctrl+C.
+"""scripts/rpi/start_all.sh has to survive the loss of its SSH session, end on Ctrl+C and wake up a silent LiDAR.
 
-The script runs in a pseudo terminal with stand-ins for ros2, pkill and sleep, so no robot process is touched.
+The script runs in a pseudo terminal with stand-ins for ros2, pkill, pgrep, sudo, timeout and sleep: no robot process
+and no USB port is touched.
 """
 
 from __future__ import annotations
@@ -9,8 +10,9 @@ import os
 import pty
 import signal
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, Tuple
+from typing import Callable, Iterator, List, Tuple
 
 import pytest
 
@@ -18,13 +20,27 @@ SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "rpi" / "start_all.sh
 
 ROS2 = """#!/bin/bash
 # stands for `ros2 launch`: prints all the time and ends when it cannot print any more
+# and for `ros2 topic echo --once /scan`: succeeds when there is a scan
+if [ "$1" = topic ]; then [ -e "$MARKS/scan" ]; exit; fi
+echo "$2" >> "$MARKS/started"
 while echo "output of $2"; do echo >> "$MARKS/$2"; sleep 0.05; done
 """
 STAND_INS = """
 ros2() { "$MARKS/ros2" "$@"; }
 pkill() { echo "$*" >> "$MARKS/pkill"; }
-sleep() { command sleep 0.01; }
-export -f ros2 pkill sleep
+pgrep() { false; }
+timeout() { while [[ "$1" == -* ]]; do shift; done; shift; "$@"; }
+sudo() {
+    [ "$LIDAR" != no_sudo ] || return 1
+    echo "${*: -4}" >> "$MARKS/usb"
+    if [ "$LIDAR" = silent ] && [ "${*: -4}" = "-l 1-1 -a on" ]; then touch "$MARKS/scan"; fi
+}
+sleep() {
+    [ "$1" = 10 ] || { command sleep 0.01; return; }
+    touch "$MARKS/power_is_off"
+    command sleep "$POWER_OFF_S"
+}
+export -f ros2 pkill pgrep timeout sudo sleep
 exec bash "$MARKS/scripts/rpi/start_all.sh"
 """
 
@@ -40,9 +56,9 @@ def _lines(path: Path) -> int:
     return path.read_text().count("\n") if path.exists() else 0
 
 
-@pytest.fixture
-def session(tmp_path: Path) -> Iterator[Tuple[int, int, Path]]:
-    """The script on a terminal of its own, up to the point where the robot nodes run: (pid, terminal, folder)."""
+@contextmanager
+def _running(tmp_path: Path, lidar: str = "ok", power_off_s: str = "0.01") -> Iterator[Tuple[int, int, Path]]:
+    """The script on a terminal of its own: (pid, terminal, folder)."""
     copy = tmp_path / "scripts" / "rpi" / "start_all.sh"
     copy.parent.mkdir(parents=True)
     copy.write_text(SCRIPT.read_text(encoding="utf-8").replace("/tmp/", f"{tmp_path}/"), encoding="utf-8")
@@ -50,18 +66,31 @@ def session(tmp_path: Path) -> Iterator[Tuple[int, int, Path]]:
     (tmp_path / "install" / "setup.bash").touch()
     (tmp_path / "ros2").write_text(ROS2)
     (tmp_path / "ros2").chmod(0o755)
-    env = {**os.environ, "HOME": str(tmp_path), "MARKS": str(tmp_path)}
+    if lidar == "ok":
+        (tmp_path / "scan").touch()
+    env = {**os.environ, "HOME": str(tmp_path), "MARKS": str(tmp_path), "LIDAR": lidar, "POWER_OFF_S": power_off_s}
     pid, terminal = pty.fork()
     if pid == 0:
         os.execvpe("bash", ["bash", "-c", STAND_INS], env)
     try:
-        assert _wait(lambda: _lines(tmp_path / "disaster_recovery") >= 3, 20.0), "the robot nodes were never started"
         yield pid, terminal, tmp_path
     finally:
         try:
             os.killpg(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def _nodes_run(folder: Path) -> bool:
+    return _wait(lambda: _lines(folder / "disaster_recovery") >= 3, 20.0)
+
+
+@pytest.fixture
+def session(tmp_path: Path) -> Iterator[Tuple[int, int, Path]]:
+    """The script up to the point where the robot nodes run."""
+    with _running(tmp_path) as run:
+        assert _nodes_run(tmp_path), "the robot nodes were never started"
+        yield run
 
 
 def _read(terminal: int) -> str:
@@ -115,3 +144,36 @@ def test_camera_stamps_with_the_node_clock(name: str) -> None:
     script = (SCRIPT.parent / name).read_text(encoding="utf-8")
     command = script[script.index("jpeg_quality:=") - 700:script.index("jpeg_quality:=") + 200]
     assert "camera_node" in command and "use_node_time:=true" in command
+
+
+OFF_ON = ["-l 2 -a off", "-l 1-1 -a off", "-l 1-1 -a on", "-l 2 -a on"]
+
+
+@pytest.mark.parametrize("lidar, usb, bringups, warning", [
+    ("ok", [], 1, ""),
+    ("silent", OFF_ON, 2, ""),
+    ("dead", OFF_ON * 2, 3, "자율 복귀를 하지 않습니다"),
+    ("no_sudo", [], 2, "sudoers"),
+])
+def test_silent_lidar_gets_a_usb_power_cycle(
+        tmp_path: Path, lidar: str, usb: List[str], bringups: int, warning: str) -> None:
+    """No scan: USB power off and on, at most twice. The robot nodes start in every case (#121)."""
+    with _running(tmp_path, lidar):
+        assert _nodes_run(tmp_path), "the robot nodes were never started"
+        done = (tmp_path / "usb").read_text().splitlines() if (tmp_path / "usb").exists() else []
+        started = (tmp_path / "started").read_text().split()
+        log = (tmp_path / "start_all.log").read_text(encoding="utf-8")
+    assert done == usb
+    assert started.count("turtlebot3_bringup") == bringups
+    assert started.index("disaster_recovery") == len(started) - 1, "a node started before the LiDAR was settled"
+    assert warning in log and ("⚠ LiDAR" in log) == bool(warning)
+
+
+def test_ctrl_c_during_the_power_cycle_leaves_the_usb_power_on(tmp_path: Path) -> None:
+    with _running(tmp_path, "dead", power_off_s="1") as (pid, terminal, folder):
+        assert _wait((folder / "power_is_off").exists, 10.0)
+        os.write(terminal, b"\x03")
+        look = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        assert _wait(lambda: os.waitid(os.P_PID, pid, look) is not None, 10.0), "Ctrl+C did not end the script"
+        assert (folder / "usb").read_text().splitlines() == OFF_ON
+        assert not (folder / "disaster_recovery").exists()
