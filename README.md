@@ -395,10 +395,18 @@ python3 scripts/host/sim.py --stop     # 종료
 관제 PC에서 로봇까지 한 번에 켜고 끈다.
 
 ```bash
-python3 scripts/host/start.py            # 로봇, YOLO, 지도, 조종기를 모두 시작
+python3 scripts/host/start.py --web      # 로봇, YOLO, 지도, 웹 관제 화면을 모두 시작
+python3 scripts/host/start.py            # 웹 화면 대신 RViz2와 키보드 조종기로 시작
 python3 scripts/host/start.py --status   # 상태 확인
 python3 scripts/host/start.py --stop     # 로봇과 PC를 끄고 정말 꺼졌는지 확인
 ```
+
+켤 때 로봇과 어떻게 연결할지 묻는다. 응답하는 쪽이 기본값이라 `Enter`만 눌러도 된다. 고른 방식에 맞춰 로봇과 PC의 통신 설정을 함께 바꾼다. 묻지 않게 하려면 `--net lan`이나 `--net tailscale`을 붙인다.
+
+| 연결 방식 | 쓸 때 | 카메라 |
+| :--- | :--- | :--- |
+| 일반 SSH | PC와 로봇이 같은 공유기에 있을 때 | 15 FPS |
+| Tailscale | 서로 다른 네트워크에 있을 때 | 10 FPS, 화질을 낮춰 전송량을 줄임 |
 
 > [!WARNING]
 > "✅ 로봇과 PC가 모두 꺼진 것을 확인했습니다"가 나와야 꺼진 것이다. "⚠️ 로봇이 아직 켜져 있을 수 있습니다"가 나오면 다가가거나 들기 전에 로봇에서 `bash ~/disaster_recovery_ws/scripts/rpi/stop_all.sh`를 직접 실행하고, 바퀴가 서 있는지 눈으로 본다.
@@ -419,7 +427,7 @@ bash scripts/rpi/stop_all.sh                     # 끄고 정말 꺼졌는지 �
 
 `ROS_TAILSCALE=1`을 쓰려면 로봇에 Tailscale(떨어져 있는 PC와 로봇을 잇는 VPN)용 통신 설정 파일 `~/ros_tailscale.sh`가 있어야 한다. 이 파일은 저장소에 없다. 로봇 YOLO는 로봇의 `~/models/v3_last_ncnn_model` 폴더에 모델이 있어야 켜진다. 없으면 꺼진 채로 시작한다. 준비 방법은 [상세판 §7.8](README_DETAILED.md#yolo-audit)에 있다.
 
-웹 관제 화면은 PC에서 아래 명령을 실행하고 브라우저로 `http://localhost:8080`을 연다.
+`--web`으로 켰으면 브라우저로 `http://localhost:8080`을 연다. 로봇을 이미 켜 두었다면 PC에서 아래 명령으로 웹 관제 화면만 켤 수도 있다.
 
 ```bash
 ros2 run disaster_recovery web_telemetry_node
@@ -435,7 +443,7 @@ ros2 run disaster_recovery web_telemetry_node
 
 ### 5.4 테스트
 
-ROS 2가 깔린 환경의 저장소 루트에서 실행한다. 2026-12-23에 1,110개가 모두 통과했다. 계산 시간을 재는 시험은 컴퓨터가 바쁘면 실패할 수 있다.
+ROS 2가 깔린 환경의 저장소 루트에서 실행한다. 2026-12-23에 1,131개가 모두 통과했다. 계산 시간을 재는 시험은 컴퓨터가 바쁘면 실패할 수 있다.
 
 ```bash
 PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q
