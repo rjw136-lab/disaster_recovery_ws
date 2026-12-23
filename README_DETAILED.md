@@ -1,7 +1,7 @@
 # 🚨 Disaster Recovery TurtleBot3 Burger
 
-> **상세판**에는 알고리즘과 검증 절차를 기술했다. 같은 내용을 쉬운 문장으로 읽으려면 [일반판 `README.md`](README.md)를 참조하라.
-> 2026-12-07 이전 `CHANGELOG.md`와 트러블슈팅 기록의 `README.md` 절 번호는 상세판을 가리킨다.
+> 이 문서는 개발 과정과 모든 실험 기록을 담은 **상세판**이다. 지금 무엇이 구현돼 있고 어떻게 실행하는지는 [`README.md`](README.md)에 짧게 정리했다.
+> 2026-12-23 이전 `CHANGELOG.md`와 트러블슈팅 기록의 `README.md` 절 번호는 이 상세판을 가리킨다.
 
 <p align="center">
   <strong>통신 단절 환경에서의 실내 재난 탐사와 자율 복귀</strong><br>
@@ -3532,7 +3532,6 @@ disaster_recovery_ws/
 │   ├── CIRCUIT_AND_CALIBRATION.md       # 과거 MQ-2 분압안과 카메라 보정. §6.2 참조
 │   ├── FIELD_TEST_CHECKLIST.md          # 과거 실행·점검 목록. 가스 방출 항목 제외
 │   ├── TROUBLESHOOTING_REPORT.md        # 실차 비전(10.0 cm·Full-FOV 530 px)·네트워크·온보드 LiDAR 핵심 트러블슈팅 보고서
-│   ├── README_7.17_주요_이슈와_저장소_구성.md  # README.md §7.17의 본문
 │   ├── TURTLEBOT3_ARUCO_GUIDE.md        # ArUco 마커 생성 및 도킹 가이드
 │   ├── PATENT_ANALYSIS_AND_PRIOR_ART.md # 선행 특허 분석 보고서
 │   ├── 2D_라이다_스캔매칭_및_자율복귀_보고서.md
@@ -3775,7 +3774,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 
 |분류|문서|내용|
 |:-|:-|:-|
-|**① 설계**|[일반판 README](README.md)|같은 기술 내용과 절 구성|
+|**① 설계**|[README](README.md)|지금 구현된 기능·결과·실행 방법 요약|
 ||[종합 설계 가이드북](docs/DISASTER_RECOVERY_GUIDEBOOK.md)|전체 구조·동작 원리·상태 머신|
 ||[통합 구축 보고서](docs/Disaster_Recovery_TurtleBot3_Integration_Report.md) ([docx](docs/Disaster_Recovery_TurtleBot3_Integration_Report.docx))|YOLO26n·오디오·ArUco 연동 구축 내역|
 |**② 알고리즘·결과**|[단계별 알고리즘·RL 변천사](docs/알고리즘_및_강화학습_기법_단계별_변천사.md)|Baseline→Phase 4 기법 총정리|
