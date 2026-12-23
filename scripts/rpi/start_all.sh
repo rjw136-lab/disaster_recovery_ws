@@ -67,6 +67,7 @@ if [ "${ROS_TAILSCALE:-}" = "1" ]; then
     CAM_JPEG_QUALITY=40
 fi
 echo "  📷 카메라 전송 설정: 프레임 간격 ${CAM_FRAME_US}us, JPEG q=${CAM_JPEG_QUALITY}"
+# 영상 시각: 드라이버의 센서 시각은 켜 둔 시간당 33 ms씩 밀려 13시간쯤 뒤 온보드 YOLO가 영상을 모두 버린다 (#120)
 ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
@@ -76,6 +77,7 @@ ros2 run camera_ros camera_node --ros-args \
     -p AeExposureMode:=1 \
     -p FrameDurationLimits:="[${CAM_FRAME_US}, ${CAM_FRAME_US}]" \
     -p jpeg_quality:=${CAM_JPEG_QUALITY} \
+    -p use_node_time:=true \
     -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \
     "${CAM_INFO_ARGS[@]}" > /tmp/camera_node.log 2>&1 &
 CAM_PID=$!

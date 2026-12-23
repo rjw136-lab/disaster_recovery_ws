@@ -107,3 +107,11 @@ def test_ctrl_c_still_ends_everything(session: Tuple[int, int, Path]) -> None:
     assert _wait(is_over, 10.0), "Ctrl+C did not end the script"
     assert os.WIFEXITED(ended[0][1]) and os.WEXITSTATUS(ended[0][1]) == 0
     assert _lines(folder / "pkill") == 2, "the clean-up did not run"
+
+
+@pytest.mark.parametrize("name", ["start_all.sh", "start_camera.sh", "start.py"])
+def test_camera_stamps_with_the_node_clock(name: str) -> None:
+    """The driver's own stamp falls 33 ms further behind every hour, until the onboard YOLO drops all frames (#120)."""
+    script = (SCRIPT.parent / name).read_text(encoding="utf-8")
+    command = script[script.index("jpeg_quality:=") - 700:script.index("jpeg_quality:=") + 200]
+    assert "camera_node" in command and "use_node_time:=true" in command

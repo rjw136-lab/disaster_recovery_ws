@@ -33,6 +33,7 @@ done
 
 echo "📷 카메라 노드 시작 (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local/camera/image_raw/compressed)..."
 # 노출 상한: AeExposureMode:=1(ExposureShort). ExposureTime은 선언 범위 {75}..{0}로 거부된다.
+# 영상 시각: 드라이버의 센서 시각은 켜 둔 시간당 33 ms씩 밀려 13시간쯤 뒤 온보드 YOLO가 영상을 모두 버린다 (#120)
 nohup ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
@@ -42,6 +43,7 @@ nohup ros2 run camera_ros camera_node --ros-args \
     -p AeExposureMode:=1 \
     -p FrameDurationLimits:="[66666, 66666]" \
     -p jpeg_quality:=70 \
+    -p use_node_time:=true \
     -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \
     "${CAM_INFO_ARGS[@]}" \
     < /dev/null > /tmp/camera_node.log 2>&1 &

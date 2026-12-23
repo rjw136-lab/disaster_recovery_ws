@@ -379,6 +379,7 @@ def main():
     # [2/5] Camera Node
     if not args.no_camera:
         # 노출 상한: AeExposureMode:=1(ExposureShort). ExposureTime은 선언 범위 {75}..{0}로 거부된다.
+        # 영상 시각: 드라이버의 센서 시각은 켜 둔 시간당 33 ms씩 밀려 13시간쯤 뒤 온보드 YOLO가 영상을 모두 버린다 (#120)
         cam_cmd = [
             'ros2', 'run', 'camera_ros', 'camera_node',
             '--ros-args',
@@ -390,6 +391,7 @@ def main():
             '-p', 'AeExposureMode:=1',
             '-p', 'FrameDurationLimits:=[66666, 66666]',
             '-p', 'jpeg_quality:=70',
+            '-p', 'use_node_time:=true',
             '-r', '/camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed',
         ]
         cam_info_file = find_camera_info_file()

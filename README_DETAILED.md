@@ -1657,7 +1657,7 @@ ros2 pkg executables disaster_recovery
 ros2 run camera_ros camera_node --ros-args \
   -p width:=640 -p height:=480 -p format:=BGR888 -p sensor_mode:=1640:1232 \
   -p AeEnable:=true -p AeExposureMode:=1 \
-  -p FrameDurationLimits:="[66666, 66666]" -p jpeg_quality:=70 \
+  -p FrameDurationLimits:="[66666, 66666]" -p jpeg_quality:=70 -p use_node_time:=true \
   -r /camera/image_raw/compressed:=/robot_local/camera/image_raw/compressed \
   -p "camera_info_url:=file://$PWD/src/disaster_recovery/config/imx219_640x480_fullfov.yaml"
 ```
@@ -1744,7 +1744,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_semantic_rl_env.py`|**`9/9 PASS`**|Phase 3 3-Ch 환경|
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
-|`test_start_all_script.py`|**`2/2 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료|
+|`test_start_all_script.py`|**`5/5 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
 |`test_pre_demo_fixes.py`|**`46/46 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
