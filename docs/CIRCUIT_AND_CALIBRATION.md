@@ -115,7 +115,7 @@ ros2 run v4l2_camera v4l2_camera_node --ros-args \
   -r camera_info:=/camera/camera_info \
   -r set_camera_info:=/camera/set_camera_info
 ```
-> 본 패키지의 모든 노드(`aruco_docking`, `blackbox_recorder`, `host_ai_pipeline`)는 `/camera/image_raw` 및 `/camera/camera_info` 토픽만 사용하므로, `v4l2_camera` 드라이버 실행 시 위 `-r` 리매핑 인자를 반드시 함께 지정해 `/camera/image_raw` 및 `/camera/camera_info`로 발행해야 한다.
+> `blackbox_recorder`는 `camera_ros`가 내는 `/robot_local/camera/image_raw/compressed`를 저장하므로(`#122`) 이 드라이버로는 영상이 녹화되지 않는다. `aruco_docking`과 `host_ai_pipeline`은 `/camera/image_raw` 및 `/camera/camera_info` 토픽만 사용하므로, `v4l2_camera` 드라이버 실행 시 위 `-r` 리매핑 인자를 반드시 함께 지정해 `/camera/image_raw` 및 `/camera/camera_info`로 발행해야 한다.
 
 ### 2.3 캘리브레이션 GUI 실행 (Host PC WSL2)
 Host PC 터미널에서 ROS 2 공식 캘리브레이터 노드를 구동한다:

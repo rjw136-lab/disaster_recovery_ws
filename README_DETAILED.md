@@ -345,7 +345,7 @@ flowchart LR
     SM -. "/semantic_map/cached_objects" .-> RC
     YOLO -. "/semantic_map/cached_objects (단절 중)" .-> RC
     CAM -- "/camera/image_raw" --> AD
-    CAM -- "/camera/image_raw" --> BB
+    CAM -- "/robot_local/camera/image_raw/compressed" --> BB
     LDS -- "/scan" --> RC
     MOT -- "/odom" --> RC
     MQ2 --> ADS
@@ -1754,6 +1754,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
 |`test_start_all_script.py`|**`10/10 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)|
+|`test_blackbox_recorder.py`|**`4/4 PASS`**|카메라 JPEG를 바꾸지 않고 저장·정상 종료 없이도 읽힘·중지와 재시작·저장 공간 부족·PC에서 MP4 변환(`#122`)|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
 |`test_pre_demo_fixes.py`|**`46/46 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
@@ -1853,8 +1854,8 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`/gas/voltage`|`std_msgs/Float32`|gas_sensor_node→web_telemetry_node. 분압 전으로 환산한 전압을 예열 중에도 발행한다.|
 |`/gas/rs_ro`|`std_msgs/Float32`|gas_sensor_node→web_telemetry_node. 기준 측정 뒤 Rs/Ro 비율을 발행한다. §6.2의 환산 가정을 참조하라.|
 |`/gas/sensor_ok`|`std_msgs/Bool`|gas_sensor_node→web_telemetry_node. I2C 읽기 실패 시 `false`|
-|`/camera/image_raw`|`sensor_msgs/Image`|camera_ros/v4l2_camera→aruco_docking, blackbox_recorder(게이트 미경유). 시뮬레이션의 비압축 입력에서는 host_ai_pipeline도 구독한다.|
-|`/robot_local/camera/image_raw/compressed`|`sensor_msgs/CompressedImage`|camera_ros(`-r` 리매핑)→stream_gate_node, onboard_yolo_ncnn_node. 로컬 JPEG 품질 70, 원격 설정 40이다.|
+|`/camera/image_raw`|`sensor_msgs/Image`|camera_ros/v4l2_camera→aruco_docking(게이트 미경유). 시뮬레이션의 비압축 입력에서는 host_ai_pipeline도 구독한다.|
+|`/robot_local/camera/image_raw/compressed`|`sensor_msgs/CompressedImage`|camera_ros(`-r` 리매핑)→stream_gate_node, onboard_yolo_ncnn_node, blackbox_recorder. 로컬 JPEG 품질 70, 원격 설정 40이다.|
 |`/camera/image_raw/compressed`|`sensor_msgs/CompressedImage`|stream_gate_node→host_ai_pipeline (BEST_EFFORT, KEEP_LAST 1, raw bytes 중계·단절 시 차단)|
 |`/camera/camera_info`|`sensor_msgs/CameraInfo`|camera_ros (`imx219_640x480_fullfov.yaml`)→aruco_docking, semantic_map_node|
 |`/detection/image`|`sensor_msgs/Image`|host_ai_pipeline→RViz2, web_telemetry_node (`/video/yolo` MJPEG)|
@@ -1883,7 +1884,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`/camera/depth/image_raw`|`sensor_msgs/Image`|semantic_map_node가 `depth_source=rgbd_depth`일 때만 구독한다. 기본 `lidar_fusion`은 깊이 카메라를 요구하지 않는다.|
 
 - `/recovery/reset_episode`는 제어기 내부를 다시 준비한다. Gazebo 물리 시간, DDS 큐, 다른 노드 상태까지 같은 순간에 초기화한다는 보장은 없다.
-- [블랙박스](src/disaster_recovery/disaster_recovery/blackbox_recorder.py)는 카메라 프레임이 올 때 영상과 최신 위치·속도·가스·최소 스캔을 기록한다. 두 launch는 `$HOME/blackbox_logs`를 전달한다. 노드만 실행하면 기본 `/home/ubuntu/blackbox_logs`다. `session_YYYYMMDD_HHMMSS/incident_video.mp4`와 `incident_telemetry.csv`를 만들고 폴더 생성이 실패하면 `/tmp`를 사용한다. 기본 저장 설정은 640×480·20 FPS다. 카메라의 15 또는 10 FPS 요청과 인코더의 20 FPS 재생률이 달라 재생 길이만으로 실제 경과 시간을 추정할 수 없다. CSV는 영상 처리 시각을 쓴다.
+- [블랙박스](src/disaster_recovery/disaster_recovery/blackbox_recorder.py)는 카메라 프레임이 올 때 영상과 최신 위치·속도·가스·최소 스캔을 기록한다. 두 launch는 `$HOME/blackbox_logs`를 전달한다. 노드만 실행하면 기본 `/home/ubuntu/blackbox_logs`다. `session_YYYYMMDD_HHMMSS/incident_video.mjpeg`와 `incident_telemetry.csv`를 만들고 폴더 생성이 실패하면 `/tmp`를 사용한다. 카메라가 만든 JPEG(640×480)를 다시 압축하지 않고 그대로 이어 붙인다(`#122`). 전원이 갑자기 꺼져도 그때까지 저장된 영상을 읽을 수 있다. CSV는 영상 한 장에 한 줄이고, 그 장을 처리한 시각과 그때의 최신 센서 값이 들어간다. 저장 공간이 500 MB보다 적게 남으면 영상만 멈추고 CSV는 계속 쓴다. PC에서 `python3 scripts/host/blackbox_to_mp4.py <session 폴더>`를 실행하면 화면에 시각이 찍히고 실제 속도로 재생되는 `incident_video.mp4`가 생긴다.
 - 시맨틱 지도와 온보드 YOLO는 TF2로 좌표를 변환한다. 주 저장소의 온보드 YOLO는 `odom`과 `base_footprint`의 최신 변환을 조회한다. [R8 영상 시각 검토][r7]와 구분하라.
 
 </details>
@@ -3316,7 +3317,7 @@ IMX219의 640×480 크롭 모드에서 ArUco까지의 3D 거리를 짧게 추정
 - [ ] `[ODOM LOGGER] Recorded Waypoint` 기록에서 0.30 m 이동 또는 25° 회전과 0.12 m 이동 조건을 확인한다. 근접 억제와 짧은 왕복 삭제도 구분한다.
 - [ ] Host의 `host_station.launch.py`가 `Ctrl+C` 등으로 종료된 경우 다른 발행자가 없는지 확인한다. 마지막 Heartbeat 후 3.0초 초과 단절 처리와 1.0초 원격 명령 만료에 따른 정지를 따로 기록한다.
 - [ ] 정지 뒤 복귀 중에는 텔레옵 입력을 무시하는지 확인한다. Heartbeat와 가스 조건으로 조종권이 돌아오는 시각도 남긴다.
-- [ ] `$HOME/blackbox_logs/session_*/`에서 MP4와 CSV가 모두 생성됐는지, 프레임과 센서 기록을 대응시킬 수 있는지 확인한다.
+- [ ] `$HOME/blackbox_logs/session_*/`에서 MJPEG와 CSV가 모두 생성됐는지, 프레임과 센서 기록을 대응시킬 수 있는지 확인한다.
 - [ ] 회전 뒤 직진하는 분리 추종, 연속 추종, 지역 계획 중 어느 경로가 경유지를 역순으로 추종했는지 기록한다.
 - [ ] ICP 보정이 적용된 횟수와 `[LIDAR SCAN MATCH #…]` 로그를 구분한다. 로그는 첫 보정 뒤 10회마다 남는다.
 - [ ] 기존 전방 약 15 cm 사례는 모의 스캔으로 확인한다. 전략별 정지·대기·후진·우회 및 장애물 해제 뒤의 상태를 기록한다.
@@ -3370,6 +3371,7 @@ disaster_recovery_ws/
 │   │   ├── verify_hybrid_recovery.py    # 초기 개발 단계 4개 비교군 50회 검증 스크립트 (아카이브)
 │   │   ├── verify_rc_refactor.py        # recovery_controller 리팩토링 동작 불변 검증 도구: trace·bench·comments (#51)
 │   │   ├── verify_s2_refactor.py        # 수치 핫패스·정책 추론 리팩토링 검증 도구: 호출 캡처·재생 digest·시간 비교·astdiff·splitcheck (#52, --stage s3 #54)
+│   │   ├── blackbox_to_mp4.py           # 블랙박스 MJPEG·CSV를 시각이 찍힌 MP4로 변환 (#122)
 │   │   ├── test_verify_s2_refactor.py   # verify_s2_refactor.py compare 판정·S3 단계·4채널 시나리오·세션 피클 테스트
 │   │   ├── run_phase3_final_bench.sh    # 저장된 phase3_final의 전략은 phase4
 │   │   ├── plot_scenario_routes_15_atlas.py # 시나리오별 궤적 대조
@@ -3488,7 +3490,7 @@ disaster_recovery_ws/
     │   ├── web_telemetry_node.py        # 통합 웹 관제 브리지 노드 (`http://localhost:8080`, 단독 실행 시 host_station+Cartographer 자동 기동 옵션, SSE/MJPEG/D-Pad)
     │   ├── gas_sensor_node.py           # ADS1115 → EMA → /gas/level
     │   ├── ads1115_mq2.py               # ADS1115 드라이버 + MQ-2 계산 (ROS 비의존)
-    │   ├── blackbox_recorder.py         # 로봇 로컬 영상(노드 기본 /camera/image_raw)·CSV 기록 (Wi-Fi 송신 차단은 stream_gate_node 담당)
+    │   ├── blackbox_recorder.py         # 카메라 JPEG를 그대로 저장(#122)·CSV 기록 (Wi-Fi 송신 차단은 stream_gate_node 담당)
     │   ├── stream_gate_core.py          # Wi-Fi 송신 게이트 순수 상태 머신·카운터 (FailoverSupervisor 재사용, ROS 비의존)
     │   ├── stream_gate_node.py          # Wi-Fi 송신 게이트 노드 (/robot_local/* → raw bytes 중계·차단, /stream_gate/status 1 Hz)
     │   └── audio_capture_node.py        # arecord → /robot_local/audio/raw (stream_gate_node 중계)
@@ -3534,7 +3536,8 @@ disaster_recovery_ws/
         ├── test_web_hud.cjs             # Chrome에서 관제 화면과 연결 단절·복구 검사
         ├── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
         ├── test_cmd_vel_watchdog.py     # /cmd_vel 감시 노드 (#108)
-        └── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121)
+        ├── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121)
+        └── test_blackbox_recorder.py    # 블랙박스 JPEG 저장과 PC MP4 변환 (#122)
 ```
 
 </details>

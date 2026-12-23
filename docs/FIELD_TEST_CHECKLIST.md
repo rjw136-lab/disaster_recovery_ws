@@ -89,7 +89,7 @@ ros2 launch turtlebot3_cartographer cartographer.launch.py
 2. **동작 검증 항목**:
    - [ ] **정지 시점**: 마지막 하트비트 수신 시각으로부터 정확히 $3.0\,\text{s}$ 경과 즉시 로봇이 전진을 중단하고 비상 정지($v=0, \omega=0$)하는가?
    - [ ] **명령 차단**: Host PC Terminal 2에서 키보드를 입력해도 모터가 반응하지 않고 원격 제어가 물리적으로 차단되는가?
-   - [ ] **블랙박스 기동**: RPi 4의 MicroSD 디렉터리(`/home/ubuntu/blackbox_logs/session_...`)에 `incident_video.mp4`와 `incident_telemetry.csv` 파일이 즉각 생성되는가?
+   - [ ] **블랙박스 기동**: RPi 4의 MicroSD 디렉터리(`/home/ubuntu/blackbox_logs/session_...`)에 `incident_video.mjpeg`와 `incident_telemetry.csv` 파일이 즉각 생성되는가?
    - [ ] **상태 전이**: 상태 머신이 `EMERGENCY_STOP`을 거쳐 `BACKTRACKING_ROTATE`로 자동 전이되는가?
 
 ### 2.3 [테스트 3] Rotate-then-Translate 백트래킹 역추종 검증

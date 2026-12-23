@@ -8,9 +8,11 @@ Author: Kyungpook National University / Jong Woo Ro
 Description:
   Onboard Local Blackbox Recorder.
   Triggered immediately upon network loss or emergency fault (/blackbox/trigger).
-  Records uncompressed local camera frames (/camera/image_raw) and synchronized sensor telemetry
-  (/odom, /gas/level, /scan) to the local MicroSD. Outbound Wi-Fi camera/audio stream gating
-  during link loss is handled separately by stream_gate_node.
+  Records the camera driver's own JPEG images and synchronized sensor telemetry (/odom, /gas/level, /scan)
+  to the local MicroSD. The images are appended as they come (incident_video.mjpeg): compressing the raw ones
+  again took more than half a Pi 4 core (#122), and an MP4 cut off by a power loss cannot be opened.
+  One CSV row per image; scripts/host/blackbox_to_mp4.py makes an MP4 with the time in the picture on a PC.
+  Outbound Wi-Fi camera/audio stream gating during link loss is handled separately by stream_gate_node.
 =================================================================================================
 """
 
@@ -18,19 +20,24 @@ import os
 import csv
 import time
 import math
-import cv2
+import shutil
 from datetime import datetime
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
-from sensor_msgs.msg import Image, LaserScan
+from sensor_msgs.msg import CompressedImage, LaserScan
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, Float32
-from cv_bridge import CvBridge
 
 from disaster_recovery.recovery_math import scan_range_limits
+
+MIN_FREE_BYTES = 500_000_000    # the video stops here so that a full card cannot take the rest of the robot down
+
+
+def free_bytes(path: str) -> int:
+    return shutil.disk_usage(path).free
 
 
 class BlackboxRecorderNode(Node):
@@ -38,18 +45,13 @@ class BlackboxRecorderNode(Node):
         super().__init__('blackbox_recorder')
 
         self.declare_parameter('log_base_dir', '/home/ubuntu/blackbox_logs')
-        self.declare_parameter('video_fps', 20.0)
-        self.declare_parameter('video_width', 640)
-        self.declare_parameter('video_height', 480)
+        self.declare_parameter('image_topic', '/robot_local/camera/image_raw/compressed')
 
         self.base_dir = self.get_parameter('log_base_dir').value
-        self.fps = self.get_parameter('video_fps').value
-        self.width = self.get_parameter('video_width').value
-        self.height = self.get_parameter('video_height').value
 
         self.is_recording = False
-        self.bridge = CvBridge()
-        self.video_writer = None
+        self.images = 0
+        self.video_file = None
         self.csv_file = None
         self.csv_writer = None
 
@@ -77,7 +79,7 @@ class BlackboxRecorderNode(Node):
             Bool, '/blackbox/trigger', self.cb_trigger, qos_reliable
         )
         self.sub_image = self.create_subscription(
-            Image, '/camera/image_raw', self.cb_image, qos_sub
+            CompressedImage, self.get_parameter('image_topic').value, self.cb_image, qos_sub
         )
         self.sub_odom = self.create_subscription(
             Odometry, '/odom', self.cb_odom, qos_sub
@@ -99,9 +101,9 @@ class BlackboxRecorderNode(Node):
 
     def stop_recording(self):
         self.is_recording = False
-        if self.video_writer is not None:
-            self.video_writer.release()
-            self.video_writer = None
+        if self.video_file is not None:
+            self.video_file.close()
+            self.video_file = None
         if self.csv_file is not None:
             self.csv_file.close()
             self.csv_file = None
@@ -116,13 +118,12 @@ class BlackboxRecorderNode(Node):
             self.get_logger().error(f"Failed to create blackbox log dir: {e}")
             target_dir = "/tmp"
 
-        video_path = os.path.join(target_dir, "incident_video.mp4")
+        video_path = os.path.join(target_dir, "incident_video.mjpeg")
         csv_path = os.path.join(target_dir, "incident_telemetry.csv")
 
-        # Initialize VideoWriter with MP4V codec. The host's cv2 stubs only declare VideoWriter.fourcc; the robot's
-        # OpenCV 4.5.4 has not been checked for it, so this keeps the name the robot has always called.
-        fourcc = getattr(cv2, 'VideoWriter_fourcc')(*'mp4v')
-        self.video_writer = cv2.VideoWriter(video_path, fourcc, self.fps, (self.width, self.height))
+        self.images = 0
+        # Unbuffered: every image is handed to the system at once and does not wait in this process
+        self.video_file = open(video_path, mode='wb', buffering=0)
 
         # Initialize Telemetry CSV
         self.csv_file = open(csv_path, mode='w', newline='')
@@ -157,22 +158,20 @@ class BlackboxRecorderNode(Node):
         valid = [r for r in msg.ranges if math.isfinite(r) and r > 0.05 and lo <= r <= hi]
         self.curr_min_scan = min(valid) if valid else 99.0
 
-    def cb_image(self, msg: Image):
-        video_writer, csv_writer, csv_file = self.video_writer, self.csv_writer, self.csv_file
-        if not self.is_recording or video_writer is None or csv_writer is None or csv_file is None:
+    def cb_image(self, msg: CompressedImage):
+        csv_writer, csv_file = self.csv_writer, self.csv_file
+        if not self.is_recording or csv_writer is None or csv_file is None:
             return
 
         try:
-            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
-            if frame.shape[1] != self.width or frame.shape[0] != self.height:
-                frame = cv2.resize(frame, (self.width, self.height))
-
-            # Add timestamp watermark
-            cv2.putText(
-                frame, f"BLACKBOX REC {datetime.now().strftime('%H:%M:%S.%f')[:-3]}",
-                (20, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2
-            )
-            video_writer.write(frame)
+            video = self.video_file
+            if video is not None and self.images % 150 == 0 and free_bytes(video.name) < MIN_FREE_BYTES:
+                self.get_logger().error("Blackbox: the card is nearly full, video ends here, telemetry goes on")
+                video.close()
+                video = self.video_file = None
+            self.images += 1
+            if video is not None:
+                video.write(msg.data)
 
             # Synchronous telemetry record
             csv_writer.writerow([
@@ -181,12 +180,12 @@ class BlackboxRecorderNode(Node):
                 f"{self.curr_gas:.3f}", f"{self.curr_min_scan:.3f}"
             ])
             csv_file.flush()
-        except Exception as e:
+        except OSError as e:
             self.get_logger().error(f"Blackbox write error: {e}")
 
     def destroy_node(self):
-        if self.video_writer is not None:
-            self.video_writer.release()
+        if self.video_file is not None:
+            self.video_file.close()
         if self.csv_file is not None:
             self.csv_file.close()
         super().destroy_node()
