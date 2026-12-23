@@ -29,6 +29,18 @@
 
 TurtleBot3 Burger로 실내 재난 현장을 탐사하고, 관제 PC와의 통신이 끊기면 Raspberry Pi 4에서 복귀 경로와 속도를 계산하는 연구다. 목표는 얇은 장애물, 낮은 장애물, 탐사 뒤 새로 생긴 장애물을 피해 **출발 위치와 방향을 회복하는 것**이다. ArUco 표지를 보고 마지막 위치를 맞추는 도킹은 따로 평가한다.
 
+### 2026-12-23 복귀 코드와 로봇 현황
+
+2026-12-22–23에 바뀐 내용이다. 자세한 조건과 한계는 [§7.18](#return-20261223)에 있다. 그 앞의 절은 각 절에 적힌 날짜의 기록이다.
+
+|구분|지금 상태|읽을 때 주의할 점|
+|-|-|-|
+|복귀 위치 보정|복귀 중에도 레이저 스캔을 맞춰 바퀴 미끄러짐을 고친다. 결함을 고치는 데 쓰지 않은 45개 시드에서 엄격 복귀가 **16 → 26건**으로 늘었다(p = 0.031).|시뮬레이션 결과다. 집 환경은 5 → 2건으로 나빠졌다. 바닥에서 비교하기 전이라 **기본값은 꺼짐**이다.|
+|가변 Robust CBF|제어기에 연결하고 결함 4개를 고쳤다.|켜면 복귀 성공이 줄어든다. **기본값은 꺼짐**이다.|
+|Pi 4B 계산 시간|탐색과 스캔 정합의 반복 계산을 C로 바꿨다. 실차 설정은 탐색을 한 주기 2,000칸으로 제한한다.|YOLO와 함께 돌리면 100 ms를 넘는 주기가 아직 조금 있다(736주기 중 3번).|
+|멈춤과 복구|제어기가 강제로 끝나거나 스캔이 한 번도 없으면 바퀴를 멈춘다. 시작할 때 LiDAR 스캔이 없으면 USB 전원을 껐다 켠다.|주행 중에 LiDAR가 멈추면 로봇은 그 자리에 선 채 남는다.|
+|로봇 설치|`337fd2e`를 위치 보정과 ArUco 도킹을 끈 채 설치하고, 바퀴를 띄워 확인했다.|**바닥에서 복귀 성능을 잰 적은 아직 없다.**|
+
 ### 2026-12-16 연구 현황
 
 **자료 기준 시각은 2026-12-16 02:15 KST다.** 진행 중인 연구는 이때까지 기록한 상태로 구분했다.
@@ -1718,9 +1730,9 @@ ros2 topic echo /disaster/audio_alert
 docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd /ws/disaster_recovery_ws && PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q -ra --tb=short'
 ```
 
-[2026-12-11 기록 #77](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-77)에 남은 `adc2b1c`의 결과는 <strong>`704 passed in 88.17s`</strong>다. 당시 수집 목록은 파일 40개·테스트 704개로 아래 각 행의 수와 일치한다. `adc2b1c`부터 `0238ad4`까지 커밋된 `src`·`scripts`에는 차이가 없다.
+[2026-12-11 기록 #77](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-77)에 남은 `adc2b1c`의 결과는 <strong>`704 passed in 88.17s`</strong>다. 당시 수집 목록은 파일 40개·테스트 704개다. `adc2b1c`부터 `0238ad4`까지 커밋된 `src`·`scripts`에는 차이가 없다.
 
-그 뒤 커밋하지 않은 접촉 평가 파일 `test_contact_evaluation.py`와 계측 코드가 생겼다. 아래 704개에는 이 파일이 들어 있지 않다. 별도 작업 공간의 Stage·R8 시험은 §7에 적었다. 웹 관제 갱신 이후의 검사 결과는 [2026-12-16 기록 #97](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-97)에 별도로 남겼다.
+**2026-12-23 `337fd2e`에서는 파일 52개·테스트 1,055개가 모두 통과했다.** 여섯 묶음으로 나눠 실행했다. 아래 표의 수는 이때의 것이다. 계산 시간을 재는 시험은 서버가 바쁘면 실패할 수 있다. 별도 작업 공간의 Stage·R8 시험은 §7에 적었다. 웹 관제 갱신 이후의 검사 결과는 [2026-12-16 기록 #97](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-97)에 따로 남겼다.
 
 웹 관제만 확인하려면 ROS 2 환경에서 `python3 -m pytest -q src/disaster_recovery/test/test_web_telemetry.py`를 실행한다. Node.js와 Puppeteer가 있는 개발 환경에서는 `node --test src/disaster_recovery/test/test_web_hud.cjs`로 [브라우저 검사](src/disaster_recovery/test/test_web_hud.cjs)를 실행한다. 이 검사는 브라우저 안에서 요청에 응답하므로 로봇에 명령을 보내지 않는다.
 
@@ -1763,12 +1775,32 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
 |`test_start_all_script.py`|**`12/12 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)·멈춘 카메라 강제 종료(`#123`)|
 |`test_blackbox_recorder.py`|**`4/4 PASS`**|카메라 JPEG를 바꾸지 않고 저장·정상 종료 없이도 읽힘·중지와 재시작·저장 공간 부족·PC에서 MP4 변환(`#122`)|
+|`test_aruco_docking_pose.py`|**`28/28 PASS`**|표지 그림에서 바퀴 명령까지의 도킹 각도(`#115`)|
+|`test_contact_evaluation.py`|**`18/18 PASS`**|물리 엔진의 접촉 기록을 읽고 판정하는 계측 코드|
+|`test_dataset_tools.py`|**`25/25 PASS`**|학습 영상 수집 보조 함수·마스크를 YOLO 상자로 변환|
+|`test_deterministic_astar_budget.py`|**`19/19 PASS`**|칸 수로 제한한 A\*가 시계와 상관없이 같은 경로를 내는지|
+|`test_fast_paths_identical.py`|**`95/95 PASS`**|C와 빠른 계산이 원래 Python 계산과 비트까지 같은지(`#116`·`#117`)|
+|`test_onboard_yolo_fit.py`|**`8/8 PASS`**|바닥 표시로 카메라 높이와 기울기 맞추기(`#56`)|
+|`test_onboard_yolo_geometry.py`|**`21/21 PASS`**|검출 상자 아래 중심을 바닥 좌표로 투영(`#56`)|
+|`test_onboard_yolo_node.py`|**`19/19 PASS`**|가짜 검출기를 쓴 온보드 노드 전체 동작(`#56`)|
+|`test_onboard_yolo_replay.py`|**`9/9 PASS`**|저장한 촬영 기록을 온보드 처리 과정으로 재생(`#56`)|
+|`test_onboard_yolo_runtime.py`|**`5/5 PASS`**|NCNN 실행 코드와 모델 정보 검사(`#56`)|
+|`test_onboard_yolo_supervisor.py`|**`9/9 PASS`**|연결 신호에 따른 전환과 온도에 따른 속도 조절(`#56`)|
+|`test_onboard_yolo_tools.py`|**`23/23 PASS`**|NCNN 출력 해석과 YOLO 보조 스크립트|
+|`test_onboard_yolo_tracker.py`|**`11/11 PASS`**|검출 추적·수명·3회 관측 후 발행·표시 번호(`#56`)|
+|`test_plot_scenario_routes_atlas.py`|**`3/3 PASS`**|시나리오별 경로 그림의 자료 읽기와 시드 검사|
+|`test_pre_disconnect_localization.py`|**`26/26 PASS`**|단절 전과 복귀 중의 PL-ICP 위치 보정(`#102`·`#109`·`#112`)|
+|`test_replot_learning_curves.py`|**`3/3 PASS`**|학습 곡선 그림의 재현|
+|`test_robust_cbf_output.py`|**`46/46 PASS`**|가변 Robust CBF의 제어기 연결과 명령 시점(`#111`·`#113`)|
+|`test_shutdown_and_lock_safety.py`|**`22/22 PASS`**|종료 신호 때의 정지 명령과 명령 잠금(`#103`·`#104`)|
+|`test_stepb_hot_path.py`|**`13/13 PASS`**|Step B 빠른 계산이 원래 계산과 비트까지 같은지(`#106`)|
+|`test_variable_robust_cbf.py`|**`32/32 PASS`**|정지할 때까지의 이동량 한계와 명령 승인(`#110`·`#113`)|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
 |`test_pre_demo_fixes.py`|**`46/46 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
 |`test_recovery_safety_watchdogs.py`|**`17/17 PASS`**|복귀 중 스캔이 한 번도 없거나 끊길 때의 정지, 원격 명령 단절|
 |`test_survivor_alert_gate.py`|**`7/7 PASS`**|조난자 재알림 간격|
-|`test_web_telemetry.py`|**`26/26 PASS`**|HUD 정적 파일·HTTP 응답·텔레메트리|
+|`test_web_telemetry.py`|**`37/37 PASS`**|HUD 정적 파일·HTTP 응답·텔레메트리|
 
 
 ---
@@ -1931,6 +1963,8 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`min_effective_linear_vel`/`min_effective_angular_vel`|—/—|`0.025`/`0.08`|`0.0`/`0.00`|OpenCR·Dynamixel 정지마찰을 보상할 최소 선속도·각속도다. CBF를 쓸 때 `enforce_post_deadzone_safety`로 다시 검사한다.|
 |`enable_scan_matching`|`true`|`true`|`true`|2D ICP 위치 보정(Phase 4 Step A-2의 관측 기반 2분기 포함)을 허용한다.|
 |`scan_match_weight`/`scan_match_max_dist_m`|`0.40`/`0.45`|`0.40`/`0.45`|`0.40`/`0.40`|상보 필터의 가중치와 기준 경유점까지의 거리 한도(m)다. 시작점 스캔을 쓸 때는 거리 한도를 최소 0.80 m로 넓힌다.|
+|`enable_pre_disconnect_scan_matching`/`pre_disconnect_scan_offset_x_m`|—|—|`false`/`-0.032`|통신이 끊기기 전에 스캔으로 위치를 보정한다. 뒤의 값은 LiDAR의 앞뒤 장착 위치(m)다(#102·#109).|
+|`enable_return_keyframe_scan_matching`/`apply_lidar_offset_to_return_pipeline`|—|—|`false`/`false`|복귀 중에도 스캔으로 위치를 보정한다. 위의 설정과 함께 셋을 모두 켜서 쓴다(#112·#114).|
 |`enable_hybrid_tracking`/`lookahead_dist_m`|`true`/`0.45`|`true`/`0.45`|`true`/`0.45`|기존 Regulated Pure Pursuit 연속 추종 여부와 전방 주시 거리(m)다.|
 |`enable_td3_avoidance`/`td3_clearance_dist_m`/`td3_max_avoid_steps`|`true`/`0.42`/`250`|`true`/`0.42`/`250`|`true`/`0.38`/`150`|기존 Residual TD3 우회, 감지 반경(m), 회피 예산이다. 250회는 10 Hz에서 명목상 25 s다. 코드는 횟수가 예산을 넘는지 비교한다.|
 |`td3_model_path`|`""`|`""`|`""`|기존 TD3 회피 정책 파일이다.|
@@ -1940,6 +1974,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`phase4_rl_onnx_path`|`sim_policy_student_phase4.onnx`|`real_tb3_policy_student_phase4.onnx`|`""`|4-Ch CPPO 모델이다. Sim은 574.2 KiB, Real TB3는 403.8 KB로 표기했다.|
 |`enable_semantic_astar_cost`|`false`|`false`|`false`|시맨틱 A\* 비용을 켠다. Phase 4 시맨틱 시험기에서 별도 인자로 켰다.|
 |`astar_deterministic_budget`/`astar_max_expansions_per_tick`|—|`true`/`2000`|`false`/`0`|A\* 탐색을 시간 대신 칸 수로 제한한다. 켜면 한 주기에 찾는 칸 수의 상한을 쓰고, `0`은 이 상한이 없다는 뜻이다. 끄면 시간으로 제한한다(#119).|
+|`astar_max_expansions_total`|—|—|`24000`|칸 수로 제한할 때 한 번의 계획에서 찾는 칸 수의 상한이다.|
 |`enable_dynamic_headon_hold`|`false`|`false`|`false`|정면 급접근 대기를 선택한다. §4.3의 구형 보호 분기는 이 값과 별도로 작동한다.|
 |`enable_teleop_rl_warmup`/`enable_lidar_slip_residual`|`false`/`false`|`false`/`false`|`false`/`false`|원격 조종 중 RL 이력 갱신과 스캔 기반 속도 사용 여부다.|
 
@@ -1948,6 +1983,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |파라미터|Sim YAML|실차 YAML|코드|의미와 적용 범위|
 |-|-|-|-|-|
 |`enable_dynamic_tracker`/`enable_cbf_safety_shield`|`false`/`false`|`false`/`false`|`false`/`false`|5 Hz/10 Hz CV+Harmonic IMM과 2-Circle Soft CBF-QP다. `--proposed-strategy phase4` 또는 `phase4_real`이면 둘 다 켠다.|
+|`enable_variable_robust_cbf`/`variable_robust_cbf_directional`|—|—|`false`/`false`|정지할 때까지의 이동량으로 명령을 승인하는 CBF와, 장애물마다 방향을 따지는 방식이다. 켜면 복귀 성공이 줄어든다(#111·#113).|
 |`enable_spatiotemporal_dynamic_control`|—|—|`true`|시공간 동적 제어 경로를 허용한다. 기본값이 참이어도 추적기 자체가 켜지는 것은 아니다.|
 |`cbf_inner_loop_hz`|`10.0`|`10.0`|`10.0`|CBF 기본 시간 간격과 **제어기 전체 타이머**를 정한다. 주기는 `1 / max(1, Hz)` s다.|
 |`cbf_front_offset_m`/`cbf_rear_offset_m`/`cbf_circle_radius_m`|`0.020`/`0.060`/`0.098`|`0.020`/`0.060`/`0.098`|`0.020`/`0.060`/`0.098`|차체를 나타내는 앞·뒤 원의 중심 거리와 반경(m)이다. 뒤쪽 위치에는 음의 부호를 붙인다.|
@@ -2018,6 +2054,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |인식과 안전 필터를 따로 검증한 결과|[온보드 YOLO][r7]·[Robust CBF][r8]|12월 15일의 모델 감사, 수식·원형·Pi 실측 및 독립 검토 자료|
 |강건 조건의 한계와 실제 계산 비용|[반례와 제동](#independent-cbf)·[감시와 동시 계산](#pi-replay-audit)|`robust_cbf_independent_20261215`의 원시 입력·인증서·시계 기록|
 |후속 교정과 검산|[Soft CBF와 인식][r9]·[MATLAB·통계·연산 환경][r10]|별도 개발판, 원고와 포스터의 근거, 12월 15–16일 독립 계산|
+|복귀 위치 보정, 안전 필터, 로봇 설치|[2026-12-22–23](#return-20261223)|트러블슈팅 기록 `#101`–`#123`, 서버의 `~/ws/runs/`|
 
 별도 작업 공간의 이름과 파일명은 연구 기록을 찾기 위한 식별자다. 이 저장소에 포함된 코드·자료에는 상대 링크를 사용했다. 별도 후보와 원시 로그 전체는 GitHub에서 이 저장소만 내려받아 재현할 수 없다.
 
@@ -3476,11 +3513,14 @@ disaster_recovery_ws/
     │   ├── recovery_controller.py       # 계층형 복귀 제어기 노드 (4ch RL · 2-Circle CBF-QP · Step A-2 ICP 보정 · cancel_aruco_docking · 열린 코너 RL-A* 가드), 아래 6개 모듈(#51 분리)의 공개 이름 다시 내보내기
     │   ├── recovery_types.py            # SystemState · Waypoint · _POSE_ABS_LIMIT_M
     │   ├── recovery_math.py             # normalize_angle(s) · quaternion_to_yaw · apply_motor_deadzone · compute_rl_blend_weight
+    │   ├── fast_paths.c                # A* 탐색과 최근접점 찾기의 C 구현. 빌드한 파일이 없으면 Python으로 계산 (#117)
     │   ├── asset_paths.py               # 모델·설정 자산 경로 해석 (패키지 share → 소스 config)
     │   ├── semantic_object_cache.py     # 온보드 시맨틱 객체·가스 위험 캐시 (SemanticObjectCache)
     │   ├── scan_matching.py             # 2D SVD ICP (icp_match_2d) · 연속 스캔 ICP 속도 추정
     │   ├── crossing_lane_scheduler.py   # 협소 개구부 횡단 (lane, 출발 시각) 스케줄러 (CrossingDecision · CrossingLaneScheduler)
     │   ├── cbf_safety_shield.py         # 2-Circle Soft CBF-QP 실시간 안전 필터 (`lateral_singularity` 완화 · 회복 광선 래치 해제 · `enforce_post_deadzone_safety`)
+    │   ├── variable_robust_cbf.py      # 정지할 때까지의 이동량으로 명령을 승인하는 가변 Robust CBF (기본값 꺼짐, #110·#113)
+    │   ├── robust_cbf_output.py        # 가변 Robust CBF를 제어기 출력에 연결 (#111)
     │   ├── dynamic_tracker.py           # 5 Hz/10 Hz CV+Harmonic IMM 동적 추적기 (`_is_static_wall_fragment` 공선성 필터)
     │   ├── local_grid_planner.py        # RollingLocalGrid(0.04m, 분리형 거리 변환) + 2D A* (`hard_deadline`/trailing breadcrumb 분리) + 축방향 스윕/시맨틱 비용맵 + ROTATE_ALIGN 히스테리시스 + side-pin/oscillation ESCAPE
     │   ├── rl_context_policy.py         # 16스텝 시계열 + 1ch/3ch/4ch 12×12 Ego 코스트맵 ONNX 추론기 (`ContextRLStudentPolicy`)
@@ -3489,6 +3529,7 @@ disaster_recovery_ws/
     │   ├── td3_policy.py                # 28차원 상태 추출기 및 TD3 ONNX 엣지 추론 엔진
     │   ├── aruco_docking.py             # solvePnP 도킹 P-제어 (`10.0 cm`) + `/aruco/dock_trigger=False` 즉시 취소 + intrinsics 스케일링 + 10초 가드
     │   ├── cmd_vel_watchdog.py          # /cmd_vel 감시: 이동 명령 뒤 1.2초 동안 새 명령이 없으면 정지 명령 발행 (별도 프로세스)
+    │   ├── stop_signals.py             # 종료 신호 때 정지 명령을 보낸 뒤 ROS를 닫는 공통 코드 (#103·#104)
     │   ├── onboard_yolo_decode.py       # 온보드 YOLO26n NCNN 출력 해석 (2D/3D 정규화 · 레터박스 · 클래스별 NMS, numpy만)
     │   ├── onboard_yolo_runtime.py      # 온보드 YOLO26n NCNN FP32 실행 (매니페스트 검사 · 스레드 환경 · 예열)
     │   ├── onboard_yolo_geometry.py     # 상자 하단 중심 지면 역투영 (지평선·거리·하단 잘림 가드 · 카메라 옆 장착 회전)
@@ -3546,11 +3587,78 @@ disaster_recovery_ws/
         ├── test_web_hud.cjs             # Chrome에서 관제 화면과 연결 단절·복구 검사
         ├── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
         ├── test_cmd_vel_watchdog.py     # /cmd_vel 감시 노드 (#108)
+        ├── test_aruco_docking_pose.py  # 도킹 표지 각도 (#115)
+        ├── test_contact_evaluation.py  # 접촉 기록 판정
+        ├── test_deterministic_astar_budget.py # 칸 수로 제한한 A*
+        ├── test_fast_paths_identical.py # C와 Python 계산의 비트 동일 (#116·#117)
+        ├── test_pre_disconnect_localization.py # PL-ICP 위치 보정 (#102·#109·#112)
+        ├── test_robust_cbf_output.py   # 가변 Robust CBF 연결 (#111·#113)
+        ├── test_shutdown_and_lock_safety.py # 종료 신호 때 정지 (#103·#104)
+        ├── test_stepb_hot_path.py      # Step B 빠른 계산 (#106)
+        ├── test_variable_robust_cbf.py # 가변 Robust CBF 승인 판정 (#110·#113)
         ├── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121), 멈춘 카메라 강제 종료 (#123)
         └── test_blackbox_recorder.py    # 블랙박스 JPEG 저장과 PC MP4 변환 (#122)
 ```
 
 </details>
+
+<a id="return-20261223"></a>
+
+### 7.18 복귀 위치 보정, 안전 필터, 로봇 설치 (2026-12-22–23)
+
+[`#101`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-101)부터 [`#123`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-123)까지의 요약이다. 시뮬레이션은 Gazebo에서 시드마다 한 번씩 돌렸다. "엄격 성공"은 접촉 없이 출발점으로 돌아온 경우다. 로봇 시험은 모두 바퀴를 띄우고 했다.
+
+#### 복귀 위치 보정
+
+바퀴 회전만으로 위치를 계산하면 바퀴가 헛돌 때 로봇이 출발점을 잘못 안다. 그래서 통신이 끊기기 전과 복귀 중에 레이저 스캔을 저장한 스캔에 맞춰(PL-ICP) 위치와 방향을 고치는 선택 기능을 넣었다([`#102`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-102)·[`#109`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-109)·[`#112`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-112)). 아래는 결함을 찾고 고치는 데 쓰지 않은 새 시드의 결과다([`#114`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-114)).
+
+|시나리오 15종 × 시드 3개|보정 끔|보정 켬|
+|-|-:|-:|
+|엄격 성공|16/45|**26/45**|
+|접촉이 있었던 실행|5|3|
+|끝 위치 오차 중앙값|1.915 m|0.120 m|
+|0.5 m 안에서 끝난 실행|18|36|
+
+- 정확 McNemar 검정의 p는 0.031이다. 14건을 얻고 4건을 잃었다. 시나리오 15종을 단위로 다시 검정하면 p는 0.10이라, 처음 보는 환경에서도 좋아진다고 확정할 수 없다.
+- 붕괴 건물 4종은 0 → 7/12건으로 늘고, 집 2종은 5 → 2/6건으로 줄었다.
+- 실차 설정에서는 꺼져 있다. 바닥에서 끔과 켬을 비교한 뒤 정한다.
+
+![B005. 왼쪽 파란색은 보정 끔으로 12.59 m 떨어져 끝난다. 오른쪽 파란색은 결함을 고치기 전 코드, 주황색은 고친 뒤 코드로 0.08 m에서 끝난다](docs/images/evidence/r8_localisation_B005.png)
+
+#### 가변 Robust CBF
+
+앞으로 멈출 때까지 움직일 거리를 계산해, 장애물에 닿을 수 있는 명령을 막는 선택 기능이다([`#110`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-110)·[`#111`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-111)·[`#113`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-113)). 대표 시드 19건에서 방향을 따지지 않는 방식은 엄격 성공이 7건에서 0건으로, 방향을 따지는 방식은 4건으로 줄었다. 로봇이 장애물 옆에서 멈춘 뒤 빠져나오지 못하기 때문이다. 40 mm 간격을 항상 지켜 주지도 않는다. 이미 그보다 가까우면 닿지 않는 것만 지키며, 바퀴가 미끄러지거나 장애물이 LiDAR보다 낮으면 성립하지 않는다. 기본값은 꺼짐이다.
+
+#### Raspberry Pi 4B 계산 시간
+
+제어 한 주기는 100 ms다. 표의 "넘은 주기"는 이 시간을 넘긴 횟수다.
+
+|바꾼 것|조건|넘은 주기, 전 → 후|
+|-|-|-:|
+|중복 계산과 메모리 할당 제거([`#116`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-116))|기록 재생, 탐색 2,000칸 제한|28 → 0번|
+|탐색과 최근접점 찾기를 C로 교체([`#117`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-117))|기록 재생, 카메라·YOLO 함께, 759주기|113 → 25번|
+|블랙박스가 카메라 JPEG를 그대로 저장([`#122`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-122))|바퀴를 띄운 복귀, 카메라·YOLO 함께, 조건마다 2회|18/856 → 3/736|
+
+C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐색은 시간이 아니라 칸 수로 제한한다(`astar_deterministic_budget`, 2,000칸). 시간으로 제한하면 빨라진 만큼 더 넓게 찾아 계산 시간이 줄지 않는다. 4,000칸이나 제한 없는 탐색이 복귀를 더 잘한다는 증거는 없었다.
+
+#### 멈춤과 복구
+
+|상황|지금 동작|확인|
+|-|-|-|
+|제어기를 종료 신호로 끝냄([`#103`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-103)·[`#104`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-104)·[`#105`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-105))|정지 명령을 보낸 뒤 끝난다.|바퀴를 띄운 로봇에서 유효 36회 모두 정지|
+|제어기가 강제로 끝나거나 멈춤([`#108`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-108))|별도 노드 `cmd_vel_watchdog`가 정지 명령을 보낸다.|15/15회, 1.33–1.42초 안에 정지|
+|SSH가 끊김([`#108`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-108))|로봇의 노드는 계속 실행된다.|모든 노드 생존|
+|복귀 중 스캔이 한 번도 없음([`#119`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-119))|바퀴를 멈추고 첫 스캔을 기다린다.|바퀴를 띄운 로봇에서 명령 152개 모두 0|
+|시작할 때 LiDAR가 침묵([`#121`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-121))|USB 전원을 껐다 켠다. 최대 두 번 한다.|25번 시작해 6번 침묵, 6번 모두 복구|
+|카메라가 종료 때 멈춤([`#123`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-123))|1초 뒤 강제로 끝낸다.|13번 시작해 13번 모두 영상이 나옴|
+|로봇을 13시간쯤 켜 둠([`#120`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-120))|카메라 영상 시각을 노드 시계로 찍어 온보드 YOLO가 영상을 버리지 않는다.|시계를 0.6초 벌린 시험에서 처리한 영상 0 → 33장|
+
+#### 남은 한계
+
+- 바닥에서 복귀 성공률과 위치 오차를 재지 않았다. 바퀴를 띄운 시험은 계산 시간과 정지만 말해 준다.
+- 주행 중에 LiDAR가 침묵하면 로봇은 멈춘 채 남는다. USB 전원을 끄면 바퀴 보드의 연결도 끊겨 주행 중에는 같은 방법을 쓰지 못한다. 침묵하는 원인은 모른다.
+- LiDAR보다 낮은 물체는 카메라 검출에만 기댄다. 감긴 멀티탭은 검출했지만([§2.6](#onboard-yolo)), 바닥에 깔린 전선처럼 가는 물체는 확인한 기록이 없다.
+- ArUco 도킹은 실차 설정에서 껐고, 노드도 시작하지 않는다([`#115`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-115)·[`#118`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-118)).
 
 ---
 
