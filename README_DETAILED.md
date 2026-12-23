@@ -55,7 +55,7 @@ TurtleBot3 Burger로 실내 재난 현장을 탐사하고, 관제 PC와의 통�
 |[Robust CBF][r8]·[독립 검산](#robust-pi)|표본 사이 분리 조건을 유도하고, 하드 제약의 해와 불능을 검산한 뒤 Pi에서 계산 비용을 쟀다.|기존 R8 기록 252행의 실물 안전 판정은 모두 `UNKNOWN`이다. 제어기에 기본 적용하지 않았다.|
 |[후속 Soft CBF 후보][r9]·[수치·환경 교차 검증][r10]|Pi 코어를 나눠 YOLO와 제어기를 함께 실행했다. 예정 시각부터 반환까지 100 ms를 넘긴 주기는 일반 재생에서 dev4·dev6 모두 0/811회, 비상 기동에서 각각 10/149회·0/149회였다.|조건별로 한 번씩 기록했다. 비상 기동 39주기에서 명령이 달랐다. 실차 검증은 남아 있다.|
 
-**어느 코드를 읽어야 하는가.** 2026-12-15에 확인한 GitHub `main`은 `3793862`다. 이 문서가 설명하는 로컬 `main`의 `0238ad4`는 그 뒤 5개 커밋까지 포함한다. 제어 소스는 `adc2b1c`와 동일하다. [실행 구성](#launch-profiles)을 먼저 확인하라.
+**어느 코드를 읽어야 하는가.** 지금(2026-12-23) GitHub `main`의 코드는 로봇에 설치한 `337fd2e`와 같다. 그 뒤 커밋은 문서만 바꿨다. 12월 16일 현황은 당시 로컬 `main`의 `0238ad4`를 설명한다. 2026-12-15에 확인한 GitHub `main` `3793862`에 5개 커밋을 더한 상태이며, 제어 소스는 `adc2b1c`와 동일하다. [실행 구성](#launch-profiles)을 먼저 확인하라.
 
 **연구 범위.** Phase는 복귀 알고리즘이 발전한 순서다. Stage와 R은 후속 검토 단계와 교정 차수를 가리킨다. Git 이력과 별도 작업 공간을 구분한다. R8 후보, 독립 검산 코드, 실험 원본 전체는 이 저장소에 포함되지 않는다. 실물 TurtleBot3의 반복 복귀 성공률과 연속적인 무접촉 주행은 미검증이다.
 
@@ -124,7 +124,7 @@ TurtleBot3 Burger로 실내 재난 현장을 탐사하고, 관제 PC와의 통�
 |[CBF-QP 고정 입력][r19]|RPi 4·`test_qp_latency_under_025ms`의 좁은 복도 1,000회|평균 1.054 ms(10 Hz 예산의 1.05%), p95 1.117 ms, 최대 1.383 ms|
 |[같은 복도와 빈 공간][r20]|i9 평균과 RPi 4 비교|i9 복도 0.258 ms, 빈 공간은 RPi 4 0.119 ms/i9 0.026 ms|
 
-**시험 이력.** ROS 2 Humble의 `adc2b1c`에서 40개 파일, **704 passed, 0 failed**가 보고됐다([실행 범위](#53-docker-전체-테스트)). 이후 18개 접촉 평가 항목까지 포함한 722개 시험의 환경별 실패는 [§7.14][r10]에 따로 기록했다.
+**시험 이력.** ROS 2 Humble의 `adc2b1c`에서 40개 파일, **704 passed, 0 failed**가 보고됐다([실행 범위](#53-docker-전체-테스트)). 이후 18개 접촉 평가 항목까지 포함한 722개 시험의 환경별 실패는 [§7.14][r10]에 따로 기록했다. 2026-12-23의 `337fd2e`에서는 52개 파일, **1,055 passed**다.
 
 > [!NOTE]
 > **명칭과 시험 범위**<br>
@@ -189,6 +189,7 @@ ArUco ID 0의 한 변은 시뮬레이션·실차 모두 `0.10 m`(`10.0 cm`)다. 
 
 |시기|주요 변경과 검증|
 |-|-|
+|**2026-12-22–23**|복귀 중 위치 보정, Robust CBF 연결, Pi 계산 시간, 로봇의 시작·정지 절차를 고쳐 `main`에 합치고 로봇에 설치했다(`#101`–`#123`, [§7.18](#return-20261223)).|
 |**2026-12-16**|[배속·병렬성](#parallel-gazebo), [Soft CBF 교정][r9], [MATLAB과 연산 환경별 대조][r10]에서 기존 기록을 재검토했다.|
 |**2026-12-15**|**별도 연구**·[Stage 6-R8 개발 시험][r5], [Pi 부하](#r8-pi), [온보드 YOLO][r7], [Robust CBF 설계와 오프라인 원형][r8], [독립 검산](#robust-pi), [내부 프로토콜 고정과 750슬롯 실행 착수][r6]|
 |**2026-12-14**|[제어 후보 Stage 1–6][r4], 초기 Stage 7-A·B, [R1–R7 교정과 반례](#stage6-review), [R8 시간·접촉·제어기 교정](#r8-revisions)을 별도 사본에서 진행했다.|
@@ -256,8 +257,8 @@ ArUco ID 0의 한 변은 시뮬레이션·실차 모두 `0.10 m`(`10.0 cm`)다. 
 |시작 경로|복귀 전략과 학습 모델|동적 추적/Soft CBF|ArUco/의미 정보 A\* 비용|
 |-|-|-|-|
 |[`sim.py`](scripts/host/sim.py)와 [Sim YAML][r25]|YAML에 `recovery_strategy`가 없어 선언값 `baseline` 유지|꺼짐/꺼짐|`--yolo`일 때만 요청/꺼짐|
-|[실차 YAML][r26]만 적용|`proposed_rl`, 1채널 `real_tb3_policy_student.onnx`|꺼짐/꺼짐|켜짐/꺼짐|
-|[실차 launch][r27] 기본값|`enable_phase4=true`로 `use_semantic_rl_policy`도 켜고 4채널 Real TB3 v3 선택|켜짐/켜짐|켜짐/꺼짐|
+|[실차 YAML][r26]만 적용|`proposed_rl`, 1채널 `real_tb3_policy_student.onnx`|꺼짐/꺼짐|꺼짐/꺼짐|
+|[실차 launch][r27] 기본값|`enable_phase4=true`로 `use_semantic_rl_policy`도 켜고 4채널 Real TB3 v3 선택|켜짐/켜짐|꺼짐/꺼짐|
 |[일반 시험기][r28] `phase4`/`phase4_real`|`proposed_rl`, Sim v4.4/Real TB3 v3|켜짐/켜짐|꺼짐/꺼짐|
 |[시맨틱 시험기][r29] `phase4_sim`/`phase4_real`|`proposed_rl`, Sim v4.4/Real TB3 v3|켜짐/켜짐|꺼짐/기본 켜짐|
 
@@ -846,6 +847,7 @@ COCO 사전학습 YOLO26n을 Tesla V100에서 100에폭 학습했다. `imgsz 416
 
 - `#64`의 기존 가중치 재평가 기록(배치 32)에서 `last.pt` 시험 AP50은 0.8012에서 0.7990으로 **하락**했다. AP50-95는 0.5328에서 0.5443으로 올랐다. 두 지표가 모두 유지되거나 올랐다는 당시 결론은 첫 수치와 맞지 않는다. 분할과 주석이 함께 변해 라벨 교정 효과만 분리할 수 없다.
 - [v4 구성 코드](scripts/dataset/build_pilot_indoor_v1.py)와 [v5 구성 코드](scripts/dataset/build_pilot_indoor_v2.py)가 연결한 기반은 <strong>기존 `build_v3_clean`</strong>이다. 두 버전 모두 의자 600장과 배낭 460장 중 954장을 학습, 106장을 새 환경 검증(`val_ood`)에 배정했다. 합계 학습 7,385장 중 신규 12.92%다. 기존 검증 1,573장과 시험 1,572장은 유지했다. v4는 의자 다리 의사 라벨, v5는 사무용 의자 원본 라벨을 썼다. v5의 `motion_blur_aug=false`다.
+- `build_v3_clean`은 파일명 병합을 고치기 전의 자료라 `kxook` 사진 일부에 어긋난 사람 상자가 남아 있다. 원본 라벨과 겹침(IoU)이 0.5 미만인 상자가 있는 사진은 학습 950장 중 103장, 검증 316장 중 7장, 시험 189장 중 20장이다. `build_v3_dedup_fixed`에는 없다. v4·v5의 성능에 준 영향은 재지 않았다.
 - v4 초기 상대 링크 오류로 중단한 기록과 재구성 뒤 학습한 100에폭을 구별한다. [진행 표시기](scripts/yolo/watch_train_progress.py)가 학습 열 11개 중 6개를 누락하던 문제와 [현장 영상 평가기](scripts/yolo/eval_incident_windows.py)의 회전값 중복도 교정했다. 회전 270°에서 다시 계산해 보존한 v4의 구간별 집계는 교정 전과 일치한다.
 
 <p align="center">
@@ -1704,7 +1706,7 @@ export LDS_MODEL=LDS-01          # RPi 4
 
 #### 2) Host PC (WSL2) 및 RPi 4 패키지 설치 · 빌드
 
-> **기존 장비 갱신(2026-12-16).** [장비별 ONNX Runtime 설정과 클린 빌드 절차](docs/onnxruntime_device_setup.md#clean-build)를 먼저 확인한다. Pi는 **1.19.2**, WSL은 **프로젝트 1.22.1**과 사용자 환경 1.23.2를 유지한다. WSL의 미추적 `colcon.meta`와 외부 훅, 현장 지도는 보존한다. 아래 신규 설치 예를 기존 장비에 일괄 적용하지 않는다. [CPU 추론 A/B 결과와 한계](docs/onnxruntime_device_setup.md#results)
+> **기존 장비 갱신(2026-12-16).** [장비별 ONNX Runtime 선택과 A/B 결과(`#98`)](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-98)를 먼저 확인한다. Pi는 **1.19.2**, WSL은 **프로젝트 1.22.1**과 사용자 환경 1.23.2를 유지한다. WSL의 미추적 `colcon.meta`와 외부 훅, 현장 지도는 보존한다. 아래 신규 설치 예를 기존 장비에 일괄 적용하지 않는다.
 
 Windows에서 WSL2를 쓴 실험실 설정의 예는 `C:\Users\<user>\.wslconfig`에 둔다. 적용할 때 Windows 쪽에서 `wsl --shutdown`을 실행하면 해당 환경에서 실행 중인 작업도 중단된다. Linux를 직접 쓰는 호스트에는 이 파일이 필요 없다.
 
@@ -3375,7 +3377,7 @@ L5는 100 ms 간격으로 저장된 ROS 2의 직렬화 메시지(CDR)를 복원�
 
 GitHub Codex 검토에서 데이터 처리 4건과 추적기 2건을 고쳤다.
 
-- **같은 이름의 다른 사진.** Roboflow `kxook`의 원본 3,306장에서 같은 이름으로 묶은 1,446쌍 중 1,260쌍은 바이트가 달랐다. `build_disaster_416.py`는 이름과 SHA-256이 모두 같은 186쌍을 병합한다. 이름만 같으면 `groups[base]`만 공유한다.
+- **같은 이름의 다른 파일.** Roboflow `kxook`의 원본 3,306장에서 같은 이름으로 묶은 1,446쌍 중 1,260쌍은 바이트가 달랐다. `build_disaster_416.py`는 이름과 SHA-256이 모두 같은 186쌍을 병합한다. 이름만 같으면 `groups[base]`만 공유한다.
 - **회전·주석·분류.** `--tb3`의 270° 회전 누락에 대응해 `--tb3-rotate-deg`와 가로·세로 방향 검사를 추가했다. `pseudo_label_persons.py`는 폴리곤의 외접 상자를 구한다. `--rf-low-names` 기본값으로 `low_obstacle`을 인식한다.
 - **시간과 식별자.** `dynamic_tracker`가 NaN 시각을 받아 한 구간을 두 번 예측했다. `dynamic_tracker.py`에서 운동 상태를 동결하고 `age`·`missed_ticks`를 늘린다. 연속 관측 수는 초기화하고 누락 한도를 넘긴 트랙은 지운다. `onboard_yolo_tracker`는 10,000개 뒤에 ID를 재사용했다. `onboard_yolo_tracker.py`에서 `% 10000`을 제거했다.
 - **당시 결과.** `test_codex_fixes_64.py`는 `7/7 PASS`, 전체 35개 묶음은 `575/578 passed`였다. `build_v3_dedup_fixed`로 `v3 last.pt`를 다시 평가해 `batch=32`에서 `test AP50-95 0.5443`, `batch=16`에서 `0.5456`을 기록했다. `val↔test` 이동은 `img#2`(검증 1장 → 시험 2장)와 `img#5`(시험 2장 → 검증 1장)였다.
@@ -3486,7 +3488,7 @@ IMX219의 640×480 크롭 모드에서 ArUco까지의 3D 거리를 짧게 추정
 <details>
 <summary><strong>저장소의 주요 파일과 역할 펼쳐보기</strong></summary>
 
-`0238ad4`의 주요 경로다. 별도 연구 후보와 원시 기록의 위치는 [연구 이력](#research-record)에 구분했다.
+2026-12-23 `main`의 주요 경로다. 별도 연구 후보와 원시 기록의 위치는 [연구 이력](#research-record)에 구분했다.
 
 `scripts/host`와 `scripts/rpi`에는 각각 관제 PC·로봇 스크립트를 둔다. ROS 2 노드는 `src/disaster_recovery/disaster_recovery/`, 시험은 `src/disaster_recovery/test/`에 있다. `#` 뒤는 역할 설명이다.
 
@@ -3558,6 +3560,7 @@ disaster_recovery_ws/
 │   ├── CIRCUIT_AND_CALIBRATION.md       # 과거 MQ-2 분압안과 카메라 보정. §6.2 참조
 │   ├── FIELD_TEST_CHECKLIST.md          # 과거 실행·점검 목록. 가스 방출 항목 제외
 │   ├── TROUBLESHOOTING_REPORT.md        # 실차 비전(10.0 cm·Full-FOV 530 px)·네트워크·온보드 LiDAR 핵심 트러블슈팅 보고서
+│   ├── README_7.17_주요_이슈와_저장소_구성.md  # README.md §7.17의 본문
 │   ├── TURTLEBOT3_ARUCO_GUIDE.md        # ArUco 마커 생성 및 도킹 가이드
 │   ├── PATENT_ANALYSIS_AND_PRIOR_ART.md # 선행 특허 분석 보고서
 │   ├── 2D_라이다_스캔매칭_및_자율복귀_보고서.md
@@ -3820,7 +3823,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 ||[RPi 4 CBF-QP 고정 장면 지연 벤치마크][r19]|좁은 복도 장면 RPi 4 `1.054 ms`/i9 `0.258 ms` ([i9 비교 JSON][r20], [측정 스크립트][r33])|
 ||[통합 웹 관제 브리지 노드][r47]|`http://localhost:8080` 웹 HUD ([`phase4_telemetry_hud.html`][r48])·독립 실행 시 관제 자동 기동 옵션|
 |**⑤ 이력·아카이브**|[변경 이력 (CHANGELOG)](CHANGELOG.md)|2026-11-05 초기 업로드부터 11월 20–21일 Phase 3 기록까지|
-||[트러블슈팅 총정리](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md)|`#01`–`#60`, `#62` 이후의 시도(`#61` 예약). `3793862`는 `#70`, `0238ad4`는 `#77`까지다. 로컬 후속 기록 `#78`–`#95`는 접촉 계측과 하네스 검증을, `#96`은 NumPy·SciPy와 ROS 2 실행 환경을, `#97`은 웹 관제와 ROS 토픽 동기화를, `#98`은 장비별 ONNX Runtime 선택과 클린 빌드를 다룬다.|
+||[트러블슈팅 총정리](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md)|`#01`–`#60`, `#62` 이후의 시도(`#61` 예약). `3793862`는 `#70`, `0238ad4`는 `#77`까지다. 로컬 후속 기록 `#78`–`#95`는 접촉 계측과 하네스 검증을, `#96`은 NumPy·SciPy와 ROS 2 실행 환경을, `#97`은 웹 관제와 ROS 토픽 동기화를, `#98`은 장비별 ONNX Runtime 선택과 클린 빌드를 다룬다. `#101`–`#123`은 복귀 중 위치 보정, Robust CBF, Pi 계산 시간, 로봇의 시작·정지 절차를 다룬다.|
 ||[붕괴건물 15회 분석 (초기)][r43]|2026-11-13 초기 실패 원인 진단|
 |**⑥ 지식재산권**|[선행 특허 분석][r52]|2026-11-15의 비교 자료(v3.0). 아래 공보 대조 사항을 참조하라.|
 
