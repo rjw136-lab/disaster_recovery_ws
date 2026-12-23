@@ -401,7 +401,9 @@ python3 scripts/host/start.py --stop     # 로봇과 PC를 끄고 정말 꺼졌�
 ```
 
 > [!WARNING]
-> "✅ 로봇과 PC가 모두 꺼진 것을 확인했습니다"가 나와야 꺼진 것이다. "⚠️ 로봇이 아직 켜져 있을 수 있습니다"가 나오면 다가가거나 들기 전에 로봇에서 `bash scripts/rpi/stop_all.sh`를 직접 실행한다. 켜진 로봇은 PC 신호가 끊긴 지 3초 뒤 스스로 복귀를 시작한다.
+> "✅ 로봇과 PC가 모두 꺼진 것을 확인했습니다"가 나와야 꺼진 것이다. "⚠️ 로봇이 아직 켜져 있을 수 있습니다"가 나오면 다가가거나 들기 전에 로봇에서 `bash ~/disaster_recovery_ws/scripts/rpi/stop_all.sh`를 직접 실행하고, 바퀴가 서 있는지 눈으로 본다.
+>
+> 켜진 로봇은 PC 신호가 끊긴 지 3초 뒤 스스로 복귀를 시작한다. 그래서 로봇이 응답하는데 꺼진 것을 확인하지 못하면 `--stop`은 PC 프로그램을 일부러 켜 둔다. 로봇을 직접 끈 뒤 `--stop`을 다시 실행한다.
 >
 > 관제 PC가 로봇에 SSH로 접속할 수 있어야 끌 수 있다. Tailscale을 쓰면 로그인 승인이 만료될 수 있으므로, 몰기 직전에 `ssh lab@<로봇 주소>`가 승인 없이 접속되는지 확인한다.
 
@@ -412,7 +414,7 @@ python3 scripts/host/start.py --stop     # 로봇과 PC를 끄고 정말 꺼졌�
 ```bash
 cd ~/disaster_recovery_ws
 ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh    # Tailscale을 쓰지 않으면 ROS_TAILSCALE=1을 뺀다
-bash scripts/rpi/stop_all.sh                     # 종료. 실행한 창에서 Ctrl+C를 눌러도 된다
+bash scripts/rpi/stop_all.sh                     # 끄고 정말 꺼졌는지 확인. 실행한 창에서 Ctrl+C를 눌러도 같다
 ```
 
 `ROS_TAILSCALE=1`을 쓰려면 로봇에 Tailscale(떨어져 있는 PC와 로봇을 잇는 VPN)용 통신 설정 파일 `~/ros_tailscale.sh`가 있어야 한다. 이 파일은 저장소에 없다. 로봇 YOLO는 로봇의 `~/models/v3_last_ncnn_model` 폴더에 모델이 있어야 켜진다. 없으면 꺼진 채로 시작한다. 준비 방법은 [상세판 §7.8](README_DETAILED.md#yolo-audit)에 있다.
@@ -433,7 +435,7 @@ ros2 run disaster_recovery web_telemetry_node
 
 ### 5.4 테스트
 
-ROS 2가 깔린 환경의 저장소 루트에서 실행한다. 2026-12-23에 1,076개가 모두 통과했다. 계산 시간을 재는 시험은 컴퓨터가 바쁘면 실패할 수 있다.
+ROS 2가 깔린 환경의 저장소 루트에서 실행한다. 2026-12-23에 1,110개가 모두 통과했다. 계산 시간을 재는 시험은 컴퓨터가 바쁘면 실패할 수 있다.
 
 ```bash
 PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q

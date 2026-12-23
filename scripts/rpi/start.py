@@ -197,6 +197,12 @@ def check_hardware():
         print(f"  {COLOR_YELLOW}⚠️  일부 하드웨어가 감지되지 않았으나 실행을 계속 시도합니다.{COLOR_RESET}\n")
 
 
+def stop_everything():
+    """stop_all.sh가 이 프로그램을 이어받아 모두 끄고, 정말 꺼졌는지 확인한다 (#124)."""
+    sys.stdout.flush()
+    os.execvp("bash", ["bash", os.path.join(os.path.dirname(os.path.realpath(__file__)), "stop_all.sh")])
+
+
 def kill_existing_processes():
     """이전 실행으로 남아있는 잔여 프로세스들을 깨끗이 정리합니다."""
     print(f"{COLOR_BOLD}🧹 [2단계] 기존 잔여 프로세스 정리 중...{COLOR_RESET}")
@@ -295,9 +301,8 @@ def cleanup_all():
         except Exception:
             pass
 
-    # 3. 혹시 남은 고아 ROS 프로세스 pkill
-    kill_existing_processes()
-    print(f"{COLOR_GREEN}{COLOR_BOLD}✅ 재난구조로봇 시스템의 모든 센서와 노드가 안전하게 종료되었습니다.{COLOR_RESET}")
+    # 3. 남은 프로그램까지 끄고 확인
+    stop_everything()
 
 
 def signal_handler(signum, frame):
@@ -348,9 +353,7 @@ def main():
     args = parser.parse_args()
 
     if args.stop:
-        kill_existing_processes()
-        print(f"{COLOR_GREEN}✔ 모든 재난구조로봇 프로세스를 성공적으로 중지했습니다.{COLOR_RESET}")
-        return
+        stop_everything()
 
     if args.status:
         show_status()

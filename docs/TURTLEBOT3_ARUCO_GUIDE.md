@@ -29,7 +29,7 @@
 | 파일 경로 (RPi 온보드 / 저장소) | 구분 | 역할 및 설명 |
 | :--- | :--- | :--- |
 | [`scripts/rpi/start.py`](../scripts/rpi/start.py) (`/home/lab/start.py`) | 올인원 시작 | 하드웨어 점검 + Bringup + 카메라 + 오디오 + ArUco 3D 추정 원클릭 시작 |
-| [`scripts/rpi/stop.py`](../scripts/rpi/stop.py) (`/home/lab/stop.py`) | 올인원 종료 | 실행 중인 모든 로봇 및 센서 노드 일괄 안전 종료 |
+| [`scripts/rpi/stop.py`](../scripts/rpi/stop.py) (`/home/lab/stop.py`) | 올인원 종료 | 같은 폴더의 `stop_all.sh`를 실행해 모든 로봇 및 센서 노드를 끄고 남은 것이 없는지 확인 |
 | [`scripts/rpi/start_all.sh`](../scripts/rpi/start_all.sh) (`/home/lab/start_all.sh`) | 통합 스크립트 | 로봇 Bringup + 카메라 구동 + ArUco 감지 + 웹 스트리밍을 한 번에 실행. SSH가 끊겨도 계속 실행되므로 `Ctrl+C`나 `stop_all.sh`로 멈춘다 |
 | [`scripts/rpi/stop_all.sh`](../scripts/rpi/stop_all.sh) (`/home/lab/stop_all.sh`) | 통합 스크립트 | 실행 중인 모든 로봇 및 카메라 노드 일괄 종료 |
 | `/home/lab/start_aruco.sh` | 단독 스크립트 | 카메라 노드 구동 + ArUco 감지 + 웹 스트리밍 실행 |

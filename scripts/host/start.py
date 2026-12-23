@@ -105,16 +105,21 @@ SSH_KEY_PUB = os.path.expanduser("~/.ssh/id_ed25519.pub")
 SSH_KEY_PRIV = os.path.expanduser("~/.ssh/id_ed25519")
 SSH_LOGIN_TIMEOUT_S = 10    # Tailscale may wait for one more login in the browser (#124)
 
-# scripts/rpi/stop_all.sh prints this sentence only after it has looked and found no node left
-ROBOT_STOP_CONFIRMED = "로봇에 남은 프로그램이 없습니다"
-ROBOT_STOP_TIMEOUT_S = 40   # the script looks for about 20 s
+# scripts/rpi/stop_all.sh ends with this line only after it has looked twice and found no node left
+ROBOT_STOP_CONFIRMED = "✅ 확인 완료: 로봇에 남은 프로그램이 없습니다."
+ROBOT_STOP_TIMEOUT_S = 40   # the script looks for about 25 s
 ROBOT_STOP_COMMAND = "bash ~/disaster_recovery_ws/scripts/rpi/stop_all.sh"
+# Only looks, with the lists of the same script: "pgrep 0" something runs, "pgrep 1" nothing runs, else not known
+ROBOT_LOOK_COMMAND = (
+    "eval \"$(grep -E \"^(NODES|BASE)='\" ~/disaster_recovery_ws/scripts/rpi/stop_all.sh)\"; "
+    "pgrep -f \"${NODES:?}|${BASE:?}\" > /dev/null; echo \"pgrep $?\"")
 
 # Every node that this launcher starts on the PC, with the launch processes above them
 HOST_NODES = (
     "host_station.launch|host_ai_pipeline|semantic_map_node|web_telemetry_node|"
     "cartographer.launch|cartographer_ros|cartographer_node|rviz2|teleop_twist_keyboard|wasd_teleop"
 )
+LAUNCHER = r"^[^ ]*python[^ ]* [^ ]*start\.py"     # this program, also in another window
 
 
 # ===============================================================================================
@@ -343,6 +348,16 @@ class RobotManager:
         except Exception:
             return False
 
+    def robot_nodes_left(self):
+        """True: something runs on the robot, False: nothing runs, None: it could not be checked."""
+        if not self.ssh_client:
+            return None
+        try:
+            stdout = self.ssh_client.exec_command(ROBOT_LOOK_COMMAND, timeout=SSH_LOGIN_TIMEOUT_S)[1]
+            return {"pgrep 0": True, "pgrep 1": False}.get(stdout.read().decode(errors="replace").strip())
+        except Exception:
+            return None
+
     def start_robot_onboard(self):
         log_step(3, 4, "로봇 온보드(RPi 4) 노드 시작")
         if not self.ssh_client:
@@ -384,7 +399,7 @@ class RobotManager:
         """End every robot node. True only when the robot has checked that none is left."""
         if not self.ssh_client:
             return False
-        log_info("로봇에 종료 명령을 보내고 정말 꺼졌는지 확인합니다. 최대 20초쯤 걸립니다...")
+        log_info("로봇에 종료 명령을 보내고 정말 꺼졌는지 확인합니다. 최대 25초쯤 걸립니다...")
         try:
             # scripts/rpi/stop_all.sh knows every node to stop, including the launch that restarts the watchdog.
             stdout = self.ssh_client.exec_command(ROBOT_STOP_COMMAND, timeout=ROBOT_STOP_TIMEOUT_S)[1]
@@ -392,7 +407,7 @@ class RobotManager:
         except Exception as e:
             log_err(f"로봇의 답을 받지 못했습니다: {e or type(e).__name__}")
             return False
-        if ROBOT_STOP_CONFIRMED in answer:
+        if answer.strip().splitlines()[-1:] == [ROBOT_STOP_CONFIRMED]:      # not the name of a program that is left
             log_ok("로봇에 남은 프로그램이 없는 것을 확인했습니다.")
             return True
         log_err("로봇이 꺼진 것을 확인하지 못했습니다. 로봇의 답:")
@@ -463,8 +478,8 @@ class HostProcessManager:
 
     def stop_all(self):
         """End the nodes of this session. True when no node is left on the PC."""
-        if not self.processes:
-            return not host_nodes_left()    # after --tmux the nodes belong to the tmux session
+        if not self.processes:      # after --tmux the nodes belong to the tmux session
+            return stop_host_nodes()
 
         print(f"\n{Colors.YELLOW}[STOP] Host PC 노드를 안전하게 종료합니다...{Colors.RESET}")
         for name, pinfo in reversed(list(self.processes.items())):
@@ -664,6 +679,7 @@ def host_nodes_left():
 
 def stop_host_nodes():
     """End the nodes that this launcher starts on the PC. True when none is left."""
+    subprocess.call("tmux kill-session -t disaster_station 2>/dev/null || true", shell=True)
     subprocess.run(["pkill", "-f", HOST_NODES], check=False)
     for _ in range(25):
         if not host_nodes_left():
@@ -672,9 +688,27 @@ def stop_host_nodes():
     return False
 
 
+def end_other_launchers():
+    """A start.py in another window that is still starting would turn the robot on after this stop (#124)."""
+    found = subprocess.run(["pgrep", "-f", LAUNCHER], stdout=subprocess.PIPE, text=True, check=False).stdout
+    for pid in map(int, found.split()):
+        if pid != os.getpid():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:      # it has just ended, or it belongs to somebody else
+                pass
+
+
 def report_shutdown(robot_stopped, host_stopped):
-    """Say that all is off only when it was checked. A robot that stays on starts to drive without the PC (#124)."""
-    if host_stopped:
+    """Say that all is off only when it was checked. A robot that stays on starts to drive without the PC (#124).
+
+    host_stopped: None when the PC was left on to keep the robot where it is.
+    """
+    if host_stopped is None:
+        log_warn("PC 프로그램은 일부러 켜 두었습니다. 지금 끄면 켜져 있는 로봇이 3초 뒤 스스로 움직입니다.")
+        log_warn("로봇을 직접 끈 뒤 start.py --stop을 다시 실행하세요. "
+                 "로봇에 접속할 수 없지만 꺼진 것을 눈으로 확인했다면 start.py를 켠 창에서 Ctrl+C를 누르세요.")
+    elif host_stopped:
         log_ok("PC에 남은 프로그램이 없는 것을 확인했습니다.")
     else:
         log_err("PC에 아직 실행 중인 프로그램이 있습니다. start.py --stop을 다시 실행하세요.")
@@ -689,53 +723,75 @@ def report_shutdown(robot_stopped, host_stopped):
         print(f"\n{Colors.GREEN}{Colors.BOLD}✅ 로봇과 PC가 모두 꺼진 것을 확인했습니다.{Colors.RESET}\n")
 
 
-def stop_all_system(robot_ip=None):
-    """End the robot first, then the PC: without the heartbeat of the PC the robot starts its return after 3 s."""
+def stop_all_system(robot_ip=None, user=DEFAULT_ROBOT_USER, password=None):
+    """End the robot first, then the PC: without the heartbeat of the PC the robot starts its return after 3 s.
+
+    The PC stays on when a robot that answers may still run. One that does not answer has already lost the heartbeat.
+    """
     print_banner()
     log_info("🛑 전체 재난구조로봇 시스템 종료 작업을 시작합니다...")
 
-    mgr = RobotManager(target_ip=robot_ip)
-    robot_stopped = False
-    if mgr.detect_active_ip() and mgr.connect_ssh(allow_prompt=False):
-        robot_stopped = mgr.stop_robot_onboard()
-        mgr.close()
+    end_other_launchers()
+    mgr = RobotManager(target_ip=robot_ip, user=user)
+    robot_stopped, robot_answers = False, True
+    try:
+        robot_answers = bool(mgr.detect_active_ip())
+        if robot_answers and mgr.connect_ssh(password=password, allow_prompt=False):
+            robot_stopped = mgr.stop_robot_onboard()
+    except KeyboardInterrupt:
+        log_warn("종료를 중단했습니다.")
+    mgr.close()
 
-    subprocess.call("tmux kill-session -t disaster_station 2>/dev/null || true", shell=True)
-    host_stopped = stop_host_nodes()
+    keep_host = robot_answers and not robot_stopped and host_nodes_left()
+    host_stopped = None if keep_host else stop_host_nodes()
     report_shutdown(robot_stopped, host_stopped)
-    return robot_stopped and host_stopped
+    return bool(robot_stopped and host_stopped)
 
 
 def end_session(robot_mgr, pm):
-    """After Ctrl+C or the end of the teleop. The heartbeat goes on until the question about the robot is answered."""
+    """After Ctrl+C or the end of the teleop. The heartbeat goes on until the question about the robot is answered.
+
+    True when all has ended as asked for.
+    """
     for number in (signal.SIGINT, signal.SIGTERM):      # another Ctrl+C means: leave the robot on
         signal.signal(number, signal.default_int_handler)
     robot_stopped = False
+    as_asked = not robot_mgr.ssh_client
     try:
         if robot_mgr.ssh_client:
             print(f"\n{Colors.YELLOW}[?] 로봇도 함께 끄시겠습니까? 켜 두면 PC가 꺼진 뒤 스스로 복귀를 시작합니다. (y/N): "
                   f"{Colors.RESET}", end="", flush=True)
-            if input().strip().lower() == "y":
-                robot_stopped = robot_mgr.stop_robot_onboard()
+            if input().strip().lower() != "y":
+                as_asked = True
+            elif robot_mgr.stop_robot_onboard():
+                robot_stopped = as_asked = True
+            else:
+                print(f"{Colors.RED}{Colors.BOLD}⚠️  로봇이 아직 켜져 있을 수 있습니다! PC 신호를 끊으면 3초 뒤 스스로 움직입니다.\n"
+                      f"   로봇을 직접 끈 뒤 Enter를 누르세요. 그때까지 PC 신호를 유지합니다: {Colors.RESET}", end="", flush=True)
+                input()
     except (EOFError, OSError, KeyboardInterrupt):      # OSError: the terminal is gone
         print()
     for number in (signal.SIGINT, signal.SIGTERM):      # the PC nodes end in any case
         signal.signal(number, signal.SIG_IGN)
     robot_mgr.close()
-    report_shutdown(robot_stopped, pm.stop_all())
+    host_stopped = pm.stop_all()
+    report_shutdown(robot_stopped, host_stopped)
+    return as_asked and host_stopped
 
 
-def check_status(robot_ip=None):
+def check_status(robot_ip=None, user=DEFAULT_ROBOT_USER, password=None):
     print_banner()
     PreFlightChecker.check_all()
-    mgr = RobotManager(target_ip=robot_ip)
+    mgr = RobotManager(target_ip=robot_ip, user=user)
     ip = mgr.detect_active_ip()
     if ip:
         log_ok(f"로봇 감지: {ip}")
-        if mgr.connect_ssh(allow_prompt=False):
-            running = mgr.is_robot_running()
-            if running:
-                log_ok("로봇 온보드 노드 상태: [RUNNING] 정상 동작 중")
+        if mgr.connect_ssh(password=password, allow_prompt=False):
+            running = mgr.robot_nodes_left()
+            if running is None:
+                log_err("로봇 온보드 노드 상태를 확인하지 못했습니다. 켜져 있을 수 있습니다.")
+            elif running:
+                log_ok("로봇 온보드 노드 상태: [RUNNING] 실행 중인 프로그램이 있음")
             else:
                 log_warn("로봇 온보드 노드 상태: [STOPPED] 중지 상태")
             mgr.close()
@@ -743,6 +799,15 @@ def check_status(robot_ip=None):
             log_info("로봇 SSH 공개키 무암호 인증 미등록 상태 (암호 입력 필요)")
     else:
         log_warn("로봇 통신 불가.")
+
+
+def start_robot(robot_mgr, password):
+    if not robot_mgr.detect_active_ip():
+        log_warn("로봇이 감지되지 않았습니다. Host 관제 스테이션만 실행합니다.")
+    elif robot_mgr.connect_ssh(password=password):
+        robot_mgr.start_robot_onboard()
+    else:
+        log_warn("로봇 SSH 연결을 건너뛰고 Host 관제 스테이션을 계속 진행합니다.")
 
 
 # ===============================================================================================
@@ -787,11 +852,11 @@ def main():
 
     # Handle --stop
     if args.stop:
-        sys.exit(0 if stop_all_system(args.robot_ip) else 1)
+        sys.exit(0 if stop_all_system(args.robot_ip, args.robot_user, args.robot_pass) else 1)
 
     # Handle --status
     if args.status:
-        check_status(args.robot_ip)
+        check_status(args.robot_ip, args.robot_user, args.robot_pass)
         return
 
     print_banner()
@@ -801,25 +866,7 @@ def main():
         log_err("사전 환경 점검 실패. 문제를 해결한 후 다시 실행해주세요.")
         sys.exit(1)
 
-    # Step 2 & 3: Robot Management
     robot_mgr = RobotManager(target_ip=args.robot_ip, user=args.robot_user)
-    if not args.host_only:
-        detected_ip = robot_mgr.detect_active_ip()
-        if detected_ip:
-            if robot_mgr.connect_ssh(password=args.robot_pass):
-                robot_mgr.start_robot_onboard()
-            else:
-                log_warn("로봇 SSH 연결을 건너뛰고 Host 관제 스테이션을 계속 진행합니다.")
-        else:
-            log_warn("로봇이 감지되지 않았습니다. Host 관제 스테이션만 실행합니다.")
-
-    if args.robot_only:
-        log_ok("로봇 온보드 노드 시작 완료 (--robot-only). 프로그램을 종료합니다.")
-        if robot_mgr.ssh_client:
-            robot_mgr.close()
-        return
-
-    # Step 4: Host Process Orchestration
     pm = HostProcessManager()
 
     # Ctrl+C or SIGTERM ends the session; the clean-up runs once, in the finally below
@@ -830,13 +877,28 @@ def main():
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 
+    leave_robot_on = False
+    ended = True
     try:
-        if args.tmux:
+        # Step 2 & 3: Robot Management
+        if not args.host_only:
+            start_robot(robot_mgr, args.robot_pass)
+        # Step 4: Host Process Orchestration
+        if args.robot_only:
+            log_ok("로봇 온보드 노드 시작 완료 (--robot-only). 프로그램을 종료합니다.")
+            leave_robot_on = True
+        elif args.tmux:
             run_tmux_mode(robot_mgr, args)
         else:
             run_default_mode(robot_mgr, pm, args)
+    except SystemExit:      # from on_signal
+        pass
     finally:
-        end_session(robot_mgr, pm)
+        if leave_robot_on:
+            robot_mgr.close()
+        else:
+            ended = end_session(robot_mgr, pm)
+    sys.exit(0 if ended else 1)
 
 
 if __name__ == "__main__":

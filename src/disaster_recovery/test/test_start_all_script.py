@@ -35,7 +35,7 @@ while echo "output of $2"; do echo >> "$MARKS/$2"; sleep 0.05; done
 STAND_INS = """
 ros2() { "$MARKS/ros2" "$@"; }
 pkill() { echo "$*" >> "$MARKS/pkill"; }
-pgrep() { false; }
+pgrep() { [ -e "$MARKS/left" ] && echo "4242 recovery_controller"; }
 timeout() { while [[ "$1" == -* ]]; do shift; done; shift; "$@"; }
 sudo() {
     [ "$LIDAR" != no_sudo ] || return 1
@@ -69,6 +69,8 @@ def _running(tmp_path: Path, lidar: str = "ok", power_off_s: str = "0.01") -> It
     copy = tmp_path / "scripts" / "rpi" / "start_all.sh"
     copy.parent.mkdir(parents=True)
     copy.write_text(SCRIPT.read_text(encoding="utf-8").replace("/tmp/", f"{tmp_path}/"), encoding="utf-8")
+    copy.with_name("stop_all.sh").write_text(
+        SCRIPT.with_name("stop_all.sh").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "install").mkdir()
     (tmp_path / "install" / "setup.bash").touch()
     (tmp_path / "ros2").write_text(ROS2)
@@ -121,8 +123,11 @@ def test_robot_nodes_outlive_the_ssh_session(session: Tuple[int, int, Path]) -> 
     assert _lines(folder / "pkill") == 2, "the clean-up ran although nobody asked for it"
 
 
-def test_ctrl_c_still_ends_everything(session: Tuple[int, int, Path]) -> None:
+@pytest.mark.parametrize("left", [False, True])
+def test_ctrl_c_ends_everything_and_looks(session: Tuple[int, int, Path], left: bool) -> None:
     pid, terminal, folder = session
+    if left:      # a node that ignores the signal
+        (folder / "left").touch()
     shown = ""
 
     def visible() -> bool:
@@ -141,11 +146,13 @@ def test_ctrl_c_still_ends_everything(session: Tuple[int, int, Path]) -> None:
         return ended[0] != (0, 0)
 
     assert _wait(is_over, 10.0), "Ctrl+C did not end the script"
-    assert os.WIFEXITED(ended[0][1]) and os.WEXITSTATUS(ended[0][1]) == 0
+    assert os.WIFEXITED(ended[0][1]) and os.WEXITSTATUS(ended[0][1]) == left
+    said = (folder / "start_all.log").read_text(encoding="utf-8")
+    assert ("✅ 확인 완료" in said) != left and ("❌" in said) == left and "깔끔하게" not in said
     calls = (folder / "pkill").read_text().splitlines()
-    assert len(calls) == 4, "the clean-up did not run"
+    assert len(calls) == 5, "the clean-up did not run"
     # camera_ros often hangs on SIGTERM and keeps the camera from the next start (#123)
-    assert calls[1::2] == [KILL_CAMERA] * 2 and not any("-9" in call for call in calls[::2])
+    assert [call for call in calls if "-9" in call] == [calls[1], calls[4]] == [KILL_CAMERA] * 2
 
 
 def test_stop_all_ends_a_hung_camera(tmp_path: Path) -> None:
@@ -155,7 +162,7 @@ def test_stop_all_ends_a_hung_camera(tmp_path: Path) -> None:
     subprocess.run(["bash", "-c", stand_ins + f"bash {SCRIPT.with_name('stop_all.sh')}"], check=True,
                    env={**os.environ, "MARKS": str(tmp_path)}, stdout=subprocess.DEVNULL)
     calls = (tmp_path / "calls").read_text().splitlines()
-    assert "camera_node" in calls[0] and calls[1:] == ["sleep 1", KILL_CAMERA]
+    assert "amera_node" in calls[0] and calls[1] == "sleep 1" and KILL_CAMERA in calls[2:4]
 
 
 def test_start_py_ends_a_hung_camera(monkeypatch: pytest.MonkeyPatch) -> None:

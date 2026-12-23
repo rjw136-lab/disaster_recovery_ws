@@ -135,11 +135,11 @@ def test_robot_starts_the_watchdog_and_brings_it_back(name: str) -> None:
     assert "cmd_vel_watchdog = disaster_recovery.cmd_vel_watchdog:main" in (PACKAGE / "setup.py").read_text()
 
 
-@pytest.mark.parametrize("script", ["start_all.sh", "stop_all.sh", "stop.py"])
+@pytest.mark.parametrize("script", ["start_all.sh", "stop_all.sh"])
 def test_stop_scripts_end_the_watchdog_and_the_launch_that_restarts_it(script: str) -> None:
     """Without the launch process in the list, a stopped robot would keep restarting the watchdog."""
     text = (REPO / "scripts" / "rpi" / script).read_text(encoding="utf-8")
-    parts = re.split(r"pkill|pattern = |NODES=", text)[1:]
+    parts = re.split(r"pkill|NODES=", text)[1:]
     kills = [part for part in parts if "recovery_controller" in part.split(")")[0]]
     assert kills
     for part in kills:

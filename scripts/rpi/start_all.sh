@@ -30,14 +30,21 @@ sleep 1
 # camera_ros 0.7.0은 SIGTERM을 받으면 자주 멈춘 채 카메라를 놓지 않아, 다음 시작 때 카메라가 켜지지 않는다 (#123)
 pkill -9 -x camera_node 2>/dev/null || true
 
+# 심링크로 호출돼도 SCRIPT_DIR/SCRIPT_WS가 저장소 실제 위치를 가리키도록 해석
+_src="${BASH_SOURCE[0]}"
+while [ -h "$_src" ]; do
+    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+    _src="$(readlink "$_src")"
+    [[ "$_src" != /* ]] && _src="$_dir/$_src"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
+SCRIPT_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+# Ctrl+C: stop_all.sh가 이 셸을 이어받아 모두 끄고, 정말 꺼졌는지 확인한다 (#124)
 cleanup() {
+    trap '' INT TERM
     echo -e "\n🛑 종료 신호 감지. 로봇과 센서 프로세스를 모두 정리합니다..."
-    kill $CAM_PID $BRINGUP_PID 2>/dev/null || true
-    pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
-    sleep 1
-    pkill -9 -x camera_node 2>/dev/null || true
-    echo "✅ 모든 프로세스가 깔끔하게 종료되었습니다."
-    exit 0
+    exec bash "$SCRIPT_DIR/stop_all.sh"
 }
 trap cleanup SIGINT SIGTERM
 
@@ -90,15 +97,6 @@ until scan_arrives; do
     start_bringup
 done
 
-# 심링크로 호출돼도 SCRIPT_DIR/SCRIPT_WS가 저장소 실제 위치를 가리키도록 해석
-_src="${BASH_SOURCE[0]}"
-while [ -h "$_src" ]; do
-    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
-    _src="$(readlink "$_src")"
-    [[ "$_src" != /* ]] && _src="$_dir/$_src"
-done
-SCRIPT_DIR="$(cd -P "$(dirname "$_src")" && pwd)"
-SCRIPT_WS="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CAM_INFO_ARGS=()
 for cand in \
     "${SCRIPT_DIR}/imx219_640x480_fullfov.yaml" \
