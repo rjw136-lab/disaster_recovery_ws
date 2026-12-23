@@ -1753,7 +1753,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_semantic_rl_env.py`|**`9/9 PASS`**|Phase 3 3-Ch 환경|
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
-|`test_start_all_script.py`|**`10/10 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)|
+|`test_start_all_script.py`|**`12/12 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)·멈춘 카메라 강제 종료(`#123`)|
 |`test_blackbox_recorder.py`|**`4/4 PASS`**|카메라 JPEG를 바꾸지 않고 저장·정상 종료 없이도 읽힘·중지와 재시작·저장 공간 부족·PC에서 MP4 변환(`#122`)|
 |`test_codex_fixes_64.py`|**`7/7 PASS`**|GitHub Codex 리뷰 수정(`#64`)·Roboflow SHA-256 일치만 병합+동일 그룹 누수 방지·`--tb3-rotate-deg 270` 이미지·박스 회전 및 가로/세로 양방향 가드·`pseudo_label_persons` 폴리곤→외접 박스 변환·`low_obstacle` 기본 인식·`dynamic_tracker` NaN 스탬프 상태 동결(이중 예측 제거)·`onboard_yolo_tracker` `10,000`트랙 초과 ID 비재사용|
 |`test_verify_s2_refactor.py`|**`16/16 PASS`**|S2 측정값 중앙값과 회귀 판정|
@@ -3536,7 +3536,7 @@ disaster_recovery_ws/
         ├── test_web_hud.cjs             # Chrome에서 관제 화면과 연결 단절·복구 검사
         ├── test_stream_gate.py          # Wi-Fi 송신 게이트 순수 로직·상보성·rclpy 바이트 일치·QoS·즉시 재개/재차단·YAML 정합 테스트
         ├── test_cmd_vel_watchdog.py     # /cmd_vel 감시 노드 (#108)
-        ├── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121)
+        ├── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121), 멈춘 카메라 강제 종료 (#123)
         └── test_blackbox_recorder.py    # 블랙박스 JPEG 저장과 PC MP4 변환 (#122)
 ```
 

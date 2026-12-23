@@ -7,6 +7,8 @@ fi
 
 pkill -x camera_node 2>/dev/null || true
 sleep 1
+# camera_ros 0.7.0은 SIGTERM을 받으면 자주 멈춘 채 카메라를 놓지 않아, 다음 시작 때 카메라가 켜지지 않는다 (#123)
+pkill -9 -x camera_node 2>/dev/null || true
 
 # 심링크로 호출돼도 SCRIPT_DIR/REPO_ROOT가 저장소 실제 위치를 가리키도록 해석
 _src="${BASH_SOURCE[0]}"

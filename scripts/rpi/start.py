@@ -207,6 +207,8 @@ def kill_existing_processes():
     try:
         subprocess.run(['pkill', '-f', pattern], capture_output=True, check=False)
         time.sleep(1.0)
+        # camera_ros 0.7.0은 SIGTERM을 받으면 자주 멈춘 채 카메라를 놓지 않는다 (#123)
+        subprocess.run(['pkill', '-9', '-x', 'camera_node'], capture_output=True, check=False)
     except Exception:
         pass
     print(f"  {COLOR_GREEN}✔ 이전 프로세스 정리 완료.{COLOR_RESET}\n")

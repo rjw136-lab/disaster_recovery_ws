@@ -6,9 +6,11 @@ and no USB port is touched.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import pty
 import signal
+import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,11 +19,16 @@ from typing import Callable, Iterator, List, Tuple
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "rpi" / "start_all.sh"
+KILL_CAMERA = "-9 -x camera_node"
 
 ROS2 = """#!/bin/bash
 # stands for `ros2 launch`: prints all the time and ends when it cannot print any more
 # and for `ros2 topic echo --once /scan`: succeeds when there is a scan
-if [ "$1" = topic ]; then [ -e "$MARKS/scan" ]; exit; fi
+if [ "$1" = topic ]; then      # like the real one it looks only after the bringup before it has started
+    echo >> "$MARKS/checks"
+    until [ "$(grep -c turtlebot3_bringup "$MARKS/started")" -ge "$(wc -l < "$MARKS/checks")" ]; do sleep 0.01; done
+    [ -e "$MARKS/scan" ]; exit
+fi
 echo "$2" >> "$MARKS/started"
 while echo "output of $2"; do echo >> "$MARKS/$2"; sleep 0.05; done
 """
@@ -111,7 +118,7 @@ def test_robot_nodes_outlive_the_ssh_session(session: Tuple[int, int, Path]) -> 
         assert _lines(folder / name) >= count + 5, f"{name} died with the terminal"
     assert os.waitpid(pid, os.WNOHANG) == (0, 0), "start_all.sh itself is gone"
     assert "output of disaster_recovery" in (folder / "start_all.log").read_text(encoding="utf-8")
-    assert _lines(folder / "pkill") == 1, "the clean-up ran although nobody asked for it"
+    assert _lines(folder / "pkill") == 2, "the clean-up ran although nobody asked for it"
 
 
 def test_ctrl_c_still_ends_everything(session: Tuple[int, int, Path]) -> None:
@@ -135,7 +142,32 @@ def test_ctrl_c_still_ends_everything(session: Tuple[int, int, Path]) -> None:
 
     assert _wait(is_over, 10.0), "Ctrl+C did not end the script"
     assert os.WIFEXITED(ended[0][1]) and os.WEXITSTATUS(ended[0][1]) == 0
-    assert _lines(folder / "pkill") == 2, "the clean-up did not run"
+    calls = (folder / "pkill").read_text().splitlines()
+    assert len(calls) == 4, "the clean-up did not run"
+    # camera_ros often hangs on SIGTERM and keeps the camera from the next start (#123)
+    assert calls[1::2] == [KILL_CAMERA] * 2 and not any("-9" in call for call in calls[::2])
+
+
+def test_stop_all_ends_a_hung_camera(tmp_path: Path) -> None:
+    """First everybody may end by themselves, a second later a camera that is still there is killed (#123)."""
+    stand_ins = ('pkill() { echo "$*" >> "$MARKS/calls"; }; sleep() { echo "sleep $1" >> "$MARKS/calls"; }; '
+                 'export -f pkill sleep; ')
+    subprocess.run(["bash", "-c", stand_ins + f"bash {SCRIPT.with_name('stop_all.sh')}"], check=True,
+                   env={**os.environ, "MARKS": str(tmp_path)}, stdout=subprocess.DEVNULL)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert "camera_node" in calls[0] and calls[1:] == ["sleep 1", KILL_CAMERA]
+
+
+def test_start_py_ends_a_hung_camera(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location("rpi_start", SCRIPT.with_name("start.py"))
+    assert spec is not None and spec.loader is not None
+    start = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(start)
+    calls: List[str] = []
+    monkeypatch.setattr(start.subprocess, "run", lambda cmd, **_: calls.append(" ".join(cmd[1:])))
+    monkeypatch.setattr(start.time, "sleep", lambda s: calls.append(f"sleep {s:.0f}"))
+    start.kill_existing_processes()
+    assert "camera_node" in calls[0] and calls[1:] == ["sleep 1", KILL_CAMERA]
 
 
 @pytest.mark.parametrize("name", ["start_all.sh", "start_camera.sh", "start.py"])
@@ -160,12 +192,12 @@ def test_silent_lidar_gets_a_usb_power_cycle(
     """No scan: USB power off and on, at most twice. The robot nodes start in every case (#121)."""
     with _running(tmp_path, lidar):
         assert _nodes_run(tmp_path), "the robot nodes were never started"
+        assert _wait(lambda: (tmp_path / "started").read_text().count("turtlebot3_bringup") == bringups, 5.0)
         done = (tmp_path / "usb").read_text().splitlines() if (tmp_path / "usb").exists() else []
         started = (tmp_path / "started").read_text().split()
         log = (tmp_path / "start_all.log").read_text(encoding="utf-8")
     assert done == usb
-    assert started.count("turtlebot3_bringup") == bringups
-    assert started.index("disaster_recovery") == len(started) - 1, "a node started before the LiDAR was settled"
+    assert started.index("disaster_recovery") >= _lines(tmp_path / "checks"), "a node started before the last check"
     assert warning in log and ("⚠ LiDAR" in log) == bool(warning)
 
 
