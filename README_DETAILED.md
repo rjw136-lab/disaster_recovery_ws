@@ -1459,6 +1459,124 @@ GIF 3개는 보관된 `phase3_sim_evolution_meta.json`의 시드 10118을 쓴다
 
 </details>
 
+<a id="earlier-pictures"></a>
+
+### 4.4 이전 실험의 그림 모음 (Baseline–Phase 2-B)
+
+2026-11-13부터 11-15까지의 시뮬레이션 그림이다. 이 시기의 `PASS`와 "복귀 성공"은 **충돌을 실패로 세지 않은 옛 기준**이다. §3.1의 엄격한 성적과 직접 비교할 수 없다. 자세한 조건은 [§4.3의 마지막 항목](#early-recordings) 뒤에 있다. Phase 3은 §4.3, Phase 4는 §2.1과 §3.5, 2026-12-22–23의 그래프는 [§7.18](#return-20261223)에 있다.
+
+<details>
+<summary><strong>[PNG] Baseline과 Phase 1 비교: 5개 환경, 50쌍의 지도·성적·궤적 펼쳐보기</strong></summary>
+
+같은 진입 경로와 낙석 배치에서 Baseline은 34/50회, Phase 1(격자 A\*)은 49/50회 돌아왔다. 도착 기준은 오차 85 cm 이하다.
+
+|`[PNG]` 성공률·최종 오차·복귀 시간|
+|:-:|
+|<img src="docs/images/ab_kpi_overview.png" width="100%" alt="[PNG] A/B benchmark overview">|
+
+|`[PNG]` 회차별 최종 오차 (세로축은 로그)|
+|:-:|
+|<img src="docs/images/ab_trial_pass_error_matrix.png" width="100%" alt="[PNG] Per-trial return error">|
+
+|`[PNG]` 5개 환경의 평면도와 낙석 구역|`[PNG]` 다른 4개 환경의 대표 궤적|
+|:-:|:-:|
+|<img src="docs/images/ab_environment_maps.png" width="100%" alt="[PNG] Floor plans of the five environments">|<img src="docs/images/ab_other_envs_case_grid.png" width="100%" alt="[PNG] Paired trajectories in the other environments">|
+
+|`[PNG]` 붕괴 건물 10회의 궤적: 주황색은 Baseline, 초록색은 Phase 1|
+|:-:|
+|<img src="docs/images/ab_collapsed_10trials_grid.png" width="100%" alt="[PNG] Ten paired trials in the collapsed building">|
+
+|`[PNG]` Baseline, 붕괴 건물 3회차|`[PNG]` Phase 1, 같은 회차|
+|:-:|:-:|
+|<img src="docs/images/evidence/p1_collapsed_baseline_t03_outcome.png" width="100%" alt="[PNG] Baseline stuck in front of the debris">|<img src="docs/images/evidence/p1_collapsed_proposed_t03_outcome.png" width="100%" alt="[PNG] Phase 1 back at the start">|
+|낙석 앞에서 멈춰 실패했다. [GIF](docs/images/evidence/p1_collapsed_baseline_t03.gif) (4 MB)|낙석을 돌아 8.4 cm 떨어진 곳에 도착했다. [GIF](docs/images/evidence/p1_collapsed_proposed_t03.gif) (5 MB)|
+
+|`[PNG]` Phase 1, 고밀도 붕괴 2회차|`[PNG]` Phase 1, 터널 5회차 주행 중|`[PNG]` Phase 1, 동적 미로 7회차|
+|:-:|:-:|:-:|
+|<img src="docs/images/evidence/p1_collapsed_heavy_proposed_t02_outcome.png" width="100%" alt="[PNG] Phase 1 collapsed_heavy trial 2">|<img src="docs/images/evidence/p1_tunnel_proposed_t05_encounter.png" width="100%" alt="[PNG] Phase 1 tunnel trial 5">|<img src="docs/images/evidence/p1_maze_proposed_t07_outcome.png" width="100%" alt="[PNG] Phase 1 maze trial 7">|
+
+</details>
+
+<details>
+<summary><strong>[PNG] 붕괴 건물 15회의 첫 벤치마크 (Baseline) 펼쳐보기</strong></summary>
+
+11/15회 통과했고 1·6·7·12회차는 시간 안에 돌아오지 못했다. 그래프의 25 cm 점선은 도킹 완료 기준이다. 도킹 탐색을 시작한 것도 통과로 세었으므로, 통과한 회차의 오차가 46–48 cm다.
+
+|`[PNG]` 15회의 궤적, 최종 오차, 복귀 시간|
+|:-:|
+|<img src="docs/images/collapsed_disaster_benchmark_trajectories.png" width="100%" alt="[PNG] 15 trials in the collapsed building">|
+
+</details>
+
+<details>
+<summary><strong>[PNG] · [GIF] Phase 2 강화학습: 학습 곡선과 단계별 주행 펼쳐보기</strong></summary>
+
+학습용 가상 환경에서 얻은 도착률이다. 학생 모델은 60개 평가 시드에서 Sim 75.0%, Real TB3 63.3%였다. Real TB3는 실차 조건을 흉내 낸 학습 환경의 이름이고, 실제 로봇의 성적이 아니다.
+
+|`[PNG]` Sim 학습 곡선|`[PNG]` Real TB3 학습 곡선|
+|:-:|:-:|
+|<img src="docs/images/evidence/phase2_learning_curves_sim.png" width="100%" alt="[PNG] Phase 2 learning curves Sim">|<img src="docs/images/evidence/phase2_learning_curves_real_tb3.png" width="100%" alt="[PNG] Phase 2 learning curves Real TB3">|
+
+|`[GIF]` 학습 초기 (25회 갱신)|`[GIF]` 학습을 마친 Sim 학생|`[GIF]` 학습을 마친 Real TB3 학생|
+|:-:|:-:|:-:|
+|<img src="docs/images/evidence/phase2_sim_early_upd25.gif" width="100%" alt="[GIF] Phase 2 early rollout">|<img src="docs/images/evidence/phase2_sim_final_student.gif" width="100%" alt="[GIF] Phase 2 Sim student">|<img src="docs/images/evidence/phase2_real_tb3_final_student.gif" width="100%" alt="[GIF] Phase 2 Real TB3 student">|
+|시드 10002, 충돌|시드 10010, 도착|시드 10022, 도착|
+
+세 영상은 시드가 달라 같은 장면의 전후 비교가 아니다. 아래는 같은 시드(10068)에서 본 Phase 2-B 재학습의 단계다.
+
+|`[GIF]` 25회 갱신|`[GIF]` 150회 갱신|`[GIF]` 학습을 마친 학생|
+|:-:|:-:|:-:|
+|<img src="docs/images/evidence/phase2b_retrain_early_upd25.gif" width="100%" alt="[GIF] Phase 2-B retraining, early">|<img src="docs/images/evidence/phase2b_retrain_mid_upd150.gif" width="100%" alt="[GIF] Phase 2-B retraining, middle">|<img src="docs/images/evidence/phase2b_retrain_final_student.gif" width="100%" alt="[GIF] Phase 2-B retraining, final student">|
+|시간 초과|도착|도착|
+
+</details>
+
+<details>
+<summary><strong>[PNG] · [GIF] 15개 시나리오에서 네 단계 비교 (Baseline → Phase 2-B) 펼쳐보기</strong></summary>
+
+**옛 기준의 성적이다.** 그래프의 Phase 2-B 149/150회(99.3%)는 충돌을 허용한 수다. 같은 Phase 2-B를 충돌까지 따져 다시 시험하면 도착 140/150회, 엄격 96/150회(64.0%)다(§3.1).
+
+|`[PNG]` 시나리오별 성공률 (충돌 허용)|
+|:-:|
+|<img src="docs/images/phase2b_150trial_success_rate.png" width="100%" alt="[PNG] Success rate per scenario, collisions allowed">|
+
+|`[PNG]` 시나리오별 평균 복귀 시간과 성공 경로 길이|
+|:-:|
+|<img src="docs/images/phase2b_efficiency_comparison.png" width="100%" alt="[PNG] Return time and path length per scenario">|
+
+아래 GIF는 같은 회차를 네 단계로 돌린 것이다. 제목의 번호는 당시의 시나리오 번호다.
+
+|`[GIF]` 여러 방이 있는 집 (`house_hard`) 8회차|`[GIF]` U자 함정 (`u_pocket_trap`) 10회차|
+|:-:|:-:|
+|<img src="docs/images/evidence/comp4_house_hard.gif" width="100%" alt="[GIF] 4-way house_hard">|<img src="docs/images/evidence/comp4_u_pocket_trap.gif" width="100%" alt="[GIF] 4-way u_pocket_trap">|
+|네 단계 모두 도착|Phase 2-A만 실패|
+
+|`[GIF]` 미끄러운 통로 (`slip_chicane`) 1회차|`[GIF]` 연기 (`smoke_lidar_corruption`) 1회차|`[GIF]` 교차 협곡 (`dynamic_crossfire_alley`) 1회차|
+|:-:|:-:|:-:|
+|<img src="docs/images/evidence/comp4_slip_chicane.gif" width="100%" alt="[GIF] 4-way slip_chicane">|<img src="docs/images/evidence/comp4_smoke_lidar_corruption.gif" width="100%" alt="[GIF] 4-way smoke_lidar_corruption">|<img src="docs/images/evidence/comp4_dynamic_crossfire_alley.gif" width="100%" alt="[GIF] 4-way dynamic_crossfire_alley">|
+|Baseline만 실패|Phase 2-B만 도착|Phase 2-B만 도착|
+
+</details>
+
+<details>
+<summary><strong>[PNG] Phase 2-A · Phase 2-B의 3D 주행 화면 펼쳐보기</strong></summary>
+
+왼쪽은 Gazebo, 오른쪽은 RViz2의 지도다. 표의 시간과 오차는 화면에 표시된 값이다. GIF는 파일이 커서 링크로 두었다.
+
+|`[PNG]` U자 함정 10회차|`[PNG]` 미끄러운 통로 1회차|`[PNG]` 여러 방이 있는 집 8회차|
+|:-:|:-:|:-:|
+|<img src="docs/images/evidence/u_pocket_trap_proposed_rl_t10_outcome.png" width="100%" alt="[PNG] Phase 2-B u_pocket_trap trial 10">|<img src="docs/images/evidence/slip_chicane_proposed_rl_t01_outcome.png" width="100%" alt="[PNG] Phase 2-B slip_chicane trial 1">|<img src="docs/images/evidence/house_hard_proposed_rl_t08_outcome.png" width="100%" alt="[PNG] Phase 2-B house_hard trial 8">|
+|87.1 s, 8.4 cm. [GIF](docs/images/evidence/phase2b_u_pocket_trap_t10.gif) (29 MB)|92.8 s, 7.8 cm. [GIF](docs/images/evidence/phase2b_slip_chicane_t01.gif) (29 MB)|87.7 s, 9.4 cm. [GIF](docs/images/evidence/phase2b_house_hard_t08.gif) (26 MB)|
+
+|`[PNG]` 동적 장애물 홀 1회차|`[PNG]` 동적 장애물 홀 2회차|`[PNG]` Phase 2-A, 동적 미로 7회차|
+|:-:|:-:|:-:|
+|<img src="docs/images/evidence/dynamic_gauntlet_proposed_rl_t01_outcome.png" width="100%" alt="[PNG] Phase 2-B dynamic_gauntlet trial 1">|<img src="docs/images/evidence/dynamic_gauntlet_proposed_rl_t02_outcome.png" width="100%" alt="[PNG] Phase 2-B dynamic_gauntlet trial 2">|<img src="docs/images/evidence/p2_sim2sim_maze_t07_outcome.png" width="100%" alt="[PNG] Phase 2-A maze trial 7">|
+|46.9 s, 8.0 cm. [GIF](docs/images/evidence/phase2b_dynamic_gauntlet_t01.gif) (18 MB)|45.3 s, 7.5 cm. [GIF](docs/images/evidence/phase2b_dynamic_gauntlet_t02.gif) (19 MB)|23.6 s, 8.2 cm. [GIF](docs/images/evidence/p2_sim2sim_maze_t07.gif) (3 MB)|
+
+</details>
+
+단계별 구조 그림은 [알고리즘 변천사](docs/알고리즘_및_강화학습_기법_단계별_변천사.md)에 있다.
+
 ---
 
 <a id="run-guide"></a>
@@ -3615,9 +3733,21 @@ disaster_recovery_ws/
 
 ![B005. 왼쪽 파란색은 보정 끔으로 12.59 m 떨어져 끝난다. 오른쪽 파란색은 결함을 고치기 전 코드, 주황색은 고친 뒤 코드로 0.08 m에서 끝난다](docs/images/evidence/r8_localisation_B005.png)
 
+두 그림은 이 기능이 부족했던 때와 결함을 고친 때의 기록이다. 모두 시드 하나의 결과다.
+
+|`[PNG]` 단절 전 보정만으로는 부족했다 (N056)|`[PNG]` 복귀 중 보정의 결함을 고친 전후 (N123)|
+|:-:|:-:|
+|<img src="docs/images/evidence/r8_outbound_correction_N056.png" width="100%" alt="[PNG] N056 outbound correction off and on">|<img src="docs/images/evidence/r8_keyframe_sync_N123.png" width="100%" alt="[PNG] N123 return localisation before and after the keyframe fix">|
+|파란색은 실제 위치, 주황색은 로봇이 계산한 위치다. 오른쪽은 단절 때 위치가 정확했지만 복귀 중 바퀴가 헛돌아 실제로는 16.31 m 떨어져 끝났다.|파란색은 보정 끔, 주황색은 켬이다. 고치기 전에는 잔해 벽에 부딪히고 2.54 m, 고친 뒤에는 접촉 없이 0.64 m 떨어져 끝났다. 이 시드에서는 끈 쪽이 0.38 m로 더 가깝다.|
+
 #### 가변 Robust CBF
 
 앞으로 멈출 때까지 움직일 거리를 계산해, 장애물에 닿을 수 있는 명령을 막는 선택 기능이다([`#110`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-110)·[`#111`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-111)·[`#113`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-113)). 대표 시드 19건에서 방향을 따지지 않는 방식은 엄격 성공이 7건에서 0건으로, 방향을 따지는 방식은 4건으로 줄었다. 로봇이 장애물 옆에서 멈춘 뒤 빠져나오지 못하기 때문이다. 40 mm 간격을 항상 지켜 주지도 않는다. 이미 그보다 가까우면 닿지 않는 것만 지키며, 바퀴가 미끄러지거나 장애물이 LiDAR보다 낮으면 성립하지 않는다. 기본값은 꺼짐이다.
+
+|`[PNG]` 방향을 따지지 않는 방식, 끔과 켬 (N121, B097)|`[PNG]` 방향을 따지는 방식, 결함 수정 전후 (B097)|
+|:-:|:-:|
+|<img src="docs/images/evidence/r8_robust_cbf_on_off.png" width="100%" alt="[PNG] Variable robust CBF off and on">|<img src="docs/images/evidence/r8_directional_cbf_B097.png" width="100%" alt="[PNG] Directional CBF before and after the fixes">|
+|파란색은 끔, 주황색은 켬이다. 켜면 장애물과의 거리는 늘지만 4.69 m, 5.49 m 떨어진 곳에서 멈춘 채 끝난다.|파란색은 수정 전, 주황색은 수정 후다. 네 실행 모두 출발점에 돌아오지 못했다.|
 
 #### Raspberry Pi 4B 계산 시간
 
@@ -3630,6 +3760,16 @@ disaster_recovery_ws/
 |블랙박스가 카메라 JPEG를 그대로 저장([`#122`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-122))|바퀴를 띄운 복귀, 카메라·YOLO 함께, 조건마다 2회|18/856 → 3/736|
 
 C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐색은 시간이 아니라 칸 수로 제한한다(`astar_deterministic_budget`, 2,000칸). 시간으로 제한하면 빨라진 만큼 더 넓게 찾아 계산 시간이 줄지 않는다. 4,000칸이나 제한 없는 탐색이 복귀를 더 잘한다는 증거는 없었다.
+
+|`[PNG]` 중복 계산을 없앤 전후, 제어기만 실행|`[PNG]` Python과 C, 카메라·YOLO 함께 실행|
+|:-:|:-:|
+|<img src="docs/images/evidence/r8_pi_tick_N123.png" width="100%" alt="[PNG] Tick time on the Pi before and after #116">|<img src="docs/images/evidence/r8_pi_tick_load_N123.png" width="100%" alt="[PNG] Tick time on the Pi with camera and YOLO, Python and C">|
+|N123 기록을 Pi에서 재생했다. 최대 126 → 90 ms, 100 ms를 넘은 주기 28 → 0번이다.|같은 기록의 복귀 60초 이후다. 최대 172 → 128 ms, 100 ms를 넘은 주기 113 → 25번이다.|
+
+|`[PNG]` 시간 제한과 칸 수 제한 (B081)|`[PNG]` 탐색 칸 수를 늘렸을 때 (B034)|
+|:-:|:-:|
+|<img src="docs/images/evidence/r8_astar_budget_B081.png" width="100%" alt="[PNG] Wall-clock limit and expansion budget">|<img src="docs/images/evidence/r8_search_limit_B034.png" width="100%" alt="[PNG] Search limit of 2,000 cells, 4,000 cells and none">|
+|같은 조건으로 두 번씩 돌렸다. 시간으로 제한하면 두 주행이 최대 4.62 m 갈라지고, 칸 수로 제한하면 똑같다. 네 번 모두 복귀에는 실패했다.|2,000칸은 0.20 m, 4,000칸은 0.24 m, 제한 없음은 0.59 m 떨어져 끝났다. 더 많이 찾는다고 더 잘 돌아오지는 않은 예다.|
 
 #### 멈춤과 복구
 
