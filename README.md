@@ -397,11 +397,11 @@ python3 scripts/host/sim.py --stop     # 종료
 ```bash
 python3 scripts/host/start.py            # 로봇, YOLO, 지도, 조종기를 모두 시작
 python3 scripts/host/start.py --status   # 상태 확인
-python3 scripts/host/start.py --stop     # 종료 (아래 주의)
+python3 scripts/host/start.py --stop     # 로봇과 PC를 끄고 정말 꺼졌는지 확인
 ```
 
 > [!WARNING]
-> `--stop`은 로봇이 정말 꺼졌는지 확인하지 않는다. 로봇에 SSH로 연결하지 못하면 관제 PC 쪽만 끄고도 종료되었다고 나온다. 그러면 신호를 잃은 로봇이 복귀를 시작할 수 있다. 바퀴가 섰는지 눈으로 보고, 의심스러우면 로봇에서 `bash scripts/rpi/stop_all.sh`를 직접 실행한다.
+> "✅ 로봇과 PC가 모두 꺼진 것을 확인했습니다"가 나와야 꺼진 것이다. "⚠️ 로봇이 아직 켜져 있을 수 있습니다"가 나오면 다가가거나 들기 전에 로봇에서 `bash scripts/rpi/stop_all.sh`를 직접 실행한다. 켜진 로봇은 PC 신호가 끊긴 지 3초 뒤 스스로 복귀를 시작한다.
 
 `start.py`도 저장소가 `/home/lab/disaster_recovery_ws`에 있다고 가정한다. 다른 곳에 두었거나 로봇 주소가 다르면 파일 앞쪽의 값을 고친다.
 
@@ -431,7 +431,7 @@ ros2 run disaster_recovery web_telemetry_node
 
 ### 5.4 테스트
 
-ROS 2가 깔린 환경의 저장소 루트에서 실행한다. 2026-12-23에 1,055개가 모두 통과했다. 계산 시간을 재는 시험은 컴퓨터가 바쁘면 실패할 수 있다.
+ROS 2가 깔린 환경의 저장소 루트에서 실행한다. 2026-12-23에 1,076개가 모두 통과했다. 계산 시간을 재는 시험은 컴퓨터가 바쁘면 실패할 수 있다.
 
 ```bash
 PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q

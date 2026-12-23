@@ -161,7 +161,7 @@ ArUco ID 0의 한 변은 시뮬레이션·실차 모두 `0.10 m`(`10.0 cm`)다. 
 
 |시기|주요 변경과 검증|
 |-|-|
-|**2026-12-22–23**|복귀 중 위치 보정, Robust CBF 연결, Pi 계산 시간, 로봇의 시작·정지 절차를 고쳐 `main`에 합치고 로봇에 설치했다(`#101`–`#123`, [§7.18](#return-20261223)).|
+|**2026-12-22–23**|복귀 중 위치 보정, Robust CBF 연결, Pi 계산 시간, 로봇의 시작·정지 절차를 고쳐 `main`에 합치고 로봇에 설치했다(`#101`–`#124`, [§7.18](#return-20261223)).|
 |**2026-12-16**|[배속·병렬성](#parallel-gazebo), [Soft CBF 교정][r9], [MATLAB과 연산 환경별 대조][r10]에서 기존 기록을 재검토했다.|
 |**2026-12-15**|**별도 연구**·[Stage 6-R8 개발 시험][r5], [Pi 부하](#r8-pi), [온보드 YOLO][r7], [Robust CBF 설계와 오프라인 원형][r8], [독립 검산](#robust-pi), [내부 프로토콜 고정과 750슬롯 실행 착수][r6]|
 |**2026-12-14**|[제어 후보 Stage 1–6][r4], 초기 Stage 7-A·B, [R1–R7 교정과 반례](#stage6-review), [R8 시간·접촉·제어기 교정](#r8-revisions)을 별도 사본에서 진행했다.|
@@ -1659,7 +1659,7 @@ python3 scripts/host/stop.py
 - **`--yolo`의 차이.** `/camera/image_raw`, `use_compressed:=false`, `rotation_angle:=0`으로 호스트 YOLO26n과 `semantic_map_node`를 시작한다. 호스트 AI가 연결 신호를 보낸다. 내장 신호 스레드는 이 모드에서 시작하지 않는다. 내장 `H`·`R`로 호스트 AI의 발행을 바꿀 수 없다. `--no-teleop`과 YOLO 비활성을 함께 고르면 내장 신호도 없다. 이 스크립트는 기본 `baseline`을 쓰며 `--yolo`에서 도킹 요청은 켜도 `aruco_docking` 노드를 띄우지 않는다.
 - WSL2(WSLg)에서는 `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`를 요청한다. `--software`는 `llvmpipe`를 지정한다. Docker/Xvfb 3D 녹화기는 `unset QT_QPA_PLATFORM_PLUGIN_PATH QT_PLUGIN_PATH` 뒤 `vglrun`과 NVIDIA EGL 설정 파일이 있을 때 `vglrun -d egl`을 사용한다. 그 밖에는 소프트웨어 렌더링을 요청한다. V100의 가속 사용 여부는 실제 실행 환경에서 확인해야 한다.
 
-**실차 통합 실행.** [`start.py`](scripts/host/start.py)는 기본적으로 SSH로 Pi의 `$HOME/disaster_recovery_ws/scripts/rpi/start_all.sh`를 호출하고 호스트 AI·Cartographer·조종기를 시작한다. `--host-only`, `--robot-only`, `--tmux`, `--no-cartographer`, `--no-teleop`으로 범위를 바꾼다. 호스트의 작업 경로, 가상 환경과 `/home/lab/yolo26n.pt`가 고정돼 있다. `/home/lab/wasd_teleop.py`가 없거나 `--legacy-teleop`이면 `teleop_twist_keyboard`를 선택한다. `--sim`은 `/home/lab/sim.py`를, [`stop.py`](scripts/host/stop.py)는 `/home/lab/start.py --stop`을 찾는다. 이 파일 배치가 없는 설치에서는 아래의 단계별 명령을 참조하라.
+**실차 통합 실행.** [`start.py`](scripts/host/start.py)는 기본적으로 SSH로 Pi의 `$HOME/disaster_recovery_ws/scripts/rpi/start_all.sh`를 호출하고 호스트 AI·Cartographer·조종기를 시작한다. `--host-only`, `--robot-only`, `--tmux`, `--no-cartographer`, `--no-teleop`으로 범위를 바꾼다. 호스트의 작업 경로, 가상 환경과 `/home/lab/yolo26n.pt`가 고정돼 있다. `/home/lab/wasd_teleop.py`가 없거나 `--legacy-teleop`이면 `teleop_twist_keyboard`를 선택한다. `--sim`은 `/home/lab/sim.py`를, [`stop.py`](scripts/host/stop.py)는 `/home/lab/start.py --stop`을 찾는다. 이 파일 배치가 없는 설치에서는 아래의 단계별 명령을 참조하라. `--stop`은 로봇을 먼저 끄고 PC를 나중에 끈다. 로봇의 `stop_all.sh`가 남은 프로그램이 없다고 확인한 때만 종료되었다고 알리고 0으로 끝난다. 그 밖에는 경고를 내고 1로 끝난다([`#124`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-124)).
 
 <details>
 <summary><strong>설치 · 빌드 · 단계별 수동 실행 및 <code>host_station.launch.py</code> 인자 펼쳐보기</strong></summary>
@@ -1749,7 +1749,7 @@ echo "$USER ALL=(root) NOPASSWD: $U -l 2 -a off, $U -l 1-1 -a off, $U -l 1-1 -a 
 sudo chmod 0440 /etc/sudoers.d/020_uhubctl && sudo visudo -c
 ```
 
-**로봇을 멈추는 방법.** SSH가 끊겨도 로봇 노드는 계속 실행된다. SSH 창을 닫아도 로봇은 멈추지 않는다. 멈추려면 실행한 터미널에서 `Ctrl+C`를 누르거나 Pi에서 `bash scripts/rpi/stop_all.sh`를 실행하라. 화면에 나오던 출력은 Pi의 `/tmp/start_all.log`에 남는다.
+**로봇을 멈추는 방법.** SSH가 끊겨도 로봇 노드는 계속 실행된다. SSH 창을 닫아도 로봇은 멈추지 않는다. 멈추려면 실행한 터미널에서 `Ctrl+C`를 누르거나 Pi에서 `bash scripts/rpi/stop_all.sh`를 실행하라. "확인 완료"가 나와야 꺼진 것이다. 화면에 나오던 출력은 Pi의 `/tmp/start_all.log`에 남는다.
 
 `--phase2b`는 실차 설정에서 `enable_phase4:=false`로 바꾼다. `--baseline`은 `robot_onboard.launch.py`를 쓴다. 실차 설정에서는 모델 디렉터리 존재 여부에 따라 온보드 YOLO까지 시작할 수 있다. `--no-onboard-yolo`로 끌 수 있다. 세부 우선순위는 [온보드 검증][r7]을 참조하라.
 
@@ -1816,7 +1816,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 
 [2026-12-11 기록 #77](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-77)에 남은 `adc2b1c`의 결과는 <strong>`704 passed in 88.17s`</strong>다. 당시 수집 목록은 파일 40개·테스트 704개다. `adc2b1c`부터 `0238ad4`까지 커밋된 `src`·`scripts`에는 차이가 없다.
 
-**2026-12-23 `337fd2e`에서는 파일 52개·테스트 1,055개가 모두 통과했다.** 여섯 묶음으로 나눠 실행했다. 아래 표의 수는 이때의 것이다. 계산 시간을 재는 시험은 서버가 바쁘면 실패할 수 있다. 별도 작업 공간의 Stage·R8 시험은 §7에 적었다. 웹 관제 갱신 이후의 검사 결과는 [2026-12-16 기록 #97](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-97)에 따로 남겼다.
+**2026-12-23 `#124`에서는 파일 53개·테스트 1,076개가 모두 통과했다.** 일곱 묶음으로 나눠 실행했다. 아래 표의 수는 이때의 것이다. 계산 시간을 재는 시험은 서버가 바쁘면 실패할 수 있다. 별도 작업 공간의 Stage·R8 시험은 §7에 적었다. 웹 관제 갱신 이후의 검사 결과는 [2026-12-16 기록 #97](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-97)에 따로 남겼다.
 
 웹 관제만 확인하려면 ROS 2 환경에서 `python3 -m pytest -q src/disaster_recovery/test/test_web_telemetry.py`를 실행한다. Node.js와 Puppeteer가 있는 개발 환경에서는 `node --test src/disaster_recovery/test/test_web_hud.cjs`로 [브라우저 검사](src/disaster_recovery/test/test_web_hud.cjs)를 실행한다. 이 검사는 브라우저 안에서 요청에 응답하므로 로봇에 명령을 보내지 않는다.
 
@@ -1858,6 +1858,7 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_stream_gate.py`|**`15/15 PASS`**|Wi-Fi 송신 게이트(`stream_gate_core`·`stream_gate_node`)·`not should_publish(now)` 상보성 6시나리오(`0.05 s` 간격)·첫 Heartbeat 전 전달·`3.0 s` 단절 차단·Heartbeat 재수신 즉시 재개(`ACTIVE+OPEN` 분리)·`ACTIVE` 중 `0.5 s` 초과 재차단·카운터·`rclpy` raw bytes 바이트 단위 일치·출력 QoS(카메라 `BEST_EFFORT 1`·음성 `RELIABLE 10`)·YAML 정합(`#62`)|
 |`test_cmd_vel_watchdog.py`|**`18/18 PASS`**|명령 감시 노드(`#108`)·1.2초 무명령 시 정지·실제 프로세스에서 발행 노드 SIGKILL 뒤 정지 명령 확인|
 |`test_start_all_script.py`|**`12/12 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)·멈춘 카메라 강제 종료(`#123`)|
+|`test_host_stop.py`|**`21/21 PASS`**|관제 PC의 `start.py --stop`과 `Ctrl+C`(`#124`)·로봇이 확인한 때만 종료로 알림·로봇을 먼저 끔·SSH 실패와 남은 프로그램에 경고·`stop_all.sh`의 확인|
 |`test_blackbox_recorder.py`|**`4/4 PASS`**|카메라 JPEG를 바꾸지 않고 저장·정상 종료 없이도 읽힘·중지와 재시작·저장 공간 부족·PC에서 MP4 변환(`#122`)|
 |`test_aruco_docking_pose.py`|**`28/28 PASS`**|표지 그림에서 바퀴 명령까지의 도킹 각도(`#115`)|
 |`test_contact_evaluation.py`|**`18/18 PASS`**|물리 엔진의 접촉 기록을 읽고 판정하는 계측 코드|
@@ -2138,7 +2139,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |인식과 안전 필터를 따로 검증한 결과|[온보드 YOLO][r7]·[Robust CBF][r8]|12월 15일의 모델 감사, 수식·원형·Pi 실측 및 독립 검토 자료|
 |강건 조건의 한계와 실제 계산 비용|[반례와 제동](#independent-cbf)·[감시와 동시 계산](#pi-replay-audit)|`robust_cbf_independent_20261215`의 원시 입력·인증서·시계 기록|
 |후속 교정과 검산|[Soft CBF와 인식][r9]·[MATLAB·통계·연산 환경][r10]|별도 개발판, 원고와 포스터의 근거, 12월 15–16일 독립 계산|
-|복귀 위치 보정, 안전 필터, 로봇 설치|[2026-12-22–23](#return-20261223)|트러블슈팅 기록 `#101`–`#123`, 서버의 `~/ws/runs/`|
+|복귀 위치 보정, 안전 필터, 로봇 설치|[2026-12-22–23](#return-20261223)|트러블슈팅 기록 `#101`–`#124`, 서버의 `~/ws/runs/`|
 
 별도 작업 공간의 이름과 파일명은 연구 기록을 찾기 위한 식별자다. 이 저장소에 포함된 코드·자료에는 상대 링크를 사용했다. 별도 후보와 원시 로그 전체는 GitHub에서 이 저장소만 내려받아 재현할 수 없다.
 
@@ -3679,6 +3680,7 @@ disaster_recovery_ws/
         ├── test_stepb_hot_path.py      # Step B 빠른 계산 (#106)
         ├── test_variable_robust_cbf.py # 가변 Robust CBF 승인 판정 (#110·#113)
         ├── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121), 멈춘 카메라 강제 종료 (#123)
+        ├── test_host_stop.py            # 로봇이 꺼진 것을 확인한 때만 종료로 알림 (#124)
         └── test_blackbox_recorder.py    # 블랙박스 JPEG 저장과 PC MP4 변환 (#122)
 ```
 
@@ -3688,7 +3690,7 @@ disaster_recovery_ws/
 
 ### 7.18 복귀 위치 보정, 안전 필터, 로봇 설치 (2026-12-22–23)
 
-[`#101`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-101)부터 [`#123`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-123)까지의 요약이다. 시뮬레이션은 Gazebo에서 시드마다 한 번씩 돌렸다. "엄격 성공"은 접촉 없이 출발점으로 돌아온 경우다. 로봇 시험은 모두 바퀴를 띄우고 했다.
+[`#101`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-101)부터 [`#124`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-124)까지의 요약이다. 시뮬레이션은 Gazebo에서 시드마다 한 번씩 돌렸다. "엄격 성공"은 접촉 없이 출발점으로 돌아온 경우다. 로봇 시험은 모두 바퀴를 띄우고 했다.
 
 #### 복귀 위치 보정
 
@@ -3755,6 +3757,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 |복귀 중 스캔이 한 번도 없음([`#119`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-119))|바퀴를 멈추고 첫 스캔을 기다린다.|바퀴를 띄운 로봇에서 명령 152개 모두 0|
 |시작할 때 LiDAR가 침묵([`#121`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-121))|USB 전원을 껐다 켠다. 최대 두 번 한다.|25번 시작해 6번 침묵, 6번 모두 복구|
 |카메라가 종료 때 멈춤([`#123`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-123))|1초 뒤 강제로 끝낸다.|13번 시작해 13번 모두 영상이 나옴|
+|로봇이 켜진 채 종료되었다고 나옴([`#124`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-124))|로봇이 직접 확인한 때만 종료되었다고 알린다.|켜지는 도중에 꺼도 다시 켜지지 않음. 고치기 전에는 33초 뒤 모두 다시 켜짐|
 |로봇을 13시간쯤 켜 둠([`#120`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-120))|카메라 영상 시각을 노드 시계로 찍어 온보드 YOLO가 영상을 버리지 않는다.|시계를 0.6초 벌린 시험에서 처리한 영상 0 → 33장|
 
 #### 남은 한계

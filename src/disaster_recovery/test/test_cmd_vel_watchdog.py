@@ -139,7 +139,8 @@ def test_robot_starts_the_watchdog_and_brings_it_back(name: str) -> None:
 def test_stop_scripts_end_the_watchdog_and_the_launch_that_restarts_it(script: str) -> None:
     """Without the launch process in the list, a stopped robot would keep restarting the watchdog."""
     text = (REPO / "scripts" / "rpi" / script).read_text(encoding="utf-8")
-    kills = [part for part in re.split(r"pkill|pattern = ", text)[1:] if "recovery_controller" in part.split(")")[0]]
+    parts = re.split(r"pkill|pattern = |NODES=", text)[1:]
+    kills = [part for part in parts if "recovery_controller" in part.split(")")[0]]
     assert kills
     for part in kills:
         names = part.split(")")[0]

@@ -151,7 +151,7 @@ def test_ctrl_c_still_ends_everything(session: Tuple[int, int, Path]) -> None:
 def test_stop_all_ends_a_hung_camera(tmp_path: Path) -> None:
     """First everybody may end by themselves, a second later a camera that is still there is killed (#123)."""
     stand_ins = ('pkill() { echo "$*" >> "$MARKS/calls"; }; sleep() { echo "sleep $1" >> "$MARKS/calls"; }; '
-                 'export -f pkill sleep; ')
+                 'pgrep() { return 1; }; export -f pkill sleep pgrep; ')
     subprocess.run(["bash", "-c", stand_ins + f"bash {SCRIPT.with_name('stop_all.sh')}"], check=True,
                    env={**os.environ, "MARKS": str(tmp_path)}, stdout=subprocess.DEVNULL)
     calls = (tmp_path / "calls").read_text().splitlines()
