@@ -5,6 +5,12 @@ from glob import glob
 
 package_name = 'disaster_recovery'
 
+# colcon develop runs the setup.py link in build/, without linking the sibling native/
+# directory. Keep the source-distribution paths relative for ordinary builds.
+native_dir = 'native'
+if os.path.islink(__file__):
+    native_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'native')
+
 
 class OptionalBuildExt(build_ext):
     """Humble setuptools 59 copies missing optional modules during --symlink-install."""
@@ -58,7 +64,8 @@ setup(
                            ('_route_kernels', 'route_kernels.c'))] + [
         Extension(package_name + '._yolo_input', [package_name + '/yolo_input.cpp'],
                   language='c++', extra_compile_args=['-O3', '-std=c++17', '-fno-fast-math'], optional=True),
-        Extension(package_name + '._tb3_http', ['native/tb3_http.cpp'], depends=['native/picture_wire.hpp'],
+        Extension(package_name + '._tb3_http', [os.path.join(native_dir, 'tb3_http.cpp')],
+                  depends=[os.path.join(native_dir, 'picture_wire.hpp')],
                   language='c++', libraries=['crypto'], optional=True,
                   extra_compile_args=['-std=c++17', '-O2', '-fvisibility=hidden', '-DBOOST_ERROR_CODE_HEADER_ONLY',
                                       '-pthread'], extra_link_args=['-pthread']),

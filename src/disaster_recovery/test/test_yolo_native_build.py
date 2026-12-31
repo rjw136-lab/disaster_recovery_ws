@@ -49,3 +49,29 @@ def test_broken_http_rebuild_cannot_silently_keep_an_old_server(tmp_path):
     bad = subprocess.run([sys.executable, 'setup.py', 'build_ext', '--inplace', '--force'],
                          cwd=tmp_path, timeout=120)
     assert bad.returncode != 0
+
+
+@pytest.mark.skipif(os.name != 'posix' or not shutil.which('c++'), reason='needs symbolic links and C++')
+def test_colcon_develop_finds_http_sources_beside_real_setup(tmp_path):
+    # Humble's colcon develop links setup.py and Python packages, but not sibling native/.
+    src = tmp_path / 'src'
+    src.mkdir()
+    package = copy_build_inputs(src)
+    native = src / 'native'
+    native.mkdir()
+    (native / 'picture_wire.hpp').write_text('#define TEST_WIRE 1\n')
+    (native / 'tb3_http.cpp').write_text('#include "picture_wire.hpp"\nint compiled = TEST_WIRE;\n')
+    build = tmp_path / 'build'
+    build.mkdir()
+    (build / 'setup.py').symlink_to(src / 'setup.py')
+    (build / package.name).symlink_to(package, target_is_directory=True)
+    subprocess.run([sys.executable, 'setup.py', 'build_ext', '--inplace'], cwd=build,
+                   check=True, timeout=120)
+    assert list(package.glob('_tb3_http*.so'))
+    # A change to the original header must also invalidate the shared object.
+    (native / 'picture_wire.hpp').write_text('#error bad protocol update\n')
+    mtime = next(package.glob('_tb3_http*.so')).stat().st_mtime + 2
+    os.utime(native / 'picture_wire.hpp', (mtime, mtime))
+    result = subprocess.run([sys.executable, 'setup.py', 'build_ext', '--inplace'],
+                            cwd=build, timeout=120)
+    assert result.returncode != 0
