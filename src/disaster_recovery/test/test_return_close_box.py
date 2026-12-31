@@ -202,3 +202,144 @@ def test_missing_sweeps_do_not_count_as_repeated_attempts(real):
         assert not real._return_stalled(tick / 10)
     scan(real, 0.35)
     assert not real._return_stalled(44.0)
+
+
+def camera(node, x=.23):
+    import json
+    now = node.get_clock().now().nanoseconds * 1e-9
+    for t in (now-.16, now-.06):
+        node._odom_history.append((t, 0., 0., 0.))
+        node.cb_low_boxes(SimpleNamespace(data=json.dumps(dict(stamp=t, boxes=[[x, .12, -.12, .92, False]]))))
+
+
+@pytest.mark.parametrize('state,speed,face,brake', [
+    ('BACKTRACKING_HYBRID', .17, [.169, .08, -.08, .98, True], True),
+    ('BACKTRACKING_TRANSLATE', .18, [.15, .12, -.12, .96, False], True),
+    ('BACKTRACKING_HYBRID', .17, [.48, .12, -.12, .96, False], False),
+    ('BACKTRACKING_HYBRID', .17, [.169, .23, .15, .98, True], False),
+    ('NORMAL_TELEOP', .22, [.169, .08, -.08, .98, True], False),
+    ('ARUCO_DOCKING', .12, [.169, .08, -.08, .98, True], False),
+    ('BACKTRACKING_HYBRID', -.06, [.169, .08, -.08, .98, True], False),
+    ('BACKTRACKING_HYBRID', .0, [.169, .08, -.08, .98, True], False),
+])
+def test_brake_on_imminent_box_before_next_tick_only_in_forward_return(real, state, speed, face, brake):
+    import json
+    from disaster_recovery.recovery_controller import SystemState
+    sent = []
+    real.pub_cmd_vel = SimpleNamespace(publish=lambda cmd: sent.append((cmd.linear.x, cmd.angular.z)))
+    real.state = getattr(SystemState, state)
+    real.last_cmd_v = speed
+    now = real.get_clock().now().nanoseconds * 1e-9
+    for t in (now-.5, now-.05, now-.05, now-.01):
+        real._odom_history.append((t, 0., 0., 0.))
+        real.cb_low_boxes(SimpleNamespace(data=json.dumps(dict(stamp=t, boxes=[face]))))
+        if t == now-.5:
+            assert not sent
+    assert sent == ([(0., 0.)] if brake else [])
+    assert real.last_cmd_v == (0. if brake else speed)
+
+
+def test_low_box_controls_return_while_background_scan_and_teleop_remain_unchanged(real):
+    from disaster_recovery.recovery_controller import SystemState
+    scan(real)
+    before = np.copy(real._map_scan()[0])
+    camera(real)
+    real.raw_odom_x = .055
+    assert request(real, .17, .0) == (0., 0.)
+    np.testing.assert_array_equal(before, real._map_scan()[0])
+    assert real._return_clearance.face is None
+    assert request(real, -.06, .0) == (-.06, 0.)
+    real.state = SystemState.NORMAL_TELEOP
+    assert request(real, .22, .0) == (.22, 0.)
+
+
+def test_low_box_reaches_planner_and_cbf_but_not_persistent_semantics(real):
+    scan(real)
+    camera(real, .58)
+    real.current_x, real.current_y, real.current_theta = 2., -1., math.pi/2
+    scan(real)
+    original_grid_points = real._map_scan()[0].copy()
+    discs, edges = real._box_geometry()
+    assert len(discs) == 1 and edges.shape[1] == 2
+    x, y, r = discs[0]
+    assert x == pytest.approx(2.) and -.43 < y < -.29 and .12 < r < .18
+    assert not real.semantic_cache.get_cbf_channel_tuples()[0]
+    calls = []
+    real.cbf_shield = SimpleNamespace(filter=lambda **kw: calls.append(kw) or SimpleNamespace(v=.1, w=0.))
+    real._apply_cbf_safety_shield(.17, 0.)
+    assert calls[-1]['ch1_obstacles'] == discs
+    real.cbf_shield = real.latest_cbf_result = None
+    real.local_planner.step = lambda **kw: calls.append(kw) or ('ARRIVED', 0., 0., None)
+    real.perform_scan_matching_correction = lambda: None
+    real._tick_proposed_recovery(real.get_clock().now())
+    assert calls[-1]['semantic_obstacles'] == discs
+    assert np.hypot(*calls[-1]['scan_pts'].T).min() < .7
+    np.testing.assert_allclose(calls[-1]['map_scan'][0], original_grid_points)
+
+
+def test_low_box_does_not_bypass_a_missing_laser_or_leave_permanent_data(real):
+    scan(real)
+    camera(real)
+    real.latest_scan_stamp_sec = None
+    assert real._halt_without_fresh_scan(real.get_clock().now().nanoseconds * 1e-9)
+    real._reset_trial_runtime_state(clear_stack=True)
+    assert not real._box_geometry()[0]
+
+
+@pytest.mark.parametrize('distance', [1.45, 2.70])
+def test_confirmed_camera_blockage_cannot_keep_retreating_forever(real, distance):
+    from disaster_recovery.recovery_controller import Waypoint
+    scan(real)
+    real.fault_reason = 'HEARTBEAT_TIMEOUT'
+    real.start_pose = Waypoint(distance, 0., 0.)
+    camera(real, .60)
+    for tick in range(200):
+        real.current_x = real.raw_odom_x = -min(.6, tick * .006)
+        if real._return_stalled(tick / 10):
+            assert 30 <= tick <= 150
+            return
+    pytest.fail('camera-only blockage allowed indefinite retreat')
+
+
+def test_camera_pass_next_to_robot_does_not_trigger_blocked_or_restart_after_handover(real):
+    from disaster_recovery.recovery_controller import Waypoint
+    scan(real)
+    real.fault_reason = 'HEARTBEAT_TIMEOUT'
+    real.start_pose = Waypoint(2.7, 0., 0.)
+    camera(real, .65)
+    real.current_y = real.raw_odom_y = .65
+    for tick in range(200):
+        assert not real._return_stalled(tick / 10)
+
+
+def test_adding_or_removing_box_invalidates_astar_even_between_laser_scans():
+    from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner
+    from disaster_recovery.recovery_controller import Waypoint
+    planner = ProposedRecoveryPlanner()
+    planner.grid._recenter(0., 0.)
+    stack = [Waypoint(1.4, 0., 0.)]
+    cell = planner.grid.world_to_grid(.7, 0.)
+
+    def blocked(t, boxes):
+        result = planner._step_plan_path(0., 0., stack, t, boxes, None, None)
+        assert result[2] is not None
+        return bool(result[4][cell])
+
+    assert not blocked(1., None)
+    assert blocked(1.05, [(.7, 0., .14)])
+    assert not blocked(1.10, [])
+
+
+def test_recorded_turn_pair_is_reachable_and_not_a_fixed_centre_speed(real):
+    scan(real)
+    real.start_pose = SimpleNamespace(distance_to=lambda x, y: 2.7)
+    assert request(real, .18, 0.) == pytest.approx((.18, 0.))
+    # Nominal example with a 16 cm track. The recorded output does not
+    # identify which planner command was requested upstream of this limit.
+    for sign in (-1., 1.):
+        v, w = request(real, .18, sign*.55)
+        assert (v, w) == pytest.approx((.16875, sign*.515625))
+        assert v + .08*abs(w) == pytest.approx(.21)
+        assert v - .08*abs(w) == pytest.approx(.1275)
+    real.start_pose = SimpleNamespace(distance_to=lambda x, y: .84)
+    assert request(real, .18, 0.) == pytest.approx((.10, 0.))

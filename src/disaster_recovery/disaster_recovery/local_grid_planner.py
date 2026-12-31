@@ -2524,6 +2524,9 @@ class ProposedRecoveryPlanner:
 
         # Replan gate: reuse cached A* path & cost maps within period/displacement/stack/origin window
         # so [ICP/TRK/A*] cannot stall the 10 Hz control loop with 200-500 ms spikes.
+        # Camera footprints do not enter the laser grid. Replan on appearance,
+        # removal or appreciable motion, even if the axle has hardly moved.
+        obstacles_key = tuple((round(x, 3), round(y, 3), round(r, 3)) for x, y, r in (semantic_obstacles or ()))
         reuse_astar = (
             self._astar_cache is not None
             and self._astar_cache[0] is not None
@@ -2534,6 +2537,7 @@ class ProposedRecoveryPlanner:
             and len(waypoint_stack) == self._astar_plan_wp_len
             and allow_shortcuts == self._astar_plan_shortcuts
             and has_confirmed_dyn == self._astar_plan_has_dyn
+            and obstacles_key == getattr(self, '_astar_obstacles_key', ())
         )
         if reuse_astar:
             path_ij, chosen_idx = cast(_AstarResult, self._astar_cache)
@@ -2643,6 +2647,7 @@ class ProposedRecoveryPlanner:
                         hard_blocked, soft_cost = hard_tight, soft_tight
                         self.last_used_tight_pass = True
                 self.last_astar_expansions = 0
+            self._astar_obstacles_key = obstacles_key
             self._astar_cache = (path_ij, chosen_idx)
             self._astar_cache_maps = (hard_blocked, soft_cost)
             self._astar_cache_tight = self.last_used_tight_pass

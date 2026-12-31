@@ -1,0 +1,331 @@
+"""Local box detector, using synthetic heatmaps and the measured calibration."""
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from disaster_recovery.low_box_detector import FloorEdges, prepare_rgb
+
+PARAMS = Path(__file__).resolve().parents[1] / 'config' / 'onboard_yolo_params.yaml'
+BLANK = np.zeros((640, 480, 3), dtype=np.uint8)
+
+
+def test_preprocessing_is_rgb_float32_and_keeps_full_portrait():
+    frame = BLANK.copy()
+    frame[:, :240, 2] = 255
+    frame[:, 240:, 0] = 255
+    x = prepare_rgb(frame)
+    assert x.shape == (1, 3, 256, 192) and x.flags.c_contiguous and x.dtype == np.float32
+    np.testing.assert_allclose(x[0, :, 0, 0], [1., 0., 0.])
+    np.testing.assert_allclose(x[0, :, -1, -1], [0., 0., 1.])
+
+
+def test_ground_contact_and_orientation():
+    edges = FloorEdges(PARAMS)
+    response = np.zeros((32, 24), dtype=np.float32)
+    response[11:18, 5:12] = .95
+    (x, left, right, score, clipped), = edges.decode(BLANK, response)
+    assert .53 < x < .65 and left > .12 and abs(right) < .04
+    assert .93 < score <= 1 and clipped is False
+
+
+def test_tiny_high_confidence_box_at_distance_and_weak_isolated_pixel():
+    edges = FloorEdges(PARAMS)
+    mask = np.zeros((32, 24), dtype=np.float32)
+    mask[14:16, 9:14] = .91
+    mask[21, 20] = .99
+    (x, left, right, _, _), = edges.decode(BLANK, mask)
+    assert .80 < x < 1.16 and left > 0 > right
+    assert edges.decode(BLANK, mask*.7) == []
+
+
+def test_lower_edge_is_a_brake_only_when_clipped_and_horizon_is_ignored():
+    edges = FloorEdges(PARAMS)
+    mask = np.zeros((32, 24), dtype=np.float32)
+    mask[2:8, 4:16] = .90
+    assert edges.decode(BLANK, mask) == []
+    mask[16:, 3:21] = .92
+    row, = edges.decode(BLANK, mask)
+    assert row[-1] is True and .14 < row[0] < .23
+    mask[0, 0] = np.nan
+    with pytest.raises(ValueError):
+        edges.decode(BLANK, mask)
+
+
+def test_floor_edge_refinement_uses_broad_boundary_not_a_single_vertical_stripe():
+    edges = FloorEdges(PARAMS)
+    image = BLANK.copy()
+    image[266:361, 100:380] = 210
+    image[:, 204:222] = 255
+    mask = np.zeros((32, 24), dtype=np.float32)
+    mask[13:17, 5:19] = .96
+    row, = edges.decode(image, mask)
+    assert .54 < row[0] < .61
+
+
+def test_sparse_diagonal_wall_junction_cannot_claim_a_box():
+    mask = np.zeros((32, 24), dtype=np.float32)
+    for i in range(7):
+        mask[13+i, i:i+4] = .97
+    assert not FloorEdges(PARAMS).decode(BLANK, mask)
+
+
+def test_fuzzy_medium_confidence_patch_is_not_a_box():
+    mask = np.zeros((32, 24), dtype=np.float32)
+    mask[12:19, 8:16] = .72
+    assert not FloorEdges(PARAMS).decode(BLANK, mask)
+
+
+def test_pi_arm_sigmoid_single_float_error_tolerance_only():
+    edges = FloorEdges(PARAMS)
+    heat = np.zeros((32, 24), dtype=np.float32)
+    heat[10:19, 8:16] = np.nextafter(np.float32(1.), np.float32(2.))
+    heat[0, 0] = -5.9604645e-8
+    obj, = edges.decode(BLANK, heat)
+    assert obj[3] == 1.
+    heat[0, 0] = -1.e-4
+    with pytest.raises(ValueError):
+        edges.decode(BLANK, heat)
+
+
+def test_clipped_side_wall_requires_stronger_support_than_an_in_path_or_near_box():
+    edges = FloorEdges(PARAMS)
+    response = np.zeros((32, 24), dtype=np.float32)
+    response[13:18, :5] = .87
+    response[15, 2] = .98
+    assert not edges.decode(BLANK, response)
+    assert len(edges.decode(BLANK, np.roll(response, 10, axis=1))) == 1
+    # A close face at the same physical width covers more columns.
+    near = np.zeros_like(response)
+    near[18:27, :12] = .87
+    near[19, 2] = .98
+    assert len(edges.decode(BLANK, near)) == 1
+    response[13:18, :5] = .97
+    assert len(edges.decode(BLANK, response)) == 1
+
+
+def test_floor_continuity_needs_a_short_uninterrupted_history_and_never_vetoes_a_new_object():
+    from disaster_recovery.low_box_detector import CropEvidence
+    gate = CropEvidence()
+    view = prepare_rgb(BLANK)
+    crop = [[.169, .077, -.069, .95, True]]
+    assert gate.filter(view, 1., crop) == crop
+    for i in range(1, 22):
+        gate.filter(view, 1.+.05*i, [])
+    assert gate.filter(view, 2.10, crop) == [] and gate.uncertain
+    # No usable earlier contact. A newly inserted packet must brake on the first exposure.
+    new = view.copy()
+    new[:, :, 138:, 8:176] = .55
+    assert gate.filter(new, 2.15, crop) == crop and not gate.uncertain
+    for i in range(30):
+        assert gate.filter(new, 2.20+.05*i, crop) == crop
+    assert gate.filter(view, 4.1, crop) == crop
+    assert gate.filter(view, .3, crop) == crop
+
+
+def test_approaching_a_visible_box_preserves_the_crop_without_a_sudden_change():
+    from disaster_recovery.low_box_detector import CropEvidence
+    gate = CropEvidence()
+    view = prepare_rgb(BLANK)
+    visible = [[.35, .09, -.1, .895, False]]
+    crop = [[.169, .077, -.069, .95, True]]
+    for i in range(12):
+        gate.filter(view, i*.05, [])
+    assert gate.filter(view, .6, visible) == visible
+    gate.filter(view, .65, [])
+    assert gate.filter(view, .7, crop) == crop
+    assert not gate.uncertain
+
+
+def test_near_recheck_only_on_start_or_new_foreground_and_confirmed_while_backing():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    plain = prepare_rgb(BLANK)
+    changed = plain.copy()
+    changed[:, :, 140:, :] = .25
+    crop = [[.17, .09, -.06, .92, True]]
+    seen = [[.21, .08, -.06, .90, False]]
+    calls = []
+
+    def check():
+        calls.append(True)
+        return crop if len(calls) < 4 else seen
+
+    for n in range(8):
+        assert not state.filter(plain, 1.+n*.05, [], lambda: [])
+    assert not state.filter(plain, 1.4, [], check) and not calls
+    assert state.filter(changed, 1.45, [], check) == crop
+    assert state.filter(changed, 1.50, [], check) == crop
+    assert state.filter(changed, 1.60, [], check) == crop
+    assert state.filter(changed, 1.65, [], check) == seen
+    assert state.filter(changed, 1.70, seen, check) == seen and len(calls) == 4
+    assert state.filter(plain, 2.5, [], lambda: seen) == seen
+
+
+def test_near_recheck_cannot_set_a_location_from_changes_alone_or_from_far_away():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    view = prepare_rgb(BLANK)
+    far = [.50, .10, -.08, .96, False]
+    weak = [.19, .15, -.06, .85, False]
+    side = [.24, .19, .11, .97, True]
+    assert state.filter(view, 1., [], lambda: [far, weak, side]) == []
+    assert state.filter(view, 1.1, [far], lambda: []) == [far]
+    for n in range(2, 6):
+        state.filter(view, 1.+n*.1, [])
+    # Large uniform exposure changes cannot create an obstacle through this path.
+    assert not state.filter(view+.30, 1.60, [], lambda: pytest.fail("uniform change"))
+
+
+def test_confirmed_near_crop_rechecks_while_its_foot_is_hidden_then_visible_on_reverse():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    view = prepare_rgb(BLANK)
+    crop = [[.17, .09, -.06, .92, True]]
+    reveal = [[.21, .08, -.06, .90, False]]
+    for i in range(2):
+        assert state.filter(view, 1.+.05*i, [], lambda: crop) == crop
+    for i in range(2, 140):
+        assert not state.filter(view, 1.+.05*i, [], lambda: [])
+    assert state.filter(view, 8., [], lambda: crop) == crop
+    assert state.filter(view, 8.05, [], lambda: reveal) == reveal
+    assert state.filter(view, 8.10, [], lambda: reveal) == reveal
+    for i in range(3, 12):
+        state.filter(view, 8.+.05*i, [], lambda: [])
+    assert not state.filter(view, 8.6, [], lambda: pytest.fail("old confirmed crop"))
+
+
+def test_isolated_recheck_cannot_prime_a_later_crop():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    view = prepare_rgb(BLANK)
+    crop = [[.17, .09, -.06, .92, True]]
+    assert state.filter(view, .5, [], lambda: crop) == crop
+    for i in range(1, 15):
+        state.filter(view, .5+.05*i, [], lambda: [])
+    assert not state.filter(view, 1.25, [], lambda: pytest.fail("isolated crop primed"))
+
+
+def test_periodic_probe_rescues_an_approach_without_a_large_brightness_change():
+    from disaster_recovery.low_box_detector import CentreProbe
+    probe = CentreProbe()
+    obj = [.39, .09, -.08, .91, False]
+    closer = [.36, .09, -.09, .89, False]
+    assert not probe.check(1., [], lambda: [obj])
+    assert probe.check(1.05, [], lambda: [closer]) == [closer]
+    assert probe.check(1.10, [], lambda: [closer]) == [closer]
+    assert probe.check(1.15, [obj], lambda: pytest.fail('primary already sees a box')) == [obj]
+    assert not probe.check(1.2, [], lambda: pytest.fail('repeat after primary'))
+    assert not probe.check(1.4, [], lambda: [closer])
+    assert not probe.check(1.8, [], lambda: [closer])
+    assert not probe.check(.6, [], lambda: [closer])
+
+
+def test_periodic_probe_is_sparse_and_never_anchors_unrelated_or_clipped_masks():
+    from disaster_recovery.low_box_detector import CentreProbe
+    probe = CentreProbe()
+    calls = []
+    def check():
+        calls.append(True)
+        return [[.22, .135, -.02, .94, False], [.20, .081, -.081, .94, True],
+                [.21, .067, -.067, .96, False], [.25, .10, -.12, .85, False]]
+    for i in range(20):
+        assert not probe.check(i*.05, [], check)
+    assert len(calls) == 4
+    assert not probe.check(1.0, [], lambda: [[.35, .12, -.12, .94, False]])
+    assert not probe.check(1.05, [], lambda: [[.20, .12, -.12, .94, False]])
+    probe.pause(1.1)
+    assert not probe.check(1.15, [], lambda: pytest.fail('independent near check in progress'))
+
+
+def test_static_floor_at_start_is_not_a_confirmed_secondary_crop():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    view = prepare_rgb(BLANK)
+    weak = [[.169, .077, -.038, .879, True]]
+    strong = [[.169, .077, -.052, .923, True]]
+    for n in range(3):
+        assert state.filter(view, 1.+.05*n, [], lambda: weak) == []
+        assert state.uncertain
+    assert state.filter(view, 2., [], lambda: strong) == strong
+    assert state.filter(view, 2.05, [], lambda: weak) == weak
+    assert state.filter(view, 3., weak, lambda: []) == weak
+
+
+def test_changed_foreground_uses_first_secondary_mask_without_waiting_for_a_pair():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    view = prepare_rgb(BLANK)
+    weak = [[.169, .077, -.038, .879, True]]
+    for i in range(8):
+        state.filter(view, i*.05, [], lambda: [])
+    new = view.copy()
+    new[:, :, 140:, :] = .30
+    assert state.filter(new, .40, [], lambda: weak) == weak
+    assert not state.uncertain
+
+
+def test_periodic_probe_never_adds_a_second_face_over_a_known_box_or_during_brief_gaps():
+    from disaster_recovery.low_box_detector import CentreProbe
+    probe = CentreProbe()
+    far = [[.60, .14, -.05, .92, False]]
+    near = [[.22, .08, -.08, .96, False]]
+    assert not probe.check(1., [], lambda: near)
+    assert probe.check(1.05, far, lambda: near) == far
+    for k in range(1, 11):
+        assert not probe.check(1.05+k*.05, [], lambda: pytest.fail('face still recent'))
+    assert not probe.check(1.65, [], lambda: near)
+    assert probe.check(1.70, [], lambda: near) == near
+
+
+def test_floor_light_patch_and_lopsided_mask_cannot_claim_centre():
+    from disaster_recovery.low_box_detector import CentreProbe
+    for face in ([.27, .074, -.082, .895, False], [.337, .15, -.063, .94, False]):
+        probe = CentreProbe()
+        for n in range(10):
+            assert not probe.check(.05*n, [], lambda: [face])
+
+
+@pytest.mark.parametrize('with_near', [True, False])
+def test_local_pair_is_optional_and_only_streaming_uses_the_near_mask(tmp_path, monkeypatch, with_near):
+    import sys
+    from types import SimpleNamespace
+    from disaster_recovery.low_box_detector import BoxDetector
+
+    path = tmp_path/'boxes.onnx'
+    path.touch()
+    if with_near:
+        path.with_suffix('.near.onnx').touch()
+    calls = []
+
+    class Session:
+        def __init__(self, name, config, providers):
+            assert providers == ['CPUExecutionProvider']
+            assert config.intra_op_num_threads == config.inter_op_num_threads == 1
+            self.near = '.near.' in name
+            self.name = 'check' if self.near else 'primary'
+
+        def get_inputs(self):
+            return [SimpleNamespace(name=self.name, shape=[1, 3, 256, 192], type='tensor(float)')]
+
+        def get_outputs(self):
+            return [SimpleNamespace(shape=[1, 1, 32, 24], type='tensor(float)')]
+
+        def run(self, _, feeds):
+            assert list(feeds) == [self.name]
+            calls.append((self.name, feeds[self.name]))
+            out = np.zeros((1, 1, 32, 24), dtype=np.float32)
+            if self.near:
+                out[0, 0, 20:, 2:22] = .95
+            return [out]
+
+    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(
+        InferenceSession=Session,
+        SessionOptions=lambda: SimpleNamespace(add_session_config_entry=lambda *args: None)))
+    detector = BoxDetector(path, PARAMS)
+    assert detector.detect(BLANK) == [] and len(calls) == 1
+    result = detector.detect_camera(np.zeros((480, 640, 3), np.uint8), stamp=1.)
+    assert bool(result) == with_near
+    assert detector.evidence.rechecked == with_near
+    if with_near:
+        assert result[0][4] and calls[2][1] is calls[1][1]

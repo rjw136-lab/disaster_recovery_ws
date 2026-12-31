@@ -145,6 +145,7 @@ audio_capture_node:
 
 stream_gate_node:
   ros__parameters:
+    camera_forward_hz: 0.0             # 0 keeps every frame while the gate is open
     camera_in_topic: "/robot_local/camera/image_raw/compressed"
     camera_out_topic: "/camera/image_raw/compressed"
     audio_in_topic: "/robot_local/audio/raw"

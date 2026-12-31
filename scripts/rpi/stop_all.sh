@@ -3,7 +3,7 @@ trap '' INT HUP PIPE
 # 첫 대기 중 Ctrl+C를 누르거나 SSH가 끊겨도 구동부까지 끄고 로그를 옮겨야 한다.
 # 켜는 프로그램(start_all.sh, start.py 등)도 함께 끈다. 켜는 중이면 이 스크립트가 끝난 뒤에 로봇을 켤 수 있다 (#124)
 # start.py --status도 아래 두 목록을 읽는다
-NODES='camera_node|camera_ros|recovery_controller|aruco_docking|aruco_detector|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|lib/disaster_recovery/dds_history([[:space:]]|$)|stream_gate_node|onboard_yolo_ncnn_node|start_(all|camera|audio|aruco)\.sh|[ /]start\.py'
+NODES='camera_node|camera_ros|recovery_controller|aruco_docking|aruco_detector|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|lib/disaster_recovery/dds_history([[:space:]]|$)|stream_gate_node|onboard_yolo_ncnn_node|low_box_node|start_(all|camera|audio|aruco)\.sh|[ /]start\.py'
 BASE='robot\.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher'
 
 # 첫 글자를 [ ]로 감싸면 뜻은 같지만, 이 목록이 적힌 pkill과 pgrep 자신은 걸리지 않는다.

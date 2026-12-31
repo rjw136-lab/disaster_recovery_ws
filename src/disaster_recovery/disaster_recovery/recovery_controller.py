@@ -92,6 +92,7 @@ from disaster_recovery.scan_matching import (
 )
 from disaster_recovery.crossing_lane_scheduler import CrossingDecision, CrossingLaneScheduler
 from disaster_recovery.return_clearance import ReturnClearance
+from disaster_recovery.low_box_memory import LowBoxMemory
 from disaster_recovery.safe_interval_planner import HALF_TRACK_M, SafeIntervalDriver, on_known_wall
 
 # Other code imports these from here (pinned by test_recovery_controller_api.py), wherever they are defined.
@@ -429,6 +430,7 @@ class RecoveryController(Node):
             self.td3_policy = None
 
         self._return_clearance = None
+        self._low_boxes = LowBoxMemory() if self.physical_robot else None
         if self.physical_robot:
             # The axle turns with both body circles. Plan around their full sweep before the tight pass.
             self.local_grid_inflation_m = max(
@@ -702,6 +704,10 @@ class RecoveryController(Node):
         self.sub_reset_episode = self.create_subscription(
             Bool, '/recovery/reset_episode', self.cb_reset_episode, reliable_qos
         )
+        if self._low_boxes is not None:
+            self.sub_low_boxes = self.create_subscription(
+                String, '/robot_local/low_boxes', self.cb_low_boxes, sensor_qos
+            )
         self.sub_semantic_cached = self.create_subscription(
             String, '/semantic_map/cached_objects', self.cb_semantic_cached_objects, reliable_qos
         )
@@ -721,6 +727,38 @@ class RecoveryController(Node):
     # -----------------------------------------------------------------------------
     # Callbacks
     # -----------------------------------------------------------------------------
+    def cb_low_boxes(self, msg: String):
+        """A local detector reports the front edge at exposure time, never a laser return."""
+        if self._low_boxes is None:
+            return
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if not self._low_boxes.observe(msg.data, now, self._odom_history):
+            return
+        # A frame arriving just after a 10 Hz tick can otherwise cost another
+        # 100 ms. Only cancel a forward return. The planner owns every restart.
+        guard = self._return_clearance
+        if guard is not None and self.last_cmd_v > 0. and self.state in (
+            SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
+            SystemState.BACKTRACKING_HYBRID, SystemState.LOCAL_TD3_AVOIDANCE,
+        ):
+            pose = (self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta)
+            if self._low_boxes.front_limit(now, pose, guard.front + guard.radius) == 0.:
+                self.stop_robot()
+
+    def _box_geometry(self):
+        """Short-lived discs for A*/CBF in the corrected frame, edges for sector clearances in body axes."""
+        boxes = getattr(self, '_low_boxes', None)
+        if boxes is None:
+            return [], None
+        local = boxes.discs((self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta))
+        if not local:
+            return [], None
+        c, s = math.cos(self.current_theta), math.sin(self.current_theta)
+        world = [(self.current_x + c*x - s*y, self.current_y + s*x + c*y, r) for x, y, r in local]
+        a = np.arange(24) * (math.pi / 12.)
+        ring = np.column_stack((np.cos(a), np.sin(a)))
+        return world, np.concatenate([r*ring + (x, y) for x, y, r in local])
+
     def cb_semantic_cached_objects(self, msg: String):
         """Cache verified permanent semantic objects (transformed into ICP-corrected frame) across comm loss."""
         if not msg.data:
@@ -997,6 +1035,10 @@ class RecoveryController(Node):
             self.latest_cbf_result = res
             return res.v, res.w
         ch1_obs, ch2_haz = self.semantic_cache.get_cbf_channel_tuples()
+        if getattr(self, '_low_boxes', None) is not None:
+            discs, _ = self._box_geometry()
+            if discs:
+                ch1_obs = list(ch1_obs) + discs
         has_ranges = bool(self.latest_raw_ranges)
         res = self.cbf_shield.filter(
             v_nom=float(v_nom),
@@ -1101,6 +1143,8 @@ class RecoveryController(Node):
         """Unified inter-trial / link-restore runtime state reset helper."""
         if getattr(self, "_return_clearance", None) is not None:
             self._return_clearance.reset()
+        if getattr(self, '_low_boxes', None) is not None:
+            self._low_boxes.reset()
         self.cancel_aruco_docking()
         self.stop_robot()
         get_clock_fn = getattr(self, "get_clock", None)
@@ -1598,6 +1642,8 @@ class RecoveryController(Node):
             loc.start_from(now[1:], (x, y, th), now[0])
         else:
             loc.rebase(last[1:], now[1:])
+        if getattr(self, '_low_boxes', None) is not None:
+            self._low_boxes.reset()
         self._odom_history.clear()      # nothing may be interpolated across the jump
         self._odom_history.append(now)
         self.get_logger().warn(
@@ -1615,6 +1661,8 @@ class RecoveryController(Node):
         t = float(stamp.sec) + float(stamp.nanosec) * 1e-9
         if history and t < history[-1][0]:      # a clock that started again: another drive, maybe another origin
             history.clear()
+            if getattr(self, '_low_boxes', None) is not None:
+                self._low_boxes.reset()
         elif history and t == history[-1][0]:
             history.pop()
         history.append((t, *pose))
@@ -2167,6 +2215,9 @@ class RecoveryController(Node):
         handled by the sections after it in the same tick; a section that returns True ends the tick."""
         now = self.get_clock().now()
         loc = getattr(self, "_route_localizer", None)
+        if getattr(self, '_low_boxes', None) is not None:
+            self._low_boxes.prune(now.nanoseconds * 1e-9, (self.raw_odom_x, self.raw_odom_y),
+                                  self.state not in (SystemState.INIT, SystemState.NORMAL_TELEOP))
         hold = self._route_hold(now.nanoseconds * 1e-9) if loc is not None else ''
         if hold and loc is not None:
             self.stop_robot()  # cancel even a command accepted for this tick
@@ -2471,6 +2522,19 @@ class RecoveryController(Node):
         if guard.blocked:
             return True
         distance = self.start_pose.distance_to(self.current_x, self.current_y)
+        if getattr(self, '_low_boxes', None) is not None:
+            discs, _ = self._box_geometry()
+            obstructed = False
+            if discs and distance > self.wp_reach_radius and not getattr(self.crossing_scheduler, 'active', False):
+                ux, uy = (self.start_pose.x-self.current_x)/distance, (self.start_pose.y-self.current_y)/distance
+                for x, y, r in discs:
+                    dx, dy = x-self.current_x, y-self.current_y
+                    if (0 < dx*ux + dy*uy < min(1.45, distance+r)
+                            and abs(dy*ux - dx*uy) < r + guard.radius):
+                        obstructed = True
+                        break
+            if guard.camera_stalled(now_sec, distance, obstructed, self.unstuck_window_sec):
+                return True
         if (distance > self.shortcut_rejoin_dist_m or distance <= self.wp_reach_radius
                 or getattr(self.crossing_scheduler, "active", False)):
             guard.restart_progress()
@@ -2530,7 +2594,7 @@ class RecoveryController(Node):
             if self._return_stalled(now_sec):
                 self.stop_robot()
                 self._planner_waits()
-                self.get_logger().warn("RETURN_BLOCKED: no progress near home, awaiting operator handover",
+                self.get_logger().warn("RETURN_BLOCKED: no progress past obstacle, awaiting operator handover",
                                        throttle_duration_sec=5.0)
                 return True
             if self.enable_semantic_astar_cost:
@@ -2554,6 +2618,11 @@ class RecoveryController(Node):
             near_pts = self.latest_scan_pts if self.latest_scan_pts is not None else getattr(
                 self, "_sparse_scan_pts", None
             )
+            if getattr(self, '_low_boxes', None) is not None:
+                discs, edges = self._box_geometry()
+                if discs:
+                    astar_sem_obs = list(astar_sem_obs or ()) + discs
+                    near_pts = edges if near_pts is None else np.vstack((near_pts, edges))
             status_tag, v_cmd, w_cmd, subgoal_xy = self.local_planner.step(
                 rx=self.current_x,
                 ry=self.current_y,
@@ -3868,6 +3937,9 @@ class RecoveryController(Node):
                 pose = (self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta)
                 points, _, lidar = self._map_scan()
                 limit = clearance.limit(points, pose, SCAN_STALE_TIMEOUT_S + 0.20, lidar)
+                if getattr(self, '_low_boxes', None) is not None:
+                    limit = min(limit, self._low_boxes.front_limit(
+                        self.get_clock().now().nanoseconds * 1e-9, pose, clearance.front + clearance.radius))
                 # At 5 Hz a newly inserted obstacle can stay unseen for 20 mm even at 0.10 m/s.
                 if (self.start_pose is not None and not str(self.fault_reason).startswith("GAS_")
                         and self.start_pose.distance_to(self.current_x, self.current_y) <= self.shortcut_rejoin_dist_m):

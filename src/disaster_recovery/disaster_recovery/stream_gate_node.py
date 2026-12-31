@@ -21,6 +21,7 @@ from std_msgs.msg import Header, String, UInt8MultiArray
 from disaster_recovery.stream_gate_core import StreamGateCore
 
 PARAM_DEFAULTS: Dict[str, Any] = {
+    'camera_forward_hz': 0.0,
     'camera_in_topic': '/robot_local/camera/image_raw/compressed',
     'camera_out_topic': '/camera/image_raw/compressed',
     'audio_in_topic': '/robot_local/audio/raw',
@@ -53,6 +54,7 @@ class StreamGateNode(Node):
             require_first_heartbeat=bool(p['require_first_heartbeat']),
             force_active=bool(p['force_active']),
             start_s=now,
+            camera_forward_hz=float(p['camera_forward_hz']),
         )
         self._last_blocked: Optional[bool] = None
 
@@ -122,8 +124,9 @@ class StreamGateNode(Node):
         self._log_transition(blocked)
 
     def _cb_camera(self, raw_msg: bytes) -> None:
-        forward = self._core.on_message('camera', len(raw_msg), self._now())
-        self._log_transition(not forward)
+        now = self._now()
+        forward = self._core.on_message('camera', len(raw_msg), now)
+        self._log_transition(self._core.is_blocked(now))
         if forward:
             self._pub_camera.publish(raw_msg)
 

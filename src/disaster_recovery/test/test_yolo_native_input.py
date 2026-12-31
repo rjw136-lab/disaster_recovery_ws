@@ -83,3 +83,28 @@ def test_probe_checks_top_padding_as_well_as_side_padding(monkeypatch):
     monkeypatch.setitem(sys.modules, 'disaster_recovery._yolo_input', SimpleNamespace(pack=broken_top))
     with pytest.warns(RuntimeWarning, match='NumPy'):
         assert rt.select_preprocessor(True) is rt.preprocess
+
+
+def test_box_pack_matches_rotated_opencv_area_including_odd_weights():
+    from disaster_recovery.low_box_detector import prepare_rgb
+    pack = extension().pack_box
+    rng = np.random.default_rng(594)
+    ramp = np.arange(640*480*3, dtype=np.uint8).reshape((480, 640, 3))
+    for img in (ramp, 255-ramp, rng.integers(0, 256, ramp.shape, np.uint8),
+                np.zeros_like(ramp), np.full_like(ramp, 255)):
+        expected = prepare_rgb(np.rot90(img))
+        assert pack(img) == expected.tobytes()
+    for bad in (ramp[:300], ramp[:, ::-1], ramp[:, :, 1], ramp.astype(np.int8)):
+        with pytest.raises((BufferError, TypeError, ValueError)):
+            pack(bad)
+
+
+def test_box_pack_probes_before_selecting_optional_module(monkeypatch):
+    from disaster_recovery import low_box_detector as box
+    from types import SimpleNamespace
+    assert box.camera_packer() is extension().pack_box
+    broken = SimpleNamespace(pack_box=lambda image: bytearray(256*192*3*4))
+    monkeypatch.setitem(sys.modules, 'disaster_recovery._yolo_input', broken)
+    assert box.camera_packer() is None
+    monkeypatch.setitem(sys.modules, 'disaster_recovery._yolo_input', None)
+    assert box.camera_packer() is None

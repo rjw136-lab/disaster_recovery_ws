@@ -23,6 +23,8 @@ class ReturnClearance:
     def reset(self) -> None:
         self.face = None
         self.blocked = False
+        self.camera_best = math.inf
+        self.camera_since = self.camera_last = -math.inf
         self.restart_progress()
 
     def restart_progress(self) -> None:
@@ -50,6 +52,22 @@ class ReturnClearance:
         if distance <= self.best - 1.5 * self.resolution:
             self.best, self.since = distance, now
         self.blocked = now - self.since >= max(36., 8 * window) and now - self.near_since >= 2.
+        return self.blocked
+
+    def camera_stalled(self, now, distance, along_route, window):
+        """Bound repeated escapes while a box blocks the direct return corridor."""
+        if not along_route or now < self.camera_last or now - self.camera_last > 2.:
+            self.camera_best = math.inf
+        self.camera_last = now
+        if not along_route:
+            return False
+        if distance <= self.camera_best - 1.5 * self.resolution:
+            self.camera_best, self.camera_since = distance, now
+        elapsed = now - self.camera_since
+        # As for laser-only blockage, allow the planner the full detour window.
+        # Stop earlier if escape keeps backing well beyond the previous approach.
+        if elapsed >= max(36., 8 * window) or (elapsed >= window and distance - self.camera_best > .30):
+            self.blocked = True
         return self.blocked
 
     def _ahead(self, points: np.ndarray) -> np.ndarray:

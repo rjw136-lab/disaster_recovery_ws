@@ -12,7 +12,7 @@ FILE = Path(__file__).resolve().parents[1] / 'launch' / 'robot_onboard_real.laun
 
 
 def prefixes(monkeypatch: pytest.MonkeyPatch, cores: Set[int], yolo: str,
-             native: str = 'false', env=None) -> List[str]:
+             native: str = 'false', env=None, box=False, details=None) -> List[str]:
     """What stands before the commands of the controller and of the YOLO node on a computer with these cores."""
     monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: cores, raising=False)
     spec = importlib.util.spec_from_file_location('onboard_launch', FILE)
@@ -24,6 +24,8 @@ def prefixes(monkeypatch: pytest.MonkeyPatch, cores: Set[int], yolo: str,
     context.launch_configurations['enable_onboard_yolo'] = yolo
     if native == 'true':
         context.launch_configurations['onboard_yolo_native'] = native
+    if box:
+        context.launch_configurations['low_box_model'] = 'private.onnx'
     nodes: List[Any] = []
     for entity in module.generate_launch_description().entities:
         if isinstance(entity, launch.actions.DeclareLaunchArgument):
@@ -41,6 +43,8 @@ def prefixes(monkeypatch: pytest.MonkeyPatch, cores: Set[int], yolo: str,
                 name_key = launch.utilities.perform_substitutions(context, key)
                 env[name_key] = launch.utilities.perform_substitutions(context, value)
         found[name] = ''.join(part.perform(context) for part in node.process_description.prefix or [])
+    if details is not None:
+        details.update(found)
     return [found['recovery_controller'], found['onboard_yolo_ncnn_node']]
 
 
@@ -68,3 +72,15 @@ def test_launch_default_overrides_inherited_native_selector(monkeypatch):
     env = dict(os.environ)
     prefixes(monkeypatch, {0, 1, 2, 3}, 'true', env=env)
     assert env['TB3_YOLO_NATIVE'] == '0'
+
+
+def test_dual_detector_profile_prioritizes_recovery_on_four_cores(monkeypatch):
+    env, details = {}, {}
+    controller, yolo = prefixes(monkeypatch, set(range(4)), 'true', env=env, box=True, details=details)
+    assert controller == 'env OPENBLAS_NUM_THREADS=1 taskset -c 2'
+    assert yolo == "env GOMP_CPU_AFFINITY='2 3' nice -n 17"
+    assert env == {'TB3_YOLO_NATIVE': '1', 'OMP_WAIT_POLICY': 'PASSIVE'}
+    assert 'taskset -c 1' in details['low_box_node']
+    assert details['stream_gate_node'] == 'taskset -c 0'
+    assert prefixes(monkeypatch, set(range(8)), 'true', box=True, details=details) == ['', '']
+    assert not details['stream_gate_node'] and not details['low_box_node']

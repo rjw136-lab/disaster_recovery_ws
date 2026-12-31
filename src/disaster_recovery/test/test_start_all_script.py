@@ -58,7 +58,13 @@ sleep() {
     command sleep "$POWER_OFF_S"
 }
 [ -z "$FAILS" ] || eval "$FAILS() { return 1; }; export -f $FAILS"
-export -f ros2 pkill pgrep timeout loginctl sudo sleep
+taskset() {
+    if [ "$1" = -pc ]; then echo "pid $2's current affinity list: 0-3"; return; fi
+    echo "$*" >> "$MARKS/cpu-pins"
+    shift 2
+    "$@"
+}
+export -f taskset ros2 pkill pgrep timeout loginctl sudo sleep
 read -ra ARGS <<< "$TEST_LAUNCH_ARGS"
 exec bash "$MARKS/scripts/rpi/start_all.sh" "${ARGS[@]}"
 """
@@ -390,3 +396,21 @@ def test_lds01_only_enrolled_device(tmp_path):
     device.write_text(path + "\n")
     assert run().stdout.strip() == f"{overlay}:/opt/ros/humble {path}"
     assert run("LDS-02").stdout.strip() == "/opt/ros/humble"
+
+
+@pytest.mark.parametrize('tunnel,forward,off_interval', [('1', '10.0', '100000us'), ('0', '15.0', '66666us')])
+@pytest.mark.parametrize('args,enabled', [('', True), ('--no-onboard-yolo', False), ('--baseline', False)])
+def test_local_box_inference_has_own_camera_rate_and_opt_out(tmp_path, args, enabled, tunnel, forward, off_interval):
+    model = tmp_path / 'local.onnx'
+    model.write_bytes(b'only a path for the stand-in')
+    with _running(tmp_path, TEST_LAUNCH_ARGS=args, ROS_TAILSCALE=tunnel, TB3_LOW_BOX_MODEL=str(model)) as (_, _, folder):
+        assert _nodes_run(folder)
+        launch = (folder / 'disaster.args').read_text().splitlines()
+        assert (f'low_box_model:={model}' in launch) == enabled
+        assert (f'camera_forward_hz:={forward}' in launch) == enabled
+        log = (folder / 'start_all.log').read_text(encoding='utf-8')
+        assert ('50000us' if enabled else off_interval) in log
+        pin = folder / 'cpu-pins'
+        assert pin.exists() == enabled
+        if enabled:
+            assert pin.read_text().startswith('-c 0 ros2 run camera_ros camera_node ')

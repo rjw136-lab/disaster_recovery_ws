@@ -25,7 +25,7 @@ if [ "${ROS_TAILSCALE:-}" = "1" ]; then
 fi
 
 # 기존 프로세스 정리
-pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|lib/disaster_recovery/dds_history([[:space:]]|$)|stream_gate_node|onboard_yolo_ncnn_node' 2>/dev/null || true
+pkill -f 'camera_node|camera_ros|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|recovery_controller|aruco_docking|cmd_vel_watchdog|robot_onboard|audio_capture_node|gas_sensor_node|blackbox_recorder|lib/disaster_recovery/dds_history([[:space:]]|$)|stream_gate_node|onboard_yolo_ncnn_node|low_box_node' 2>/dev/null || true
 sleep 1
 # camera_ros 0.7.0은 SIGTERM을 받으면 자주 멈춘 채 카메라를 놓지 않아, 다음 시작 때 카메라가 켜지지 않는다 (#123)
 pkill -9 -x camera_node 2>/dev/null || true
@@ -133,16 +133,29 @@ done
 
 echo "  📷 [2/3] 라즈베리파이 카메라 노드 구동 중 (camera_ros, 640x480, Full-FOV 1640:1232)..."
 # 노출 상한: AeExposureMode:=1(ExposureShort). ExposureTime은 선언 범위 {75}..{0}로 거부된다.
-# Tailscale(핫스팟 등 원격 링크)에서는 대역폭 절약을 위해 10 FPS, JPEG q=40
+# 모델이 있는 실물 프로필에서만 저상 상자 검출을 켠다. 빈 환경변수로도 끌 수 있다.
+LOW_BOX_MODEL="${TB3_LOW_BOX_MODEL-$HOME/models/tb3_low_box.onnx}"
+if [ ! -s "$LOW_BOX_MODEL" ]; then LOW_BOX_MODEL=""; fi
+for arg in "$@"; do
+    case "$arg" in --baseline|--no-onboard-yolo) LOW_BOX_MODEL="" ;; esac
+done
+# Pi에서는 검출용 최신 영상을 처리하고 호스트 송신률과 JPEG 품질은 링크별로 유지한다.
 CAM_FRAME_US=66666
 CAM_JPEG_QUALITY=70
+CAM_FORWARD_HZ=15.0
 if [ "${ROS_TAILSCALE:-}" = "1" ]; then
     CAM_FRAME_US=100000
     CAM_JPEG_QUALITY=40
+    CAM_FORWARD_HZ=10.0
 fi
+if [ -n "$LOW_BOX_MODEL" ]; then CAM_FRAME_US=50000; fi
 echo "  📷 카메라 전송 설정: 프레임 간격 ${CAM_FRAME_US}us, JPEG q=${CAM_JPEG_QUALITY}"
 # 영상 시각: 드라이버의 센서 시각은 켜 둔 시간당 33 ms씩 밀려 13시간쯤 뒤 온보드 YOLO가 영상을 모두 버린다 (#120)
-ros2 run camera_ros camera_node --ros-args \
+CAMERA_PREFIX=()
+if [[ -n "$LOW_BOX_MODEL" && "$(LC_ALL=C taskset -pc $$ 2>/dev/null)" == *": 0-3" ]]; then
+    CAMERA_PREFIX=(taskset -c 0)
+fi
+"${CAMERA_PREFIX[@]}" ros2 run camera_ros camera_node --ros-args \
     -p width:=640 \
     -p height:=480 \
     -p format:=BGR888 \
@@ -243,6 +256,11 @@ if [ "${ONBOARD_YOLO_FLAG}" = true ] && [ "${LAUNCH_FILE}" = "robot_onboard_real
     if [ -n "${ONBOARD_MODEL_DIR}" ]; then
         LAUNCH_ARGS+=("onboard_yolo_model_dir:=${ONBOARD_MODEL_DIR}")
     fi
+fi
+
+if [ -n "$LOW_BOX_MODEL" ]; then
+    LAUNCH_ARGS+=("low_box_model:=$LOW_BOX_MODEL" "camera_forward_hz:=$CAM_FORWARD_HZ")
+    echo "  📦 Pi 저상 상자 검출을 요청했다. 실제 처리율은 /low_box/status에서 확인한다."
 fi
 
 echo "  🚨 [3/3] 온보드 재난 복귀 패키지 구동 (${LAUNCH_FILE})..."
