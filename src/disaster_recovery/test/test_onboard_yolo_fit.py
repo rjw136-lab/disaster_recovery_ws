@@ -22,7 +22,7 @@ from disaster_recovery.onboard_yolo_geometry import (  # noqa: E402
 from disaster_recovery.semantic_mapper_core import unrotate_point  # noqa: E402
 from disaster_recovery.semantic_mapper_core import CameraIntrinsics  # noqa: E402
 
-K = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
+K = CameraIntrinsics(fx=507.0, fy=507.0, cx=320.0, cy=240.0, width=640, height=480)       # as in the shipped YAML
 DIST = [0.0] * 5
 # The tape layout of design §7: straight ahead of the wheel axle, plus +-0.5 m at 1.5 m.
 TAPE = [(0.5, 0.0), (1.0, 0.0), (1.5, 0.0), (2.0, 0.0), (3.0, 0.0), (1.5, 0.5), (1.5, -0.5)]

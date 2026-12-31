@@ -1,7 +1,9 @@
+# 2026-12-24 caster-first reference. For the wheel-first build read docs/FRONT_DRIVE.md before deployment.
 # Conservative physical-robot profile for TurtleBot3 Burger (RPi 4 + LDS-01 + OpenCR + IMX219 + MQ-2)
 # Separates Track B (real_tb3_policy_student.onnx) and hardware safety limits from Gazebo simulation defaults.
 recovery_controller:
   ros__parameters:
+    physical_robot: true
     # Phase 2-B Strategy & Track B Physical-Robot Model
     recovery_strategy: "proposed_rl"
     enable_phase2b_envelope: true
@@ -26,8 +28,8 @@ recovery_controller:
     enable_dynamic_tracker: false
     enable_cbf_safety_shield: false
     cbf_inner_loop_hz: 10.0
-    cbf_front_offset_m: 0.020
-    cbf_rear_offset_m: 0.060
+    cbf_front_offset_m: 0.060         # the real robot drives with the ball caster in front: the model's 0.020 and
+    cbf_rear_offset_m: 0.020          # 0.060 the other way round (#144). Its cables must not stick out of the plates
     cbf_circle_radius_m: 0.098
     cbf_v_min: -0.08
     cbf_gamma_dynamic_s: 3.0
@@ -58,7 +60,9 @@ recovery_controller:
     docking_start_distance_m: 0.50
 
     # Conservative Initial Physical Velocities & Stiction Deadzone Floor
-    linear_speed_max: 0.15            # Conservative cap (75% of 0.20 m/s) for initial real trials
+    linear_speed_max: 0.18            # The wheels reach 0.21 m/s (61 rpm): what is left is for turning (#148)
+    wheel_speed_max: 0.21             # slower in turns, so that the outer wheel keeps up (#148)
+    safe_interval_plan_in_thread: true  # a plan takes the Pi longer than a control tick (#150)
     angular_speed_max: 0.55           # Conservative cap (85% of 0.65 rad/s)
     min_effective_linear_vel: 0.025   # Overcomes OpenCR/Dynamixel static friction above 0.005 m/s
     min_effective_angular_vel: 0.08   # Overcomes tire-floor pivot friction above 0.02 rad/s
@@ -69,6 +73,12 @@ recovery_controller:
     lidar_min_range_m: 0.12
     lidar_max_danger_range_m: 0.28    # Slightly wider safety stop margin than sim (0.25 m)
     lidar_fov_half_deg: 22.0
+    # Our robot drives with the camera and the LiDAR in front, so the LiDAR is not 3.2 cm behind the axle as in the URDF
+    # and the simulator. Measured with the robot turning on the spot, 2026-12-24 (#140). Used by the position correction,
+    # the grid map, the dynamic tracker and the soft CBF (#144).
+    pre_disconnect_scan_offset_x_m: 0.025
+    lidar_offset_y_m: -0.006
+    lidar_yaw_deg: 2.6                # to the left
     local_grid_size_m: 6.0
     local_grid_res_m: 0.04
     local_grid_inflation_m: 0.095     # Extra C-space margin vs sim (0.085 m) for real slip

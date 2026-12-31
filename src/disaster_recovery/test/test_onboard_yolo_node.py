@@ -125,7 +125,7 @@ def ros(tmp_path):
 
 
 def test_params_yaml_matches_node_defaults(tmp_path):
-    """Shipped YAML declares every node parameter with calibrated 2026-12-07 extrinsics; code default stays 0.0."""
+    """Shipped YAML declares every node parameter with the current camera calibration; code default stays 0.0."""
     path = os.path.join(_PKG, 'config', 'onboard_yolo_params.yaml')
     with open(path, encoding='utf-8') as f:
         doc = yaml.safe_load(f)
@@ -133,8 +133,9 @@ def test_params_yaml_matches_node_defaults(tmp_path):
     assert set(params) == set(PARAM_DEFAULTS)
     calibrated = {
         'camera_height_m', 'camera_pitch_deg', 'camera_yaw_deg', 'camera_roll_deg',
-        'camera_offset_x_m', 'camera_offset_y_m', 'conf_thres',
+        'camera_offset_x_m', 'camera_offset_y_m', 'conf_thres', 'fx', 'fy',
     }
+    assert (params['fx'], params['fy']) == (507.0, 507.0)
     for key in set(PARAM_DEFAULTS) - calibrated:
         assert params[key] == PARAM_DEFAULTS[key], key
     assert params['camera_height_m'] > 0.0 and params['model_dir'] == ''
@@ -483,7 +484,7 @@ def test_node_reads_camera_roll_deg_from_yaml(tmp_path):
                                pose_provider=lambda: (0.0, 0.0, 0.0))
         assert node.state == 'IDLE'
         assert node._projector.extrinsics.roll_deg == pytest.approx(-2.0)
-        k = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
+        k = CameraIntrinsics(fx=p['fx'], fy=p['fy'], cx=320.0, cy=240.0, width=640, height=480)
         ext = CameraExtrinsics(height_m=0.14, pitch_deg=4.0, yaw_deg=0.0, roll_deg=-2.0,
                                offset_x_m=float(p['camera_offset_x_m']), offset_y_m=float(p['camera_offset_y_m']))
         expected, _ = GroundProjector(k, [0.0] * 5, ext, GroundGuards()).project_pixel(480.0, 300.0, 640, 480)
@@ -495,3 +496,116 @@ def test_node_reads_camera_roll_deg_from_yaml(tmp_path):
         if node is not None:
             node.destroy_node()
         rclpy.shutdown()
+
+
+def test_result_arriving_after_drain_blocks_next_dispatch(ros, monkeypatch):
+    """A worker finishing between drain and dispatch still owns the result slot."""
+    node, _, _ = ros(force_active=True)
+    node._tick()
+    node._next_due = 0
+    node._worker_busy = True
+    dispatched = []
+    result = object()
+
+    def finish_after_drain(now):
+        with node._worker_lock:
+            node._pending_result = result
+            node._worker_busy = False
+
+    monkeypatch.setattr(node, '_consume_result', finish_after_drain)
+    monkeypatch.setattr(node, '_dispatch_frame', dispatched.append)
+    node._tick()
+    assert not dispatched
+    assert node._pending_result is result
+
+
+def test_deadline_dispatch_works_with_periodic_poll_cancelled(ros, monkeypatch):
+    node, _, spin = ros(force_active=True, deadline_dispatch=True, rate_hz=5.0)
+    periodic, = (t for t in node.timers if t.callback == node._tick)
+    spin(0.6)
+    assert node._frames >= 1
+    periodic.cancel()
+    original = node._dispatch_frame
+    starts = []
+
+    def record(now):
+        original(now)
+        if node._last_start is not None and (not starts or node._last_start != starts[-1]):
+            starts.append(node._last_start)
+
+    monkeypatch.setattr(node, '_dispatch_frame', record)
+    spin(1.1)
+    assert len(starts) >= 3
+    assert all(b - a >= 0.19999 for a, b in zip(starts, starts[1:]))
+
+
+def test_deadline_dispatch_respects_new_thermal_limit(ros, monkeypatch):
+    node, _, _ = ros(force_active=True, deadline_dispatch=True, rate_hz=2.5, backoff_rate_hz=1.5)
+    node._tick()
+    node._last_tick = 10.0
+    node._last_start = 10.0
+    node._next_due = 10.4
+    node._last_thermal = 9.0
+    with open(node._p['thermal_zone_path'], 'w') as temp:
+        temp.write('80000')
+    monkeypatch.setattr(node, '_now', lambda: 10.41)
+    dispatched = []
+    monkeypatch.setattr(node, '_dispatch_frame', dispatched.append)
+    node._tick()
+    assert node._rate_hz == 1.5
+    assert not dispatched
+    assert not node._deadline_timer.is_canceled()
+    node._enter_idle()
+    assert node._deadline_timer.is_canceled()
+
+
+def test_deadline_starts_after_pose_and_rechecks_freshness(ros, monkeypatch):
+    node, _, _ = ros(force_active=True, deadline_dispatch=True, rate_hz=2.5, max_frame_age_s=0.5)
+    node._tick()
+    monkeypatch.setattr(node._job_event, 'set', lambda: None)
+    monkeypatch.setattr(node, '_now', lambda: 10.15)
+    node._latest = (CompressedImage(data=[1]), 10.0)
+    node._dispatch_frame(10.0)
+    assert node._pending_job.start_s == 10.15
+    node._pending_job = None
+    node._worker_busy = False
+    node._latest = (CompressedImage(data=[1]), 9.6)
+    node._dispatch_frame(10.0)
+    assert node._pending_job is None
+    assert node._drops['stale_frame'] == 1
+
+
+def test_deadline_clock_reversal_discards_previous_epoch(ros, monkeypatch):
+    node, _, _ = ros(force_active=True, deadline_dispatch=True, rate_hz=2.5)
+    node._tick()
+    epoch = node._active_epoch
+    node._last_start, node._next_due = 10.0, 10.4
+    monkeypatch.setattr(node, '_now', lambda: 5.0)
+    node._tick()
+    assert node._active_epoch == epoch + 1
+    assert node._next_due == pytest.approx(5.4)
+    assert node._last_start is None
+
+
+def test_deadline_decode_retry_keeps_short_delay(ros, monkeypatch):
+    from disaster_recovery.onboard_yolo_ncnn_node import _FrameResult
+    node, _, _ = ros(force_active=True, deadline_dispatch=True, rate_hz=2.5)
+    node._tick()
+    node._last_tick = 10.0
+    node._last_start = 10.0
+    node._pending_result = _FrameResult(node._active_epoch, 9.99, 10.0, [], True, 0, 0, None, None)
+    monkeypatch.setattr(node, '_now', lambda: 10.01)
+    node._tick()
+    assert node._next_due == pytest.approx(10.11)
+
+
+def test_deadline_clock_reversal_before_first_job(ros, monkeypatch):
+    node, _, _ = ros(force_active=True, deadline_dispatch=True, rate_hz=2.5)
+    monkeypatch.setattr(node, '_now', lambda: 10.0)
+    node._tick()
+    epoch = node._active_epoch
+    assert node._last_start is None
+    monkeypatch.setattr(node, '_now', lambda: 5.0)
+    node._tick()
+    assert node._active_epoch == epoch + 1
+    assert node._next_due == pytest.approx(5.4)

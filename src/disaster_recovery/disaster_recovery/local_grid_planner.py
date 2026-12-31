@@ -42,6 +42,9 @@ def _build_disk_offsets(radius_cells: int) -> List[Tuple[int, int, float]]:
     return offsets
 
 
+STANDS_ON_M = 0.10      # a point this near is under the robot, which is 0.178 m wide
+
+
 class RollingLocalGrid:
     """World-aligned rolling 2D occupancy grid centered near the robot."""
 
@@ -191,8 +194,15 @@ class RollingLocalGrid:
         rth: float,
         scan_pts_robot: Optional[np.ndarray],
         raw_ranges: Optional[Sequence[float]] = None,
+        ray_angles: Optional[np.ndarray] = None,
+        lidar: Tuple[float, float] = (0.0, 0.0),
     ) -> None:
-        """Update occupancy & observed free-space from robot-frame 2D scan points."""
+        """Update occupancy & observed free-space from robot-frame 2D scan points.
+
+        ray_angles: direction of every beam of raw_ranges in the robot frame; without it they start at the heading and
+        are spread evenly over the turn. lidar: where the beams start in the robot frame. Distances count from there: a
+        return 0.12 m from the LiDAR can lie 0.07 m from the middle of the robot and is still an obstacle (#141).
+        """
         self._recenter(rx, ry)
 
         # Phase 2-B uses fast dynamic trail decay & single-tick free-space ray-carving,
@@ -208,6 +218,7 @@ class RollingLocalGrid:
 
         c = math.cos(rth)
         s = math.sin(rth)
+        lx, ly = rx + c * lidar[0] - s * lidar[1], ry + s * lidar[0] + c * lidar[1]
 
         # In Phase 2-B, also ray-carve occupancy along open max-range rays (without marking unscanned space as
         # observed_free)
@@ -216,13 +227,15 @@ class RollingLocalGrid:
             n_sub = len(rr)
             ang_sub = np.linspace(0.0, 2.0 * math.pi, n_sub, endpoint=False, dtype=np.float32)
             open_idx = (~np.isfinite(rr)) | (rr > 3.45)
+            if ray_angles is not None and len(ray_angles) == len(raw_ranges):
+                ang_sub = np.asarray(ray_angles[::2], dtype=np.float32)
             if np.any(open_idx):
                 ang_open = ang_sub[open_idx] + rth
-                wx_open = rx + 3.40 * np.cos(ang_open)
-                wy_open = ry + 3.40 * np.sin(ang_open)
+                wx_open = lx + 3.40 * np.cos(ang_open)
+                wy_open = ly + 3.40 * np.sin(ang_open)
                 fracs_o = np.linspace(0.05, 0.92, 96, dtype=np.float32)[:, None]
-                rx_o = rx + fracs_o * (wx_open[None, :] - rx)
-                ry_o = ry + fracs_o * (wy_open[None, :] - ry)
+                rx_o = lx + fracs_o * (wx_open[None, :] - lx)
+                ry_o = ly + fracs_o * (wy_open[None, :] - ly)
                 ix_o = np.floor(rx_o / self.res).astype(np.int32) - self.origin_ix
                 iy_o = np.floor(ry_o / self.res).astype(np.int32) - self.origin_iy
                 m_o = (ix_o >= 0) & (ix_o < self.n) & (iy_o >= 0) & (iy_o < self.n)
@@ -236,8 +249,8 @@ class RollingLocalGrid:
         wx = rx + pts[:, 0] * c - pts[:, 1] * s
         wy = ry + pts[:, 0] * s + pts[:, 1] * c
 
-        # Ray-carve free space between robot center and each hit (~88% of range)
-        dists = np.hypot(pts[:, 0], pts[:, 1])
+        # Ray-carve free space between the LiDAR and each hit (~88% of range)
+        dists = np.hypot(pts[:, 0] - np.float32(lidar[0]), pts[:, 1] - np.float32(lidar[1]))
         valid_ray = dists > 0.16
         if np.any(valid_ray):
             wx_r = wx[valid_ray]
@@ -249,8 +262,8 @@ class RollingLocalGrid:
             fracs = np.linspace(0.06, 0.90 if self.phase2b_mode else 0.88, max_steps,
                                 dtype=np.float32)[:, None]  # (K, 1)
 
-            ray_x = rx + fracs * (wx_r[None, :] - rx)
-            ray_y = ry + fracs * (wy_r[None, :] - ry)
+            ray_x = lx + fracs * (wx_r[None, :] - lx)
+            ray_y = ly + fracs * (wy_r[None, :] - ly)
             ix_f = np.floor(ray_x / self.res).astype(np.int32) - self.origin_ix
             iy_f = np.floor(ray_y / self.res).astype(np.int32) - self.origin_iy
 
@@ -984,9 +997,18 @@ class ProposedRecoveryPlanner:
         ry: float,
         rth: float,
         scan_pts: Optional[np.ndarray],
+        lidar: Tuple[float, float] = (0.0, 0.0),
     ) -> None:
         """Continuously map nearby walls/free-space during outbound exploration."""
-        self.grid.update_scan(rx, ry, rth, scan_pts)
+        self.grid.update_scan(rx, ry, rth, scan_pts, lidar=lidar)
+
+    def restart_stuck_timers(self) -> None:
+        """The controller holds the robot, for want of a scan or of odometry: that is not time without progress. Counted
+        as such, the robot backed off as if stuck as soon as it could go on (#145)."""
+        self._anchor_time = None
+        self._front_block_since = None
+        self._side_pin_since = None
+        self._osc_hist.clear()
 
     def reset(self) -> None:
         self.grid.reset()
@@ -1915,9 +1937,13 @@ class ProposedRecoveryPlanner:
         cbf_singularity: float = 0.0,
         applied_v: Optional[float] = None,
         applied_w: Optional[float] = None,
+        map_scan: Optional[Tuple[Optional[np.ndarray], Optional[np.ndarray], Tuple[float, float]]] = None,
     ) -> Tuple[str, float, float, Optional[Tuple[float, float]]]:
         """
         Run one control tick for Proposed Layer-2 backtracking.
+
+        map_scan: points, beam directions and LiDAR of the scan for the grid map, in the robot frame of this tick. The
+        clearances that slow down and stop the robot keep using scan_pts, for which their limits were set (#141).
 
         Returns (status_tag, v_cmd, w_cmd, subgoal_xy):
           - status_tag == "ARRIVED": ready for handover/mission complete logic.
@@ -1925,9 +1951,10 @@ class ProposedRecoveryPlanner:
           - status_tag == "ASTAR_TRACK": tracking A* subgoal smoothly.
           - status_tag == "ROTATE_ALIGN": large heading alignment turn in place.
         """
-        self._visibility_scan = scan_pts
+        map_pts, ray_angles, lidar = map_scan if map_scan is not None else (scan_pts, None, (0.0, 0.0))
+        self._visibility_scan = map_pts
         self._visibility_heading = rth
-        self.grid.update_scan(rx, ry, rth, scan_pts, raw_ranges=raw_ranges)
+        self.grid.update_scan(rx, ry, rth, map_pts, raw_ranges=raw_ranges, ray_angles=ray_angles, lidar=lidar)
         front_min, left_min, right_min, rear_min = self._scan_sector_clearances(scan_pts)
         side_left_min, side_right_min, min_lidar_dist = self._scan_lateral_and_min_clearances(
             scan_pts, raw_ranges=raw_ranges
@@ -2000,11 +2027,17 @@ class ProposedRecoveryPlanner:
         )
 
     def _breadcrumb_visible(self, rx: float, ry: float, wp: Any) -> bool:
-        """Require observed free space along the chord and an obstacle-free footprint."""
+        """Require observed free space along the chord and an obstacle-free footprint.
+
+        Where the robot already stands on wp the free space need not have been seen, only nothing in the way: its body
+        fills the way there. Where fewer than 20 LiDAR points come back, in a hall or in front of a tunnel, no free
+        space is ever drawn, and the robot circled on the spot it had to reach until the time was up (#143).
+        """
         grid = self.grid
-        if not grid.initialized:
-            return False
         dx, dy = wp.x - rx, wp.y - ry
+        standing = math.hypot(dx, dy) <= STANDS_ON_M
+        if not grid.initialized:
+            return standing
         steps = max(1, math.ceil(math.hypot(dx, dy) / (0.5 * grid.res)))
         k = np.arange(steps + 1)
         ix = np.floor((rx + dx * k / steps) / grid.res).astype(np.int64) - grid.origin_ix
@@ -2018,7 +2051,7 @@ class ProposedRecoveryPlanner:
         # occ >= 0.35, exact: float32(0.35) lies just below 0.35, and numpy 1 would round the limit to it in an array.
         if (grid.occ.reshape(-1)[line[:, None] + (foot[:, 0] * grid.n + foot[:, 1])] > np.float32(0.35)).any():
             return False
-        if (grid.observed_free.reshape(-1)[line] > 0.25).all():
+        if standing or (grid.observed_free.reshape(-1)[line] > 0.25).all():
             return True
         # Ray carving starts at 6% of range and uses discrete samples. A current
         # scan ray through the target cell can confirm the gaps between samples.

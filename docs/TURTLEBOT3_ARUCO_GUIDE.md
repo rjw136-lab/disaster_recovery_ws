@@ -18,8 +18,8 @@
   - ROS 2 Humble Hawksbill
   - RMW 구현체: CycloneDDS (`rmw_cyclonedds_cpp`)
 - **네트워크 주소**:
-  - **Tailscale VPN IP (PC 접속용)**: `100.91.141.24`
-  - 로컬 Wi-Fi IP: `192.168.0.135`
+  - **Tailscale VPN IP (PC 접속용)**: `<tailscale-ip>`
+  - 로컬 Wi-Fi IP: `<lan-ip>`
   - 웹 스트리밍 포트: `8080`
 
 ---
@@ -28,15 +28,15 @@
 
 | 파일 경로 (RPi 온보드 / 저장소) | 구분 | 역할 및 설명 |
 | :--- | :--- | :--- |
-| [`scripts/rpi/start.py`](../scripts/rpi/start.py) (`/home/lab/start.py`) | 올인원 시작 | 하드웨어 점검 + Bringup + 카메라 + 오디오 + ArUco 3D 추정 원클릭 시작 |
-| [`scripts/rpi/stop.py`](../scripts/rpi/stop.py) (`/home/lab/stop.py`) | 올인원 종료 | 같은 폴더의 `stop_all.sh`를 실행해 모든 로봇 및 센서 노드를 끄고 남은 것이 없는지 확인 |
-| [`scripts/rpi/start_all.sh`](../scripts/rpi/start_all.sh) (`/home/lab/start_all.sh`) | 통합 스크립트 | 로봇 Bringup + 카메라 구동 + ArUco 감지 + 웹 스트리밍을 한 번에 실행. SSH가 끊겨도 계속 실행되므로 `Ctrl+C`나 `stop_all.sh`로 멈춘다 |
-| [`scripts/rpi/stop_all.sh`](../scripts/rpi/stop_all.sh) (`/home/lab/stop_all.sh`) | 통합 스크립트 | 실행 중인 모든 로봇 및 카메라 노드 일괄 종료 |
-| `/home/lab/start_aruco.sh` | 단독 스크립트 | 카메라 노드 구동 + ArUco 감지 + 웹 스트리밍 실행 |
-| `/home/lab/stop_aruco.sh` | 단독 스크립트 | 카메라 및 ArUco 관련 노드만 종료 |
-| [`scripts/rpi/aruco_detector.py`](../scripts/rpi/aruco_detector.py) (`/home/lab/aruco_detector.py`) | 핵심 노드 | OpenCV 기반 ArUco 감지, 3D 거리/포즈 추정(Option B), 270도 회전, 고속 웹 스트리밍 |
-| [`scripts/rpi/generate_marker.py`](../scripts/rpi/generate_marker.py) (`/home/lab/generate_marker.py`) | 유틸리티 | 테스트용 ArUco 마커 이미지(PNG) 생성 도구 |
-| `/home/lab/detected_result.jpg` | 결과 사진 | 마커가 감지된 순간 자동으로 저장되는 최종 3D 좌표축 포함 캡처 이미지 |
+| [`scripts/rpi/start.py`](../scripts/rpi/start.py) (`$HOME/start.py`) | 올인원 시작 | 하드웨어 점검 + Bringup + 카메라 + 오디오 + ArUco 3D 추정 원클릭 시작 |
+| [`scripts/rpi/stop.py`](../scripts/rpi/stop.py) (`$HOME/stop.py`) | 올인원 종료 | 같은 폴더의 `stop_all.sh`를 실행해 모든 로봇 및 센서 노드를 끄고 남은 것이 없는지 확인 |
+| [`scripts/rpi/start_all.sh`](../scripts/rpi/start_all.sh) (`$HOME/start_all.sh`) | 통합 스크립트 | 로봇 Bringup + 카메라 구동 + ArUco 감지 + 웹 스트리밍을 한 번에 실행. SSH가 끊겨도 계속 실행되므로 `Ctrl+C`나 `stop_all.sh`로 멈춘다 |
+| [`scripts/rpi/stop_all.sh`](../scripts/rpi/stop_all.sh) (`$HOME/stop_all.sh`) | 통합 스크립트 | 실행 중인 모든 로봇 및 카메라 노드 일괄 종료 |
+| `$HOME/start_aruco.sh` | 단독 스크립트 | 카메라 노드 구동 + ArUco 감지 + 웹 스트리밍 실행 |
+| `$HOME/stop_aruco.sh` | 단독 스크립트 | 카메라 및 ArUco 관련 노드만 종료 |
+| [`scripts/rpi/aruco_detector.py`](../scripts/rpi/aruco_detector.py) (`$HOME/aruco_detector.py`) | 핵심 노드 | OpenCV 기반 ArUco 감지, 3D 거리/포즈 추정(Option B), 270도 회전, 고속 웹 스트리밍 |
+| [`scripts/rpi/generate_marker.py`](../scripts/rpi/generate_marker.py) (`$HOME/generate_marker.py`) | 유틸리티 | 테스트용 ArUco 마커 이미지(PNG) 생성 도구 |
+| `$HOME/detected_result.jpg` | 결과 사진 | 마커가 감지된 순간 자동으로 저장되는 최종 3D 좌표축 포함 캡처 이미지 |
 
 ---
 
@@ -72,14 +72,14 @@
 
 1. 웹 브라우저(크롬 또는 엣지) 주소창에 다음 주소를 입력합니다:
    ```text
-   http://100.91.141.24:8080
+   http://<tailscale-ip>:8080
    ```
-   *(로컬 Wi-Fi 환경일 경우 `http://192.168.0.135:8080`)*
+   *(로컬 Wi-Fi 환경일 경우 `http://<lan-ip>:8080`)*
 2. 화면에 실시간 480×640 세로 영상이 표시됩니다.
 3. 카메라 앞에 ArUco 마커(기본: `DICT_4X4_50`, ID 0번)를 비추면:
    - **웹 화면**: 마커 위에 **3D 직교 좌표축**(빨강: X 좌우, 초록: Y 상하, 파랑: Z 전방깊이)과 실제 계산된 거리(예: `Dist: 45.2cm`, `Z: 45.1 (X:+2.1, Y:-1.0)`)가 실시간 오버레이됩니다.
    - **터미널**: 마커 감지 즉시 `[3D 포즈 측정 완료]` 로그와 함께 cm 단위 3차원 상대 좌표가 딱 1회 출력됩니다.
-   - **스냅샷 저장**: 3D 축과 거리 정보가 렌더링된 캡처 사진이 `/home/lab/detected_result.jpg` 파일로 자동 저장됩니다.
+   - **스냅샷 저장**: 3D 축과 거리 정보가 렌더링된 캡처 사진이 `$HOME/detected_result.jpg` 파일로 자동 저장됩니다.
 
 ### 마커 실제 크기 설정 방법
 기본값은 한 변의 길이가 **5.0 cm** (`0.05 m`)로 설정되어 있습니다. 소지하신 마커의 실제 크기에 맞춰 아래와 같이 지정할 수 있습니다:
@@ -104,7 +104,7 @@ start.py --marker-size 0.1
 3. **반복 출력 및 중복 사진 저장 문제**:
    - 마커가 시야에 머무를 때 로그와 파일이 계속 덮어써지던 문제를 플래그 처리하여 **마커당 최초 1회만 출력 및 1장 저장**되도록 개선
 4. **네트워크 접속 IP (`localhost` 문제)**:
-   - 윈도우 PC와 로봇이 Tailscale VPN으로 연결되어 있어 `localhost`나 `192.168...` 대신 Tailscale IP(`100.91.141.24`)로 접속하도록 정리
+   - 윈도우 PC와 로봇이 Tailscale VPN으로 연결되어 있어 `localhost`나 `192.168...` 대신 Tailscale IP(`<tailscale-ip>`)로 접속하도록 정리
 5. **스트리밍 끊김 및 5 FPS 저하 문제**:
    - HTTP 1.0 순차 폴링 방식에서 발생하는 왕복 지연시간(RTT) 문제를 해결하기 위해 **고속 MJPEG 다이렉트 푸시 + `TCP_NODELAY` + 소켓 버퍼 즉시 플러시(`flush`)**로 전면 개편
    - 백그라운드에 남아있던 카메라 고아 프로세스를 완전히 정리하여 하드웨어 병목 해소

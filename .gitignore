@@ -53,3 +53,7 @@ ENTRYPOINT
 ENV
 EOF
 FROM
+
+# Machine-specific ROS overlays and the local device selector
+/.tb3-front/
+/.tb3-lds01/

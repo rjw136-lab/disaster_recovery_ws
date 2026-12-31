@@ -133,6 +133,7 @@ def generate_launch_description():
                 'use_compressed': LaunchConfiguration('use_compressed'),
                 'show_window': LaunchConfiguration('show_window'),
                 'rotation_angle': LaunchConfiguration('rotation_angle'),
+                'yolo_max_fps': 30.0,  # The same worker publishes upright images to the GPU server.
                 'heartbeat_rate_hz': LaunchConfiguration('heartbeat_rate_hz'),
                 'confidence_threshold': LaunchConfiguration('confidence_threshold'),
                 'person_conf_threshold': LaunchConfiguration('person_conf_threshold'),

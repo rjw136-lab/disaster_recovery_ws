@@ -22,7 +22,7 @@ Reference:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -487,6 +487,7 @@ class LidarProjectionDepth:
         if r_arr.size == 0:
             return np.empty((0, 3), dtype=np.float64)
 
+        theta: np.ndarray
         if angles is not None:
             theta = np.asarray(angles, dtype=np.float64).reshape(-1)
             if theta.size != r_arr.size:
@@ -990,6 +991,7 @@ class SemanticMarkerManager:
         min_span_sec: float = 1.0,
         temp_ttl_sec: float = 10.0,
         max_angular_vel_rad_s: float = 0.5,
+        first_marker_id: int = 1,
     ) -> None:
         self.cluster_radius_m = float(cluster_radius_m)
         self.merge_radius_m = float(merge_radius_m)
@@ -1000,7 +1002,7 @@ class SemanticMarkerManager:
 
         self.temp_markers: List[SemanticObservation] = []
         self.perm_markers: List[PermanentMarker] = []
-        self._next_marker_id: int = 1
+        self._next_marker_id: int = int(first_marker_id)
 
     def prune_expired(self, current_stamp_sec: float) -> int:
         """
@@ -1271,6 +1273,13 @@ class SemanticMarkerManager:
         self.perm_markers.append(pm)
         return pm
 
+    def move_all(self, t_new_old: np.ndarray) -> None:
+        """Carry all objects, and those not confirmed yet, over to another frame (4x4 matrix, new <- old)."""
+        items: List[Any] = [*self.perm_markers, *self.temp_markers]
+        for item in items:
+            x, y, z = transform_point((item.x, item.y, item.z), t_new_old)
+            item.x, item.y, item.z = float(x), float(y), float(z)
+
     def get_permanent_markers(self) -> List[PermanentMarker]:
         """Return a shallow copy of current permanent semantic markers."""
         return list(self.perm_markers)
@@ -1363,6 +1372,7 @@ def occupancy_grid_to_image(
         return np.flipud(img).copy() if flip_vertical else img
 
     grid = arr.reshape((h, w))
+    gray: np.ndarray
     # If already a 0..255 uint8 grayscale image (with values > 100), keep intensities directly
     if grid.dtype == np.uint8 and int(np.max(grid)) > 100:
         gray = grid.copy()

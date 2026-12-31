@@ -84,6 +84,7 @@ PARAM_DEFAULTS: Dict[str, Any] = {
     'require_first_heartbeat': True,
     'force_active': False,
     'rate_hz': 2.5,
+    'deadline_dispatch': False,
     'backoff_rate_hz': 1.5,
     'thermal_backoff_c': 76.0,
     'thermal_recover_c': 70.0,
@@ -186,6 +187,10 @@ class OnboardYoloNode(Node):
         self._latest: Optional[Tuple[Any, float]] = None
         self._image_sub: Any = None
         self._next_due = now
+        self._last_start: Optional[float] = None
+        self._last_tick: Optional[float] = None
+        self._deadline_timer = None
+        self._result_ready = None
         self._last_thermal = -math.inf
         self._temp_c: Optional[float] = None
         self._throttled: Optional[str] = None
@@ -245,6 +250,12 @@ class OnboardYoloNode(Node):
             self._tf_listener = TransformListener(self._tf_buffer, self)
             pose_provider = self._tf_pose
         self._pose_provider: PoseProvider = pose_provider
+        # Keep heartbeat and temperature supervision on the original timer. An optional
+        # guard wakes the executor on completion, then a one-shot timer waits out the rate limit.
+        if p['deadline_dispatch']:
+            self._deadline_timer = self.create_timer(0.1, self._on_deadline)
+            self._deadline_timer.cancel()
+            self._result_ready = self.create_guard_condition(self._tick)
         self._worker = threading.Thread(target=self._worker_loop, name='onboard_yolo_worker', daemon=True)
         self._worker.start()
         self.create_subscription(Header, str(p['heartbeat_topic']), self._cb_heartbeat, reliable)
@@ -320,6 +331,9 @@ class OnboardYoloNode(Node):
         self.get_logger().error(f'onboard YOLO DISABLED: {reason}')
 
     def _drop_image_sub(self) -> None:
+        if self._deadline_timer is not None:
+            self._deadline_timer.cancel()
+        self._last_start = None
         if self._image_sub is not None:
             self.destroy_subscription(self._image_sub)
             self._image_sub = None
@@ -330,6 +344,7 @@ class OnboardYoloNode(Node):
         self._tracker.reset()
         self._latest = None
         self._next_due = now + 0.1
+        self._arm_deadline()
         self._image_sub = self.create_subscription(
             CompressedImage, str(self._p['image_topic']), self._cb_image, self._image_qos)
         self._state = 'ACTIVE'
@@ -372,11 +387,36 @@ class OnboardYoloNode(Node):
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         return float(t.x), float(t.y), float(yaw)
 
+    def _arm_deadline(self) -> None:
+        timer = self._deadline_timer
+        if timer is not None and timer.is_canceled():
+            remaining = self._next_due - self._now()
+            timer.timer_period_ns = max(1_000_000, math.ceil(remaining * 1e9))
+            timer.reset()
+
+    def _on_deadline(self) -> None:
+        self._deadline_timer.cancel()
+        self._tick()
+
     def _tick(self) -> None:
         """10 Hz non-blocking loop: thermal check, failover state, drain worker result, dispatch next frame (§6.3)."""
         if self._state == 'DISABLED':
             return
         now = self._now()
+        previous_tick = self._last_tick
+        self._last_tick = now
+        if self._deadline_timer is not None and (
+            (previous_tick is not None and now < previous_tick)
+            or (self._last_start is not None and now < self._last_start)
+        ):
+            # A ROS clock reset must not mix old results or wait for an absolute time in a past epoch.
+            self._active_epoch += 1
+            self._tracker.reset()
+            self._latest = None
+            self._last_start = None
+            self._last_thermal = -math.inf
+            self._deadline_timer.cancel()
+            self._next_due = now + 1.0 / self._rate_hz
         if now - self._last_thermal >= 1.0:
             self._last_thermal = now
             self._temp_c = read_temp_c(str(self._p['thermal_zone_path']))
@@ -389,12 +429,23 @@ class OnboardYoloNode(Node):
         if not active and self._state == 'ACTIVE':
             self._enter_idle()
         self._consume_result(now)
-        if self._state != 'ACTIVE' or now < self._next_due:
+        if self._state != 'ACTIVE':
+            return
+        if self._deadline_timer is not None and self._last_start is not None:
+            self._next_due = max(self._next_due, self._last_start + 1.0 / self._rate_hz)
+        if now < self._next_due:
+            self._arm_deadline()
             return
         with self._worker_lock:
-            if self._worker_busy:
+            # A result may have arrived just after _consume_result released the lock.
+            if self._worker_busy or self._pending_result is not None:
                 return
+        if self._deadline_timer is not None:
+            self._deadline_timer.cancel()
         self._dispatch_frame(now)
+        if self._deadline_timer is not None and self._next_due > now:
+            # No fresh frame or pose. Keep the existing retry delay.
+            self._arm_deadline()
 
     def _dispatch_frame(self, now: float) -> None:
         """Take the latest fresh frame and pose on the ROS thread, then hand heavy decode/NCNN work to the worker."""
@@ -413,10 +464,19 @@ class OnboardYoloNode(Node):
             self._drops['tf'] += 1
             self._next_due = now + 0.1
             return
+        if self._deadline_timer is not None:
+            # The transform lookup can take time. Limit from handoff, and reject frames that aged in the meantime.
+            handoff = self._now()
+            if handoff < now or handoff - item[1] > float(self._p['max_frame_age_s']):
+                self._drops['stale_frame'] += 1
+                self._next_due = handoff + 0.1
+                return
+            now = handoff
         job = _FrameJob(raw_bytes=raw_bytes, pose=pose, stamp_s=item[1], start_s=now, epoch=self._active_epoch)
         with self._worker_lock:
             self._pending_job = job
             self._worker_busy = True
+        self._last_start = now
         self._job_event.set()
 
     def _worker_loop(self) -> None:
@@ -432,8 +492,17 @@ class OnboardYoloNode(Node):
                 continue
             res = self._run_job(job)
             with self._worker_lock:
+                if self._stop_worker:
+                    return
                 self._pending_result = res
                 self._worker_busy = False
+                if self._result_ready is not None:
+                    try:
+                        self._result_ready.trigger()
+                    except RuntimeError:
+                        # Shutdown can race with a completed job. Periodic polling also drains results.
+                        if not rclpy.ok(context=self.context):
+                            return
 
     def _run_job(self, job: _FrameJob) -> _FrameResult:
         """Decode, rotate, infer and project on the worker thread so /heartbeat callbacks are never blocked."""
@@ -489,6 +558,7 @@ class OnboardYoloNode(Node):
             self._next_due = max(res.start_s + 1.0 / self._rate_hz, now)
             return
         if res.drop_decode:
+            self._last_start = None
             self._drops['decode'] += 1
             self._next_due = now + 0.1
             return

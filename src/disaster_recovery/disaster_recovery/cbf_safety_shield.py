@@ -48,6 +48,8 @@ DEFAULT_R_SAFE_STATIC = DEFAULT_R_CIRCLE + DEFAULT_STATIC_PT_RADIUS + DEFAULT_ST
 DEFAULT_LIDAR_OFFSET_X = -0.032  # base_scan -> base_footprint x shift (model.sdf L174, L406)
 DEFAULT_LIDAR_OFFSET_Y = 0.0
 
+Pose2D = Tuple[float, float, float]
+
 DEFAULT_GAMMA_DYNAMIC = 3.0
 DEFAULT_GAMMA_STATIC = 6.0
 DEFAULT_GAMMA_GAS = 8.0
@@ -127,6 +129,11 @@ def _scan_angles_finite(n_rays: int, angle_min: float, angle_increment: Optional
     return True
 
 
+def _set_anew(was: Sequence[float], now: Sequence[float]) -> bool:
+    """Whether the odometry began anew between two poses: no robot gets that far in a tick, or in the age of a scan."""
+    return math.hypot(was[0] - now[0], was[1] - now[1]) > 0.12 or abs(_wrap_angle(float(was[2]) - float(now[2]))) > 0.35
+
+
 def transform_scan_to_base_footprint(
     scan_ranges: Optional[Union[Sequence[float], np.ndarray]] = None,
     angle_min: float = 0.0,
@@ -138,10 +145,13 @@ def transform_scan_to_base_footprint(
     max_range: float = DEFAULT_LIDAR_MAX_RANGE_M,
     cos_lut: Optional[np.ndarray] = None,
     sin_lut: Optional[np.ndarray] = None,
+    origins: Optional[Tuple[np.ndarray, np.ndarray]] = None,
 ) -> np.ndarray:
     """
     Transform 2D LiDAR observations from `base_scan` frame into `base_footprint` axle frame
     via static TF (x_b = x_s + lidar_offset_x, y_b = y_s + lidar_offset_y; default x_s - 0.032).
+    origins: where every beam of scan_ranges starts, instead of that offset; the tables then hold the directions of
+    the beams in the axle frame.
 
     Returns float64 array of shape (K, 2) containing valid points within [min_range, max_range].
     """
@@ -204,9 +214,10 @@ def transform_scan_to_base_footprint(
         s_arr = np.sin(angs)
 
     rv = np.maximum(r[valid], r_min_f)
+    x0, y0 = (float(lidar_offset_x), float(lidar_offset_y)) if origins is None else (q[valid] for q in origins)
     out = np.empty((rv.shape[0], 2), dtype=np.float64)
-    out[:, 0] = rv * c_arr + float(lidar_offset_x)
-    out[:, 1] = rv * s_arr + float(lidar_offset_y)
+    out[:, 0] = rv * c_arr + x0
+    out[:, 1] = rv * s_arr + y0
     return out
 
 
@@ -866,7 +877,9 @@ class DiscreteSoftCBFShield:
         self._last_b: Optional[np.ndarray] = None
         self._last_u_lo: Optional[np.ndarray] = None
         self._last_u_hi: Optional[np.ndarray] = None
-        self._static_scan_cache = None
+        self._static_scan_cache: Optional[Tuple[Any, Any, np.ndarray]] = None
+        self._near_places: np.ndarray = np.empty((0, 7))
+        self._near_pose: Optional[Pose2D] = None
         self._near_ray_ttl = None
         self._near_ray_last_r = None
         self._near_ray_arm_x = None
@@ -1266,6 +1279,84 @@ class DiscreteSoftCBFShield:
             return out
         return ranges
 
+    def sync_icp_correction(self, old_corr: Pose2D, new_corr: Pose2D) -> None:
+        """The pose has been put right by a scan match: the remembered places and poses move with it, like the map.
+        Else a robot that stands still seems to have driven away from what is in its blind spot, and the shield lets
+        go."""
+        turn, places = _wrap_angle(new_corr[2] - old_corr[2]), self._near_places
+        c, s = math.cos(turn), math.sin(turn)
+        for x, y in ((0, 1), (3, 4)):
+            dx, dy = places[:, x] - old_corr[0], places[:, y] - old_corr[1]
+            places[:, x], places[:, y] = new_corr[0] + c * dx - s * dy, new_corr[1] + s * dx + c * dy
+        places[:, 5] += turn
+        if self._near_pose is not None:
+            x_was, y_was = self._near_pose[0] - old_corr[0], self._near_pose[1] - old_corr[1]
+            self._near_pose = (new_corr[0] + c * x_was - s * y_was, new_corr[1] + s * x_was + c * y_was,
+                               self._near_pose[2] + turn)
+        if self._near_ray_arm_x is not None and self._near_ray_arm_y is not None and self._near_ray_arm_th is not None:
+            arm_x, arm_y = self._near_ray_arm_x - old_corr[0], self._near_ray_arm_y - old_corr[1]
+            self._near_ray_arm_x = new_corr[0] + c * arm_x - s * arm_y
+            self._near_ray_arm_y = new_corr[1] + s * arm_x + c * arm_y
+            self._near_ray_arm_th = np.remainder(self._near_ray_arm_th + turn + math.pi, 2.0 * math.pi) - math.pi
+
+    def _recall_near_points(
+        self, pts: np.ndarray, ranges: np.ndarray, angs: np.ndarray, origins: Tuple[np.ndarray, np.ndarray],
+        scan_pose: Pose2D, pose: Pose2D,
+    ) -> np.ndarray:
+        """What stood close to the robot and no beam meets now, in its frame of this moment.
+
+        A post nearer to the LiDAR than 0.12 m gives no return. The memory by beam number (_apply_near_ray_latch) loses
+        it as soon as the robot turns: the same beam then sees a wall far away. Here the place is kept (#144) until a
+        near point of this scan takes over, until the beams that pass within 2 cm of it on both sides all end behind
+        it, or until its ticks run out: 6 after the robot has moved, 30 while it stands. Where the LiDAR is blind they
+        do not run, nor while it sees nothing at all, unless a single beam alone has shown the place: the stray
+        returns of the LDS-01 are like that, and two of them, ahead and behind, held the robot for good.
+        pts: where the beams of this scan end now.
+        """
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        was = self._near_pose
+        if was is not None and _set_anew(was, pose):
+            self.sync_icp_correction(was, pose)
+        self._near_pose = pose
+        # x, y in the odometry frame, ticks left, x, y, yaw of the robot at the scan, whether two beams have shown it
+        kept = self._near_places
+        kept = kept[np.hypot(kept[:, 0] - pose[0], kept[:, 1] - pose[1]) < 0.5]
+        d2 = np.minimum((pts[:, 0] - self.l_f) ** 2, (pts[:, 0] + self.l_r) ** 2) + pts[:, 1] ** 2
+        x, y = pts[d2 < (self.r_safe_static + 0.004) ** 2].T
+        new = np.empty((len(x), 7))
+        new[:, 0], new[:, 1] = pose[0] + c * x - s * y, pose[1] + s * x + c * y
+        new[:, 2:6] = 6.0, *scan_pose
+        new[:, 6] = ((x[:, None] - pts[:, 0]) ** 2 + (y[:, None] - pts[:, 1]) ** 2 < 0.015 ** 2).sum(1) >= 2
+        if len(kept) and len(new):
+            same = (kept[:, 0, None] - new[:, 0]) ** 2 + (kept[:, 1, None] - new[:, 1]) ** 2 < 0.015 ** 2
+            new[:, 6] = np.maximum(new[:, 6], (same * kept[:, 6, None]).max(0))     # one beam of the two is left
+            kept = kept[~same.any(1)]
+        if len(kept):
+            cs, ss = math.cos(scan_pose[2]), math.sin(scan_pose[2])
+            dx, dy = kept[:, 0, None] - scan_pose[0], kept[:, 1, None] - scan_pose[1]
+            qx, qy = cs * dx + ss * dy - origins[0], -ss * dx + cs * dy - origins[1]       # from the start of each beam
+            along, side = np.cos(angs) * qx + np.sin(angs) * qy, np.cos(angs) * qy - np.sin(angs) * qx
+            passing = (along > 0.0) & (np.abs(side) <= 0.02)
+            seen = np.where(ranges > 0.0, ranges, np.nan)       # +inf: farther than the LiDAR is trusted, but seen
+            # Turning, the robot leaves a gap between the first and the last beam: a post may stand in it
+            left = np.where(passing & (side > 1e-6), side, np.inf).min(1)
+            right = np.where(passing & (side < -1e-6), -side, np.inf).min(1)
+            gone = (~passing | (seen > along + 0.03)).all(1) & (left + right <= 0.012)
+            hidden = (passing & (seen < along - 0.03) & (np.abs(side) <= 0.005)).any(1)
+            blind = np.where(passing, along, np.inf).min(1) <= self.lidar_min_range_m + 0.001
+            turned = np.abs(np.remainder(scan_pose[2] - kept[:, 5] + math.pi, 2.0 * math.pi) - math.pi)
+            moved = (np.hypot(scan_pose[0] - kept[:, 3], scan_pose[1] - kept[:, 4]) >= 0.03) | (turned >= 0.08)
+            ticks = np.where(moved & ~blind, 1.0, 0.2)
+            ticks[(kept[:, 6] > 0.0) & (blind | (np.count_nonzero(ranges > 0.0) < 5))] = 0.0
+            kept[:, 2] -= np.where(hidden, 0.0, ticks)
+            kept = kept[~gone & (kept[:, 2] > 0.0)]
+        dx, dy = kept[:, 0] - pose[0], kept[:, 1] - pose[1]
+        kept = np.vstack((kept, new))
+        if len(kept) > 300:         # one hides the other, and what is hidden stays: the nearest are enough
+            kept = kept[np.argsort(np.hypot(kept[:, 0] - pose[0], kept[:, 1] - pose[1]), kind='stable')[:300]]
+        self._near_places = kept
+        return np.column_stack((c * dx + s * dy, -s * dx + c * dy))
+
     def build_constraints(
         self,
         rx: float = 0.0,
@@ -1283,6 +1374,7 @@ class DiscreteSoftCBFShield:
         lifo_waypoints: Optional[Sequence[Any]] = None,
         safe_escape_wp: Optional[Tuple[float, float]] = None,
         use_near_latch: bool = False,
+        rays: Optional[Tuple[Any, Any, Any]] = None,
     ) -> Tuple[
         np.ndarray,
         np.ndarray,
@@ -1296,6 +1388,9 @@ class DiscreteSoftCBFShield:
         """
         Construct the unified 2-Circle linear CBF constraint matrices (A, b, p_delta)
         in robot `base_footprint` coordinates, plus min barrier values and MQ-2 escape state.
+
+        rays: direction, x and y of the start of every beam of scan_ranges in base_footprint at scan_pose, one number
+        or one per beam. Without them the beams start at the LiDAR offset, all at once and without a yaw.
         """
         dt_use = max(1e-4, float(self.dt_default if dt is None else dt))
         cos_th = math.cos(float(rth))
@@ -1314,7 +1409,7 @@ class DiscreteSoftCBFShield:
         #    5 Hz scan-pose ego-motion compensation + 0.10 m voxel nearest-16 downsampling
         static_pts = self._bc_static_points(
             rth, scan_ranges, angle_min, angle_increment, scan_pts_sensor, scan_pose, use_near_latch, cos_th, sin_th,
-            rx_f, ry_f
+            rx_f, ry_f, rays
         )
 
         # Collect non-LiDAR extra obstacles (typically 0..6 items) into compact tuples first
@@ -1386,18 +1481,34 @@ class DiscreteSoftCBFShield:
         sin_th: float,
         rx_f: float,
         ry_f: float,
+        rays: Optional[Tuple[Any, Any, Any]] = None,
     ) -> np.ndarray:
         """Section 1: LiDAR points in the body frame, latched, scan-pose compensated and voxel downsampled."""
+        if scan_pose is not None and not all(math.isfinite(float(q)) for q in scan_pose):
+            self._last_obstacle_unplaceable = True      # before the near memory: nothing of this scan may stay there
+            self._last_rear_min_m = math.inf
+            return np.empty((0, 2), dtype=np.float64)
         cos_lut = None
         sin_lut = None
+        origins: Optional[Tuple[np.ndarray, np.ndarray]] = None
         ranges_use: Optional[Union[Sequence[float], np.ndarray]] = scan_ranges
         if scan_pts_sensor is None and scan_ranges is not None and len(scan_ranges) > 0:
             if not _scan_angles_finite(len(scan_ranges), angle_min, angle_increment):
                 self._last_obstacle_unplaceable = True
                 self._last_rear_min_m = math.inf
                 return np.empty((0, 2), dtype=np.float64)
-            cos_lut, sin_lut = self._get_trig_lut(len(scan_ranges), angle_min, angle_increment)
-            if use_near_latch:
+            if rays is None:
+                cos_lut, sin_lut = self._get_trig_lut(len(scan_ranges), angle_min, angle_increment)
+            else:
+                n = len(scan_ranges)
+                given = [np.asarray(q, dtype=np.float64) for q in rays]
+                if not all(q.shape in ((), (n,)) and np.isfinite(q).all() for q in given):
+                    self._last_obstacle_unplaceable = True
+                    self._last_rear_min_m = math.inf
+                    return np.empty((0, 2), dtype=np.float64)
+                angs, x0, y0 = (np.broadcast_to(q, (n,)) for q in given)
+                cos_lut, sin_lut, origins = np.cos(angs), np.sin(angs), (x0, y0)
+            if use_near_latch and origins is None:
                 r_arr = (scan_ranges if (isinstance(scan_ranges, np.ndarray) and scan_ranges.dtype == np.float64)
                          else np.asarray(scan_ranges, dtype=np.float64))
                 ranges_use = self._apply_near_ray_latch(
@@ -1407,7 +1518,7 @@ class DiscreteSoftCBFShield:
         # The controller can evaluate multiple commands against one LiDAR frame. Snapshot the
         # effective ranges *after* the near-ray latch, including updates to a reused driver buffer.
         cache_key = None
-        if cos_lut is not None and scan_pose is None:
+        if cos_lut is not None and scan_pose is None and rays is None:
             ranges = np.asarray(ranges_use, dtype=np.float64)
             if ranges.ndim == 1:
                 raw = ranges.tobytes()
@@ -1431,16 +1542,14 @@ class DiscreteSoftCBFShield:
             max_range=self.lidar_max_range_m,
             cos_lut=cos_lut,
             sin_lut=sin_lut,
+            origins=origins,
         )
 
+        if origins is not None and scan_pose is not None and _set_anew(scan_pose, (rx_f, ry_f, float(rth))):
+            scan_pose = None        # the scan is older than that
         # Compensate 5 Hz scan staleness by transforming points from scan_pose into current pose
-        if scan_pose is not None:
-            sx, sy, sth = float(scan_pose[0]), float(scan_pose[1]), float(scan_pose[2])
-            if not (math.isfinite(sx) and math.isfinite(sy) and math.isfinite(sth)):
-                self._last_obstacle_unplaceable = True
-                self._last_rear_min_m = math.inf
-                return np.empty((0, 2), dtype=np.float64)
         if scan_pose is not None and pts_body.shape[0] > 0:
+            sx, sy, sth = float(scan_pose[0]), float(scan_pose[1]), float(scan_pose[2])
             dx_w = sx - rx_f
             dy_w = sy - ry_f
             dth = _wrap_angle(sth - float(rth))
@@ -1455,6 +1564,12 @@ class DiscreteSoftCBFShield:
                 yb_new = sd * xb_s + cd * yb_s + ty
                 pts_body[:, 0] = xb_new
                 pts_body[:, 1] = yb_new
+
+        if use_near_latch and origins is not None and cos_lut is not None:
+            now = rx_f, ry_f, float(rth)
+            then = now if scan_pose is None else (float(scan_pose[0]), float(scan_pose[1]), float(scan_pose[2]))
+            pts_body = np.vstack((pts_body, self._recall_near_points(
+                pts_body, np.asarray(scan_ranges, dtype=np.float64), angs, origins, then, now)))
 
         static_pts = voxel_downsample_nearest_2circle(
             pts_body,
@@ -1809,9 +1924,12 @@ class DiscreteSoftCBFShield:
         prefer_no_reverse: bool = False,
         suppress_tangential_steer: bool = False,
         now_sec: Optional[float] = None,
+        rays: Optional[Tuple[Any, Any, Any]] = None,
     ) -> CBFResult:
         """
         Filter nominal command (v_nom, w_nom) through the 2-Circle Soft-CBF-QP safety shield.
+
+        rays: where the beams of scan_ranges start and point, see build_constraints().
 
         now_sec: caller clock (ROS/sim time, seconds). When given, the per-tick memories (previous
         command for rate/slew bounds, reverse hysteresis, tangential-steer sign) are used only if the
@@ -1851,6 +1969,10 @@ class DiscreteSoftCBFShield:
             if not _scan_angles_finite(len(scan_ranges), angle_min, angle_increment):
                 return self._fail_safe_stop(t0, v_in, w_in, dt_val, update_stats, now_sec)
 
+        if update_stats and now_sec is not None and self._last_filter_sec is not None and not (
+                0.0 <= float(now_sec) - self._last_filter_sec <= 2.5 * dt_val):
+            self._near_pose = None      # it may have driven on in the meantime: no jump of the odometry
+
         saved_state = None
         if not update_stats:
             saved_state = (
@@ -1889,6 +2011,7 @@ class DiscreteSoftCBFShield:
                 lifo_waypoints=lifo_waypoints,
                 safe_escape_wp=safe_escape_wp,
                 use_near_latch=update_stats,
+                rays=rays,
             )
             obstacle_unplaceable = self._last_obstacle_unplaceable
             nonfinite_repaired = self._last_nonfinite_repaired
@@ -2273,6 +2396,7 @@ class DiscreteSoftCBFShield:
         is pinned to zero so a deadzone pass cannot clamp the stop back into motion.
         """
         if update_stats:
+            self._near_pose = None
             self._last_A = np.empty((0, 2), dtype=np.float64)
             self._last_b = np.empty((0,), dtype=np.float64)
             self._last_u_lo = np.zeros(2, dtype=np.float64)

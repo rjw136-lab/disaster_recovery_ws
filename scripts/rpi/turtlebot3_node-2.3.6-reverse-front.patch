@@ -1,0 +1,199 @@
+diff --git a/include/turtlebot3_node/sensors/joint_state.hpp b/include/turtlebot3_node/sensors/joint_state.hpp
+index 50e19f7..ed168e7 100644
+--- a/include/turtlebot3_node/sensors/joint_state.hpp
++++ b/include/turtlebot3_node/sensors/joint_state.hpp
+@@ -45,7 +45,8 @@ public:
+     std::shared_ptr<rclcpp::Node> & nh,
+     std::shared_ptr<DynamixelSDKWrapper> & dxl_sdk_wrapper,
+     const std::string & topic_name = "joint_states",
+-    const std::string & frame_id = "base_link");
++    const std::string & frame_id = "base_link",
++    bool reverse_front = false);
+ 
+   void publish(
+     const rclcpp::Time & now,
+@@ -57,6 +58,7 @@ private:
+   std::string name_space_;
+   std::string wheel_left_joint_ = "wheel_left_joint";
+   std::string wheel_right_joint_ = "wheel_right_joint";
++  const bool reverse_front_;
+ };
+ }  // namespace sensors
+ }  // namespace turtlebot3
+diff --git a/include/turtlebot3_node/sensors/sensor_state.hpp b/include/turtlebot3_node/sensors/sensor_state.hpp
+index be536b5..30e2b64 100644
+--- a/include/turtlebot3_node/sensors/sensor_state.hpp
++++ b/include/turtlebot3_node/sensors/sensor_state.hpp
+@@ -40,7 +40,8 @@ public:
+     const uint8_t & bumper_backward = 0,
+     const uint8_t & illumination = 0,
+     const uint8_t & cliff = 0,
+-    const uint8_t & sonar = 0);
++    const uint8_t & sonar = 0,
++    bool reverse_front = false);
+ 
+   void publish(
+     const rclcpp::Time & now,
+@@ -54,6 +55,7 @@ private:
+   uint8_t illumination_;
+   uint8_t cliff_;
+   uint8_t sonar_;
++  const bool reverse_front_;
+ };
+ }  // namespace sensors
+ }  // namespace turtlebot3
+diff --git a/include/turtlebot3_node/turtlebot3.hpp b/include/turtlebot3_node/turtlebot3.hpp
+index fdc70e4..ef18454 100644
+--- a/include/turtlebot3_node/turtlebot3.hpp
++++ b/include/turtlebot3_node/turtlebot3.hpp
+@@ -93,6 +93,7 @@ private:
+   void cmd_vel_callback();
+   void parameter_event_callback();
+ 
++  bool reverse_front_ = false;
+   Wheels wheels_;
+   Motors motors_;
+ 
+diff --git a/src/sensors/joint_state.cpp b/src/sensors/joint_state.cpp
+index d7da050..0774108 100644
+--- a/src/sensors/joint_state.cpp
++++ b/src/sensors/joint_state.cpp
+@@ -31,8 +31,10 @@ JointState::JointState(
+   std::shared_ptr<rclcpp::Node> & nh,
+   std::shared_ptr<DynamixelSDKWrapper> & dxl_sdk_wrapper,
+   const std::string & topic_name,
+-  const std::string & frame_id)
+-: Sensors(nh, frame_id)
++  const std::string & frame_id,
++  bool reverse_front)
++: Sensors(nh, frame_id),
++  reverse_front_(reverse_front)
+ {
+   pub_ = nh->create_publisher<sensor_msgs::msg::JointState>(topic_name, this->qos_);
+   last_position =
+@@ -92,11 +94,16 @@ void JointState::publish(
+   msg->name.push_back(wheel_left_joint_);
+   msg->name.push_back(wheel_right_joint_);
+ 
+-  msg->position.push_back(TICK_TO_RAD * last_diff_position[0]);
+-  msg->position.push_back(TICK_TO_RAD * last_diff_position[1]);
++  // A half turn swaps left/right and reverses both rolling directions.
++  // Odometry consumes these positions directly; do not flip yaw or odom again.
++  const size_t left = reverse_front_ ? 1 : 0;
++  const size_t right = 1 - left;
++  const double sign = reverse_front_ ? -1.0 : 1.0;
++  msg->position.push_back(sign * TICK_TO_RAD * last_diff_position[left]);
++  msg->position.push_back(sign * TICK_TO_RAD * last_diff_position[right]);
+ 
+-  msg->velocity.push_back(RPM_TO_MS * velocity[0]);
+-  msg->velocity.push_back(RPM_TO_MS * velocity[1]);
++  msg->velocity.push_back(sign * RPM_TO_MS * velocity[left]);
++  msg->velocity.push_back(sign * RPM_TO_MS * velocity[right]);
+ 
+   // msg->effort.push_back(current[0]);
+   // msg->effort.push_back(current[1]);
+diff --git a/src/sensors/sensor_state.cpp b/src/sensors/sensor_state.cpp
+index 2aa3209..152fba9 100644
+--- a/src/sensors/sensor_state.cpp
++++ b/src/sensors/sensor_state.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include "turtlebot3_node/sensors/sensor_state.hpp"
+ 
++#include <limits>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -29,13 +30,15 @@ SensorState::SensorState(
+   const uint8_t & bumper_backward,
+   const uint8_t & illumination,
+   const uint8_t & cliff,
+-  const uint8_t & sonar)
++  const uint8_t & sonar,
++  bool reverse_front)
+ : Sensors(nh),
+   bumper_forward_(bumper_forward),
+   bumper_backward_(bumper_backward),
+   illumination_(illumination),
+   cliff_(cliff),
+-  sonar_(sonar)
++  sonar_(sonar),
++  reverse_front_(reverse_front)
+ {
+   pub_ = nh->create_publisher<turtlebot3_msgs::msg::SensorState>(topic_name, this->qos_);
+ 
+@@ -126,6 +129,16 @@ void SensorState::publish(
+     extern_control_table.present_position_right.addr,
+     extern_control_table.present_position_right.length);
+ 
++  if (reverse_front_) {
++    // Preserve modulo-2^32 ticks without signed overflow at INT32_MIN.
++    const auto reverse_ticks = [](int32_t tick) {
++        return tick == std::numeric_limits<int32_t>::min() ? tick : -tick;
++      };
++    std::swap(msg->left_encoder, msg->right_encoder);
++    msg->left_encoder = reverse_ticks(msg->left_encoder);
++    msg->right_encoder = reverse_ticks(msg->right_encoder);
++  }
++
+   msg->battery = 0.01f * dxl_sdk_wrapper->get_data_from_device<int32_t>(
+     extern_control_table.battery_voltage.addr,
+     extern_control_table.battery_voltage.length);
+diff --git a/src/turtlebot3.cpp b/src/turtlebot3.cpp
+index 55bb2e3..bd51e81 100644
+--- a/src/turtlebot3.cpp
++++ b/src/turtlebot3.cpp
+@@ -135,6 +135,13 @@ void TurtleBot3::add_wheels()
+   this->declare_parameter<float>("wheels.separation");
+   this->declare_parameter<float>("wheels.radius");
+ 
++  // Keep command and encoder frames coupled for the entire odometry session.
++  rcl_interfaces::msg::ParameterDescriptor descriptor;
++  descriptor.read_only = true;
++  descriptor.description = "The base front is 180 degrees from OpenCR drive forward";
++  reverse_front_ = this->declare_parameter<bool>("wheels.reverse_front", false, descriptor);
++  RCLCPP_INFO(this->get_logger(), "wheels.reverse_front=%s", reverse_front_ ? "true" : "false");
++
+   this->get_parameter_or<float>("wheels.separation", wheels_.separation, 0.160);
+   this->get_parameter_or<float>("wheels.radius", wheels_.radius, 0.033);
+ }
+@@ -196,7 +203,8 @@ void TurtleBot3::add_sensors()
+       is_connected_bumper_2,
+       is_connected_illumination,
+       is_connected_ir,
+-      is_connected_sonar));
++      is_connected_sonar,
++      reverse_front_));
+ 
+   dxl_sdk_wrapper_->read_data_set();
+   sensors_.push_back(
+@@ -204,7 +212,8 @@ void TurtleBot3::add_sensors()
+       node_handle_,
+       dxl_sdk_wrapper_,
+       "joint_states",
+-      "base_link"));
++      "base_link",
++      reverse_front_));
+ }
+ 
+ void TurtleBot3::add_devices()
+@@ -345,7 +354,8 @@ void TurtleBot3::cmd_vel_callback()
+           uint8_t byte[4 * 6];
+         } data;
+ 
+-        data.dword[0] = static_cast<int32_t>(msg->linear.x * 100);
++        const double linear_x = reverse_front_ ? -msg->linear.x : msg->linear.x;
++        data.dword[0] = static_cast<int32_t>(linear_x * 100);
+         data.dword[1] = 0;
+         data.dword[2] = 0;
+         data.dword[3] = 0;
+@@ -377,7 +387,8 @@ void TurtleBot3::cmd_vel_callback()
+           uint8_t byte[4 * 6];
+         } data;
+ 
+-        data.dword[0] = static_cast<int32_t>(msg->twist.linear.x * 100);
++        const double linear_x = reverse_front_ ? -msg->twist.linear.x : msg->twist.linear.x;
++        data.dword[0] = static_cast<int32_t>(linear_x * 100);
+         data.dword[1] = 0;
+         data.dword[2] = 0;
+         data.dword[3] = 0;

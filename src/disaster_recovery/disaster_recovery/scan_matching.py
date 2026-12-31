@@ -151,6 +151,7 @@ def estimate_scan_velocity_icp(
 
 _PL_ICP_MAX_POINTS = 180        # points per scan used by the matcher
 _PL_ICP_MIN_POINTS = 25         # inliers (and reference normals) needed to trust a match
+_PL_ICP_MISFIT_CAP_M = 0.05     # distance to the reference beyond which a point counts as something else, 3 sigma
 _MAX_KEYFRAME_TRAVEL_M = 0.65   # wheel travel after which an unmatched keyframe is given up
 
 
@@ -185,6 +186,21 @@ def _estimate_scan_normals(
         & (d_prev <= float(max_chord_m) * 0.75)
         & (d_next <= float(max_chord_m) * 0.75)
     )
+    # On a surface nearer than about 0.6 m the two adjacent beams are less than min_chord_m apart: go further out along
+    # the same surface, up to five beams. A neighbour more than three such chords away is on something else (#139).
+    reach = 3.0 * float(min_chord_m)
+    for k in range(2, 6):
+        near = np.flatnonzero(chord_len < float(min_chord_m))
+        if len(near) == 0:
+            break
+        here, back, ahead = ordered[near], ordered[(near - k) % n], ordered[(near + k) % n]
+        chord[near] = ahead - back
+        chord_len[near] = np.hypot(chord[near, 0], chord[near, 1])
+        valid[near] = (
+            (chord_len[near] >= float(min_chord_m))
+            & (np.hypot(here[:, 0] - back[:, 0], here[:, 1] - back[:, 1]) <= reach)
+            & (np.hypot(here[:, 0] - ahead[:, 0], here[:, 1] - ahead[:, 1]) <= reach)
+        )
     if not np.any(valid):
         return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 2), dtype=np.float64)
 
@@ -260,6 +276,7 @@ def pl_icp_se2_map(
     max_trans_innovation_m: float = 0.45,
     max_yaw_innovation_rad: float = 0.85,
     max_points: int = _PL_ICP_MAX_POINTS,
+    yaw_seeds: Tuple[float, ...] = (-0.36, -0.18, 0.18, 0.36),
 ) -> Tuple[float, float, float, bool, dict]:
     """Iterative 2D SE(2) Point-to-Line ICP with MAP prior toward wheel odometry.
 
@@ -267,7 +284,7 @@ def pl_icp_se2_map(
     - `odom_prior`: wheel-odometry displacement in keyframe frame (regularizes
       unobservable 1D corridor axes against longitudinal sliding).
     - `initial_guess`: warm-start SE(2) pose in keyframe frame (defaults to `odom_prior`).
-      When initial alignment is poor, tries coarse yaw offsets around `initial_guess`
+      When initial alignment is poor, tries coarse yaw offsets (`yaw_seeds`) around `initial_guess`
       to recover from abrupt wheel slip / rotational spin.
     - Small isolated objects are down-weighted (`_compact_object_weights`) because they may be moving.
     """
@@ -310,12 +327,19 @@ def pl_icp_se2_map(
     ref_x, ref_y = ref_pts[:, 0].copy(), ref_pts[:, 1].copy()
     work_x, work_y = np.empty((len(src), len(ref_pts))), np.empty((len(src), len(ref_pts)))
 
+    # Of the last evaluation: the points with a partner, and the squared distances to the reference, capped, of all
+    matched, misfit = np.zeros(len(src), dtype=bool), [0.0]
+
     def _eval_point_to_line(cur_dx: float, cur_dy: float, cur_dth: float, thresh: float) -> Tuple[int, float, float]:
         c_a, s_a = math.cos(cur_dth), math.sin(cur_dth)
         qx = c_a * src_x - s_a * src_y + cur_dx
         qy = s_a * src_x + c_a * src_y + cur_dy
         nn_idx, nn_dist = _nearest_points(qx, qy, ref_x, ref_y, work_x, work_y)
         mask = nn_dist < thresh
+        matched[:] = mask
+        off_line = (qx - ref_x[nn_idx]) * ref_normals[nn_idx, 0] + (qy - ref_y[nn_idx]) * ref_normals[nn_idx, 1]
+        near2 = np.where(mask, np.minimum(off_line * off_line, _PL_ICP_MISFIT_CAP_M ** 2), _PL_ICP_MISFIT_CAP_M ** 2)
+        misfit[0] = float(np.sum(object_weights * near2))
         n_inl = int(np.count_nonzero(mask))
         ratio = float(n_inl) / float(len(src))
         if n_inl < min_inliers:
@@ -326,11 +350,12 @@ def pl_icp_se2_map(
         return n_inl, ratio, float(np.mean(pl_err))
 
     _, init_ratio, init_err = _eval_point_to_line(dx_init, dy_init, dth_init, float(eval_thresh_m))
+    init_misfit = misfit[0]
     # Coarse yaw rescue when warm start falls outside ICP local basin (e.g. sudden wheel spin)
     best_seed_dth = dth_init
     if init_err > 0.05 or init_ratio < 0.65:
         best_score = (init_ratio, -init_err)
-        for offset in (-0.36, -0.18, 0.18, 0.36):
+        for offset in yaw_seeds:
             cand_dth = _wrap_angle(dth_init + offset)
             _, c_ratio, c_err = _eval_point_to_line(dx_init, dy_init, cand_dth, float(corr_thresh_m))
             score = (c_ratio, -c_err)
@@ -392,6 +417,9 @@ def pl_icp_se2_map(
             break
 
     n_inl, inl_ratio, final_err = _eval_point_to_line(dx, dy, dth, float(eval_thresh_m))
+    # Shape of the part that matched: 0 for one straight piece, 1 for the same extent in every direction
+    spread = np.linalg.eigvalsh(np.cov(src[matched].T)) if n_inl >= min_inliers else np.zeros(2)
+    inlier_shape = float(spread[0] / spread[1]) if spread[1] > 1e-9 else 0.0
     # Bound innovation relative to warm-start prediction (not stale multi-step odometry)
     trans_innov = math.hypot(dx - dx_init, dy - dy_init)
     yaw_innov = abs(_wrap_angle(dth - dth_init))
@@ -407,6 +435,8 @@ def pl_icp_se2_map(
     stats = {
         "num_inliers": n_inl,
         "inlier_ratio": inl_ratio,
+        "inlier_shape": inlier_shape,
+        "misfit_change": misfit[0] - init_misfit,
         "initial_err": init_err,
         "final_err": final_err,
         "iters": iters_done,

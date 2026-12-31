@@ -288,7 +288,7 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     assert rc["enable_phase2b_envelope"] is True
     assert rc["context_rl_onnx_path"] == "real_tb3_policy_student.onnx"
     assert rc["smoke_lidar_noise_prob"] == 0.0
-    assert rc["linear_speed_max"] <= 0.16
+    assert rc["linear_speed_max"] <= 0.18     # the wheels reach 0.21 m/s, the rest is for turning (#148)
     assert rc["angular_speed_max"] <= 0.60
     assert rc["min_effective_linear_vel"] > 0.0
     assert rc["min_effective_angular_vel"] > 0.0

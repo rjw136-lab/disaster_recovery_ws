@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-LAN, TAILSCALE = "192.168.0.135", "100.91.141.24"
+LAN, TAILSCALE = "192.0.2.2", "100.64.0.2"
 TAILSCALE_ENV = {"RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp", "CYCLONEDDS_URI": "file:///x/cyclonedds.xml"}
 
 
@@ -21,6 +21,8 @@ class _Pc:
     """start.py on a PC at which the addresses `up` answer and the user types `replies`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+        monkeypatch.setenv("TB3_LAN_IP", LAN)
+        monkeypatch.setenv("TB3_TAILSCALE_IP", TAILSCALE)
         spec = importlib.util.spec_from_file_location("host_start", REPO / "scripts" / "host" / "start.py")
         assert spec is not None and spec.loader is not None
         self.start: ModuleType = importlib.util.module_from_spec(spec)
@@ -41,7 +43,10 @@ class _Pc:
         (home / "ws").mkdir()
         monkeypatch.setattr(self.start, "WORKSPACE_DIR", str(home / "ws"))
         for name in TAILSCALE_ENV:
-            monkeypatch.delenv(name, raising=False)
+            # start.py writes os.environ directly. Track even initially absent
+            # keys so teardown removes the simulated profile in that case too.
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
 
         def connect(manager: Any, **_: Any) -> bool:
             self.connected.append(manager.ip)
@@ -90,6 +95,21 @@ class _Pc:
 @pytest.fixture
 def pc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Pc:
     return _Pc(monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_mock_dds_profile_is_restored_after_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                 inherited: bool) -> None:
+    for name in TAILSCALE_ENV:
+        monkeypatch.setenv(name, "original")
+        if not inherited:
+            monkeypatch.delenv(name)
+    before = {name: os.environ.get(name) for name in TAILSCALE_ENV}
+    with monkeypatch.context() as isolated:
+        host = _Pc(isolated, tmp_path)
+        assert host.main("--web", "--net", "tailscale") == 0
+        assert host.settings() == TAILSCALE_ENV
+    assert host.settings() == before
 
 
 @pytest.mark.parametrize("reply, address, both_ends_on_tailscale", [("1", LAN, False), ("2", TAILSCALE, True)])
@@ -190,3 +210,17 @@ def test_web_starts_the_web_screen_only(pc: _Pc, tmp_path: Path, capsys: pytest.
     assert list(pc.launched.values()) == ["ros2 run disaster_recovery web_telemetry_node"]
     assert "http://localhost:8080" in capsys.readouterr().out
     assert Path.cwd() == tmp_path / "ws", "the map would be saved in the folder in which the user happens to be"
+
+
+def test_no_implicit_lab_destination(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("TB3_LAN_IP", "TB3_TAILSCALE_IP"):
+        monkeypatch.delenv(name, raising=False)
+    spec = importlib.util.spec_from_file_location("host_start", REPO / "scripts" / "host" / "start.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.DEFAULT_ROBOT_CANDIDATE_IPS == []
+    assert module.choose_address(SimpleNamespace(robot_ip=None, net=None)) is None
+    with pytest.raises(SystemExit):
+        module.choose_address(SimpleNamespace(robot_ip=None, net="tailscale"))
+    assert module.choose_address(SimpleNamespace(robot_ip=LAN, net=None)) == LAN

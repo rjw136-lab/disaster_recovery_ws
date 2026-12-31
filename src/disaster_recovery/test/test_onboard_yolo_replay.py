@@ -147,7 +147,10 @@ def test_replay_turns_frames_upright(tmp_path, monkeypatch):
     assert summary['rotation_angle'] == 270
     assert summary['published_objects'] == {'low_obstacle': 1, 'person': 0}
     timeline = json.loads((tmp_path / 'o' / 'timeline.json').read_text())
-    assert timeline[2]['published']['objects'][0]['x'] == pytest.approx(2.1205, abs=0.02)
+    # The upright principal row is 639 - 320. Apply the tracker EMA to the odometry medians.
+    forward = 0.04 + 0.14 * 507.0 / (356.1 - 319.0)
+    tracked = 0.7 * 0.10 + 0.3 * (0.7 * 0.05)
+    assert timeline[2]['published']['objects'][0]['x'] == pytest.approx(forward + tracked, abs=0.02)
 
 
 def test_load_session_falls_back_to_recv_time_when_stamp_zero(tmp_path):
@@ -212,7 +215,7 @@ def test_replay_reads_camera_roll_deg_from_yaml(tmp_path, monkeypatch):
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['extrinsics']['camera_roll_deg'] == pytest.approx(-2.0)
 
-    k = CameraIntrinsics(fx=530.0, fy=530.0, cx=320.0, cy=240.0, width=640, height=480)
+    k = CameraIntrinsics(fx=p['fx'], fy=p['fy'], cx=320.0, cy=240.0, width=640, height=480)
     ext = CameraExtrinsics(height_m=0.14, pitch_deg=4.0, yaw_deg=0.0, roll_deg=-2.0,
                            offset_x_m=float(p['camera_offset_x_m']), offset_y_m=float(p['camera_offset_y_m']))
     expected, reason = GroundProjector(k, [0.0] * 5, ext, GroundGuards()).project_pixel(480.0, 300.0, 640, 480)

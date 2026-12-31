@@ -24,6 +24,7 @@ import random
 import subprocess
 import sys
 import time
+from typing import Any, Dict, List
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
@@ -33,12 +34,19 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Header, String
 
-_HOST_DIR = os.path.dirname(os.path.abspath(__file__))
+_HOST_DIR = os.path.dirname(os.path.realpath(__file__))
+_WORKSPACE = os.path.dirname(os.path.dirname(_HOST_DIR))
+if not os.path.isdir(os.path.join(_WORKSPACE, "src", "disaster_recovery")):
+    _WORKSPACE = os.path.expanduser("~/disaster_recovery_ws")
+_AI_ENV = os.path.expanduser("~/ros2_ai_venv")
 if _HOST_DIR not in sys.path:
     sys.path.insert(0, _HOST_DIR)
 
 from debris_utils import (
+    TUNNEL_WORLD,
     delete_debris_entities,
+    few_rocks_warning,
+    loose_things,
     select_random_debris_positions,
     spawn_random_debris_cluster,
 )
@@ -53,21 +61,21 @@ WORLD_CONFIGS = {
         "reset_pose": (0.0, -4.0, 1.5708),
         "default_yaw": 1.5708,
         "json_path": "/tmp/collapsed_trials_result.json",
-        "plot_output": "/home/lab/disaster_recovery_ws/docs/images/collapsed_disaster_benchmark_trajectories.png",
+        "plot_output": f"{_WORKSPACE}/docs/images/collapsed_disaster_benchmark_trajectories.png",
     },
     "tunnel": {
         "env_name": "터널 붕괴 험지 환경 (Gazebo-Tunnel-World)",
         "reset_pose": (-0.5, -3.0, 1.57),
         "default_yaw": 1.57,
         "json_path": "/tmp/tunnel_trials_result.json",
-        "plot_output": "/home/lab/disaster_recovery_ws/docs/images/tunnel_disaster_benchmark_trajectories.png",
+        "plot_output": f"{_WORKSPACE}/docs/images/tunnel_disaster_benchmark_trajectories.png",
     },
     "house": {
         "env_name": "실내 가옥 재난 환경 (House World)",
         "reset_pose": (-2.0, -0.5, 0.0),
         "default_yaw": 0.0,
         "json_path": "/tmp/house_trials_result.json",
-        "plot_output": "/home/lab/disaster_recovery_ws/docs/images/house_disaster_benchmark_trajectories.png",
+        "plot_output": f"{_WORKSPACE}/docs/images/house_disaster_benchmark_trajectories.png",
     },
 }
 
@@ -270,7 +278,7 @@ def run_benchmark(
     base_camp_y = node.corr_y if node.corr_ready else node.cur_y
     print(f"[베이스캠프 등록] 원점 좌표: ({base_camp_x:.3f}, {base_camp_y:.3f})\n")
 
-    results = []
+    results: List[Dict[str, Any]] = []
 
     for trial_idx in range(1, trials + 1):
         print(f"▶ [회차 {trial_idx:02d}/{trials:02d}] " + "-"*65)
@@ -403,7 +411,12 @@ def run_benchmark(
                 max_count=debris_max,
                 min_spacing=1.2,
                 end_margin=1.2,
+                things=loose_things(TUNNEL_WORLD) if world_name == "tunnel" else (),
             )
+        few = few_rocks_warning(len(debris_positions), debris_min if drop_debris else 0)
+        if few:
+            print(f"  {few}")
+        if debris_positions:
             spawned_debris_names = spawn_random_debris_cluster(debris_positions, wait=True)
             coords_str = ", ".join(f"({px:.2f}, {py:.2f})" for px, py in debris_positions)
             print(f"  [동적 암석 랜덤 투하] 🚨 복귀 경로 상에 암석 {len(debris_positions)}개 투하 완료! 위치: [{coords_str}]")
@@ -496,6 +509,12 @@ def run_benchmark(
     avg_time = (sum(r['return_time_s'] for r in results if r['success']) / succ_count) if succ_count > 0 else 0.0
 
     print(f"• 전체 복귀 성공률 : {succ_rate:.1f}% ({succ_count}/{trials} 회 완료)")
+    enough = [r for r in results if r["debris_count"] >= (debris_min if drop_debris else 0)]
+    if not enough:
+        print(f"• 암석 {debris_min}개 이상 : 최소 충족 0회, 해당 성적 산출 불가")
+    elif len(enough) < len(results):
+        print(f"• 암석 {debris_min}개 이상 : {sum(1 for r in enough if r['success'])}/{len(enough)} 회 완료 "
+              f"(나머지 {len(results) - len(enough)}회는 암석이 모자람)")
     print(f"• 평균 종단 위치오차: {avg_err:.2f} cm")
     print(f"• 평균 복귀 소요시간: {avg_time:.1f} 초")
     print(f"{'='*95}\n")
@@ -504,6 +523,7 @@ def run_benchmark(
         "world": world_name,
         "base_camp_x": float(base_camp_x),
         "base_camp_y": float(base_camp_y),
+        "debris_min": debris_min if drop_debris else 0,
         "trials": results,
     }
     json_path = cfg["json_path"]
@@ -511,8 +531,8 @@ def run_benchmark(
         json.dump(dump_data, f)
     print(f"[데이터 저장] 벤치마크 궤적 데이터 저장: {json_path}")
 
-    plot_script = "/home/lab/disaster_recovery_ws/scripts/host/plot_tunnel_trials.py"
-    cmd_plot = f"/home/lab/ros2_ai_venv/bin/python3 {plot_script} --json {json_path} --output {cfg['plot_output']}"
+    plot_script = f"{_WORKSPACE}/scripts/host/plot_tunnel_trials.py"
+    cmd_plot = f"{_AI_ENV}/bin/python3 {plot_script} --json {json_path} --output {cfg['plot_output']}"
     try:
         subprocess.call(cmd_plot, shell=True)
     except Exception as e:

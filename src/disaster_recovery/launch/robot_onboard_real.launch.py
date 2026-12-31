@@ -12,14 +12,23 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import IfElseSubstitution, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+# The cores of the Pi share one cache and the memory. While YOLO infers, control ticks in which the robot looks for its
+# place took up to 197 ms. So the controller goes first on the core of YOLO's first thread (#158). On cores of their own
+# both compute at once, and nothing is gained.
+_PI_CORES = hasattr(os, 'sched_getaffinity') and os.sched_getaffinity(0) == {0, 1, 2, 3}
 
 
 def _build_onboard_yolo_node(context, *_args, **_kwargs):
     params_file = LaunchConfiguration('onboard_yolo_params_file').perform(context)
     model_dir = LaunchConfiguration('onboard_yolo_model_dir').perform(context).strip()
+    native = IfCondition(LaunchConfiguration('onboard_yolo_native')).evaluate(context)
+    env = {'TB3_YOLO_NATIVE': '1' if native else '0'}
+    if native:
+        env['OMP_WAIT_POLICY'] = 'PASSIVE'
     node_params = [params_file]
     if model_dir:
         node_params.append({'model_dir': model_dir})
@@ -28,6 +37,8 @@ def _build_onboard_yolo_node(context, *_args, **_kwargs):
             package='disaster_recovery',
             executable='onboard_yolo_ncnn_node',
             name='onboard_yolo_ncnn_node',
+            prefix="env GOMP_CPU_AFFINITY='2 3' nice -n 9" if _PI_CORES else None,
+            additional_env=env,
             output='screen',
             parameters=node_params,
             emulate_tty=True,
@@ -66,6 +77,11 @@ def generate_launch_description():
         default_value=default_param_file,
         description='Full path to physical-robot ROS2 parameters YAML file.',
     )
+    history_arg = DeclareLaunchArgument(
+        'enable_dds_history',
+        default_value='true',
+        description='Keep bounded DDS sensor history for reconnecting research observers.',
+    )
     enable_phase4_arg = DeclareLaunchArgument(
         'enable_phase4',
         default_value='true',
@@ -75,6 +91,10 @@ def generate_launch_description():
         'enable_onboard_yolo',
         default_value='false',
         description='Enable RPi 4 onboard YOLO26n NCNN failover detector (#56/#59).',
+    )
+    native_yolo_arg = DeclareLaunchArgument(
+        'onboard_yolo_native', default_value='false',
+        description='Use optional C++ YOLO input conversion and passive OpenMP waits for this detector only.',
     )
     onboard_yolo_params_arg = DeclareLaunchArgument(
         'onboard_yolo_params_file',
@@ -93,10 +113,14 @@ def generate_launch_description():
         package='disaster_recovery',
         executable='recovery_controller',
         name='recovery_controller',
+        prefix=IfElseSubstitution(
+            LaunchConfiguration('enable_onboard_yolo'), 'env OPENBLAS_NUM_THREADS=1 taskset -c 2'
+        ) if _PI_CORES else None,
         output='screen',
         parameters=[
             param_file,
             {
+                'physical_robot': True,
                 'use_semantic_rl_policy': enable_phase4,
                 'enable_dynamic_tracker': enable_phase4,
                 'enable_cbf_safety_shield': enable_phase4,
@@ -115,6 +139,13 @@ def generate_launch_description():
         respawn=True,
         respawn_delay=1.0,
         emulate_tty=True,
+    )
+
+    history_node = Node(
+        package='disaster_recovery',
+        executable='dds_history',
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('enable_dds_history')),
     )
 
     gas_sensor_node = Node(
@@ -156,12 +187,15 @@ def generate_launch_description():
     return LaunchDescription([
         param_file_arg,
         enable_phase4_arg,
+        history_arg,
         enable_onboard_yolo_arg,
+        native_yolo_arg,
         onboard_yolo_params_arg,
         onboard_yolo_model_dir_arg,
         recovery_controller_node,
         OpaqueFunction(function=_build_aruco_docking_node),
         cmd_vel_watchdog_node,
+        history_node,
         gas_sensor_node,
         blackbox_node,
         audio_node,

@@ -135,6 +135,8 @@ def _plan_with_slow_cost_maps(monkeypatch: pytest.MonkeyPatch, cost_map_sec: flo
         return build_cost_maps(*args, **kwargs)
 
     monkeypatch.setattr(planner.grid, "build_cost_maps", slow_build_cost_maps)
+    # C uses CLOCK_MONOTONIC. test_fast_paths_identical covers real deadlines in both implementations.
+    monkeypatch.setattr(lgp.recovery_math, "FAST_PATHS", None)
     monkeypatch.setattr(lgp.time, "perf_counter", perf_counter)
     path_ij = planner._step_plan_path(
         rx=2.0, ry=0.0, waypoint_stack=wps, now_sec=10.0,

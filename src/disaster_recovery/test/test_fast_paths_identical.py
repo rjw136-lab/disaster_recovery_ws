@@ -16,7 +16,7 @@ import pytest
 
 from disaster_recovery import recovery_math
 from disaster_recovery.dynamic_tracker import take_cells_or_zero
-from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner, _astar_2d_counted
+from disaster_recovery.local_grid_planner import STANDS_ON_M, ProposedRecoveryPlanner, _astar_2d_counted
 from disaster_recovery.scan_matching import _nearest_points
 
 _STEPS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
@@ -193,6 +193,11 @@ def test_breadcrumb_visible_is_the_plain_check() -> None:
         rx, ry, x, y = (float(v) for v in rng.uniform(-reach, reach, 4))
         wp = SimpleNamespace(x=x, y=y)
         expected = plain_visible(grid, rx, ry, wp)
+        if np.hypot(x - rx, y - ry) <= STANDS_ON_M:     # on the spot it need not have been seen, only not be blocked
+            seen = grid.observed_free.copy()
+            grid.observed_free[:] = 1.0
+            expected = plain_visible(grid, rx, ry, wp)
+            grid.observed_free[:] = seen
         assert planner._breadcrumb_visible(rx, ry, wp) == expected
         answers.append(expected)
     assert 60 < sum(answers) < 540

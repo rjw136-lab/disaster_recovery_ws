@@ -89,29 +89,37 @@ def log_step(step_idx, total_steps, title):
 # ===============================================================================================
 # Configuration Constants
 # ===============================================================================================
-WORKSPACE_DIR = "/home/lab/disaster_recovery_ws"
+WORKSPACE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if not os.path.isdir(os.path.join(WORKSPACE_DIR, "src", "disaster_recovery")):
+    WORKSPACE_DIR = os.path.expanduser("~/disaster_recovery_ws")
 WS_SETUP_SCRIPT = os.path.join(WORKSPACE_DIR, "install", "setup.bash")
 ROS_SETUP_SCRIPT = "/opt/ros/humble/setup.bash"
-VENV_DIR = "/home/lab/ros2_ai_venv"
+# The map settings of this package keep Cartographer on the robot's clock (#127)
+CARTOGRAPHER_LAUNCH = (
+    "ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false "
+    f"cartographer_config_dir:={WORKSPACE_DIR}/src/disaster_recovery/config "
+    "configuration_basename:=turtlebot3_lds_2d_robot_clock.lua"
+)
+VENV_DIR = os.path.expanduser("~/ros2_ai_venv")
 VENV_ACTIVATE = os.path.join(VENV_DIR, "bin", "activate")
-YOLO_MODEL_PATH = "/home/lab/yolo26n.pt"
+YOLO_MODEL_PATH = os.path.expanduser("~/yolo26n.pt")
 LOG_DIR = "/tmp/disaster_recovery"
 
 ROBOT_ADDRESSES = {
-    "lan": "192.168.0.135",         # Wi-Fi Router Local LAN (Recommended / Default)
-    "tailscale": "100.91.141.24",   # Tailscale Mesh VPN
+    "lan": os.environ.get("TB3_LAN_IP", "").strip(),
+    "tailscale": os.environ.get("TB3_TAILSCALE_IP", "").strip(),
 }
-DEFAULT_ROBOT_CANDIDATE_IPS = list(ROBOT_ADDRESSES.values())
+DEFAULT_ROBOT_CANDIDATE_IPS = [addr for addr in ROBOT_ADDRESSES.values() if addr]
 TAILSCALE_SETTINGS = "~/ros_tailscale.sh"   # on the PC and on the robot. With it on one side only, no topic arrives
 WEB_URL = "http://localhost:8080"
-DEFAULT_ROBOT_USER = "lab"
+DEFAULT_ROBOT_USER = os.environ.get("TB3_ROBOT_USER") or getpass.getuser()
 SSH_KEY_PUB = os.path.expanduser("~/.ssh/id_ed25519.pub")
 SSH_KEY_PRIV = os.path.expanduser("~/.ssh/id_ed25519")
 SSH_LOGIN_TIMEOUT_S = 10    # Tailscale may wait for one more login in the browser (#124)
 
 # scripts/rpi/stop_all.sh ends with this line only after it has looked twice and found no node left
 ROBOT_STOP_CONFIRMED = "✅ 확인 완료: 로봇에 남은 프로그램이 없습니다."
-ROBOT_STOP_TIMEOUT_S = 40   # the script looks for about 25 s
+ROBOT_STOP_TIMEOUT_S = 40   # without a new line: the script looks for about 25 s, then moves the logs for up to 10 s
 ROBOT_STOP_COMMAND = "bash ~/disaster_recovery_ws/scripts/rpi/stop_all.sh"
 # Only looks, with the lists of the same script: "pgrep 0" something runs, "pgrep 1" nothing runs, else not known
 ROBOT_LOOK_COMMAND = (
@@ -392,7 +400,7 @@ class RobotManager:
         """End every robot node. True only when the robot has checked that none is left."""
         if not self.ssh_client:
             return False
-        log_info("로봇에 종료 명령을 보내고 정말 꺼졌는지 확인합니다. 최대 25초쯤 걸립니다...")
+        log_info("로봇에 종료 명령을 보내고 정말 꺼졌는지 확인합니다. 로그 저장을 포함해 최대 35초쯤 걸립니다...")
         try:
             # scripts/rpi/stop_all.sh knows every node to stop, including the launch that restarts the watchdog.
             stdout = self.ssh_client.exec_command(ROBOT_STOP_COMMAND, timeout=ROBOT_STOP_TIMEOUT_S)[1]
@@ -400,7 +408,11 @@ class RobotManager:
         except Exception as e:
             log_err(f"로봇의 답을 받지 못했습니다: {e or type(e).__name__}")
             return False
-        if answer.strip().splitlines()[-1:] == [ROBOT_STOP_CONFIRMED]:      # not the name of a program that is left
+        # not the name of a program that is left: splitlines() would also split at a \r in it
+        if answer.strip().split("\n")[-1] == ROBOT_STOP_CONFIRMED:
+            for line in answer.splitlines():
+                if line.startswith("⚠"):      # logs that are still only in the robot's memory (#161)
+                    log_warn(line[1:].strip())
             log_ok("로봇에 남은 프로그램이 없는 것을 확인했습니다.")
             return True
         log_err("로봇이 꺼진 것을 확인하지 못했습니다. 로봇의 답:")
@@ -535,14 +547,24 @@ def is_tailscale(address):
 
 def choose_address(args):
     """The robot's address: as given, as answered by the user, or the first that answers. None when none does."""
-    if args.robot_ip or args.net:
-        return args.robot_ip or ROBOT_ADDRESSES[args.net]
+    if args.robot_ip:
+        return args.robot_ip
+    if args.net:
+        address = ROBOT_ADDRESSES[args.net]
+        if not address:
+            log_err(f"TB3_{args.net.upper()}_IP 또는 --robot-ip를 지정하라.")
+            raise SystemExit(2)
+        return address
+    if not DEFAULT_ROBOT_CANDIDATE_IPS:
+        return None
     up = {address: answers(address) for address in DEFAULT_ROBOT_CANDIDATE_IPS}
     best = next((address for address in up if up[address]), None)
     if not sys.stdin.isatty():
         return best
     print(f"\n{Colors.BOLD}로봇과 어떻게 연결할까요?{Colors.RESET}")
-    for number, (name, address) in enumerate(zip(("일반 SSH (같은 공유기)", "Tailscale"), up), 1):
+    names = {"lan": "일반 SSH (같은 공유기)", "tailscale": "Tailscale"}
+    for number, address in enumerate(up, 1):
+        name = next(names[key] for key, ip in ROBOT_ADDRESSES.items() if ip == address)
         print(f"  {number}) {name}  {address}  {'응답 있음' if up[address] else '응답 없음'}")
     choices = {str(number): address for number, address in enumerate(up, 1)}
     if best:
@@ -604,8 +626,7 @@ def run_default_mode(robot_mgr, pm, args):
     # 2. Launch Cartographer SLAM (with RobotModel RViz2)
     if not args.no_cartographer:
         rviz_cfg = os.path.join(WORKSPACE_DIR, "src", "disaster_recovery", "config", "disaster_cartographer.rviz")
-        carto_cmd = "ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false"
-        pm.launch("Cartographer_SLAM", carto_cmd, "cartographer.log")
+        pm.launch("Cartographer_SLAM", CARTOGRAPHER_LAUNCH, "cartographer.log")
         rviz_cmd = f"ros2 run rviz2 rviz2 -d {rviz_cfg}"
         pm.launch("RViz2_Station", rviz_cmd, "rviz2.log")
         time.sleep(1.5)
@@ -647,7 +668,7 @@ def run_default_mode(robot_mgr, pm, args):
         return
 
     # Run Teleop in foreground so terminal catches arrow/letter keys
-    wasd_script = "/home/lab/wasd_teleop.py"
+    wasd_script = os.path.expanduser("~/wasd_teleop.py")
     if args.legacy_teleop or not os.path.exists(wasd_script):
         teleop_cmd = (
             f"bash -c 'source {ROS_SETUP_SCRIPT} && "
@@ -687,7 +708,7 @@ def run_tmux_mode(robot_mgr, args):
     subprocess.call(f"tmux kill-session -t {session_name} 2>/dev/null || true", shell=True)
 
     # Pane 0: Teleoperation (top)
-    wasd_script = "/home/lab/wasd_teleop.py"
+    wasd_script = os.path.expanduser("~/wasd_teleop.py")
     if args.legacy_teleop or not os.path.exists(wasd_script):
         teleop_cmd = (
             f"source {ROS_SETUP_SCRIPT} && "
@@ -726,7 +747,7 @@ def run_tmux_mode(robot_mgr, args):
     carto_cmd = (
         f"source {ROS_SETUP_SCRIPT} && source {WS_SETUP_SCRIPT} && "
         f"export TURTLEBOT3_MODEL=burger && "
-        f"ros2 launch turtlebot3_cartographer cartographer.launch.py use_rviz:=false & "
+        f"{CARTOGRAPHER_LAUNCH} & "
         f"ros2 run rviz2 rviz2 -d {rviz_cfg}"
     )
     subprocess.call(f"tmux send-keys -t {session_name}:0.2 '{carto_cmd}' C-m", shell=True)
@@ -893,8 +914,8 @@ def main():
         "--legacy-teleop", action="store_true", help="Use traditional teleop_twist_keyboard instead of WASD")
     parser.add_argument("--web", action="store_true", help="Web screen instead of RViz and the keyboard teleop")
     parser.add_argument("--net", choices=list(ROBOT_ADDRESSES), help="How to reach the robot, without the question")
-    parser.add_argument("--robot-ip", type=str, default=None, help="Target Robot IP address (e.g. 192.168.0.135)")
-    parser.add_argument("--robot-user", type=str, default=DEFAULT_ROBOT_USER, help="Robot SSH username (default: lab)")
+    parser.add_argument("--robot-ip", type=str, default=None, help="Target Robot IP address (e.g. 192.0.2.2)")
+    parser.add_argument("--robot-user", type=str, default=DEFAULT_ROBOT_USER, help="Robot SSH username (TB3_ROBOT_USER or current user)")
     parser.add_argument("--robot-pass", type=str, default=None, help="Robot SSH password")
     parser.add_argument("--sim", action="store_true", help="Launch Gazebo simulation cockpit for odometry verification")
     parser.add_argument("--rviz", action="store_true", help="Launch only RViz2 visualizer")
@@ -905,7 +926,7 @@ def main():
 
     # Handle --sim
     if args.sim:
-        sim_script = "/home/lab/sim.py"
+        sim_script = os.path.expanduser("~/sim.py")
         if os.path.exists(sim_script):
             sys.exit(subprocess.call(["python3", sim_script]))
         else:
@@ -914,7 +935,7 @@ def main():
 
     # Handle --rviz
     if args.rviz:
-        rviz_script = "/home/lab/rviz.py"
+        rviz_script = os.path.expanduser("~/rviz.py")
         if os.path.exists(rviz_script):
             subprocess.call(f"python3 {rviz_script}", shell=True)
         else:
@@ -942,6 +963,8 @@ def main():
     except (EOFError, KeyboardInterrupt):
         print()
         sys.exit(1)
+    if not address and not args.host_only and not DEFAULT_ROBOT_CANDIDATE_IPS:
+        parser.error("Specify --robot-ip, TB3_LAN_IP or TB3_TAILSCALE_IP")
     if address:
         use_connection(is_tailscale(address))
     robot_mgr = RobotManager(target_ip=address, user=args.robot_user)
