@@ -1526,3 +1526,20 @@ test('360 map shows measured points, changes to camera only, and resets only the
   await page.click('#btn-drive'); await send(scene(null));
   assert.ok(!(await visible('fusion-note')));
 });
+
+test('chair segmentation leaves the open back clear and preserves the range', async t => {
+  const { page, send } = await openDrawn(t);
+  const chair = { name:'chair', word:'의자', box:[100,100,300,300], distance_m:1.5 };
+  drawn.about = {size:[480,640], boxes:[{...chair, rings:[
+    [0,0,1000,0,1000,1000,0,1000], [200,200,800,200,800,800,200,800]
+  ]}]};
+  await send({...snapshot, yolo_online:true, yolo_by:['YOLO26x','H2-DETR-X','YOLO26n v3']});
+  await page.waitForSelector('#yolo-boxes text', {timeout:3000});
+  assert.equal(await page.$$eval('#yolo-boxes path', els => els.length),1);
+  assert.deepEqual(await page.$eval('#yolo-boxes path', el =>
+    [el.isPointInFill(new DOMPoint(110,110)),el.isPointInFill(new DOMPoint(200,200))]),[true,false]);
+  assert.match(await page.$eval('#yolo-boxes text', el => el.textContent),/1.5 m/);
+  drawn.about = {size:[480,640],boxes:[chair]};
+  await page.waitForSelector('#yolo-boxes rect',{timeout:3000});
+  assert.equal(await page.$$eval('#yolo-boxes path', els => els.length),0);
+});

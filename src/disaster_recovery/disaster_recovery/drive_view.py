@@ -56,6 +56,19 @@ def read_names(answer: bytes) -> Optional[Dict[str, Any]]:
         """An older server does not measure it."""
         return {'height_m': perhaps(d.get('height_m')), 'low': d.get('low') is True}
 
+    def outline(b: Dict[str, Any]) -> Dict[str, Any]:
+        rings = b.get('rings')
+        if b.get('name') != 'chair' or not isinstance(rings, list) or not 1 <= len(rings) <= 32:
+            return {}
+        remaining = 512
+        for ring in rings:
+            if not isinstance(ring, list) or not 6 <= len(ring) <= remaining or len(ring) % 2:
+                return {}
+            if not all(type(n) is int and 0 <= n <= 1000 for n in ring):
+                return {}
+            remaining -= len(ring)
+        return {'rings': rings}
+
     def box(values: Any) -> List[float]:
         x0, y0, x1, y1 = numbers(values, 4)
         if x1 < x0 or y1 < y0:
@@ -71,7 +84,7 @@ def read_names(answer: bytes) -> Optional[Dict[str, Any]]:
             'age_s': numbers([d['age_s']], 1, 0.0)[0], 'models': [str(m)[:40] for m in d.get('models', [])[:5]],
             'boxes': [{'name': str(b['name'])[:40], 'word': str(b['word'])[:40],
                        'score': numbers([b['score']], 1, 0.0, 1.0)[0], 'box': box(b['box']),
-                       'distance_m': perhaps(b['distance_m']), **size(b)} for b in people_first[0][:60]],
+                       'distance_m': perhaps(b['distance_m']), **size(b), **outline(b)} for b in people_first[0][:60]],
             'things': [{'id': int(t['id']), 'name': str(t['name'])[:40], 'word': str(t['word'])[:40],
                         **dict(zip(('x', 'y'), numbers((t['x'], t['y']), 2))),
                         'score': numbers([t['score']], 1, 0.0, 1.0)[0], **size(t),
@@ -110,6 +123,10 @@ def boxes_now(names: Dict[str, Any], pose: Pose2D, camera: Dict[str, Any]) -> Li
         seen = np.prod(high - low)
         if seen < 0.3 * np.prod(points.max(0) - points.min(0)) and seen < 0.1 * np.prod(size):
             continue                                # most of it has left the photo, and it does not fill much of it
+        if 'rings' in b and (np.any(points < 0) or np.any(points > size)):
+            # A clipped bounding box would compress the silhouette onto the visible part.
+            b = dict(b)
+            b.pop('rings')
         out.append({**b, 'box': [round(float(v), 1) for v in (*low, *high)], 'distance_m':
                     None if b['distance_m'] is None else round(math.hypot(now[4, 0], now[4, 1]), 2)})
     return out

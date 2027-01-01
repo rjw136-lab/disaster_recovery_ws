@@ -1181,17 +1181,20 @@ def test_what_the_gpu_server_finds_takes_the_place_of_the_small_network(monkeypa
         photo = CompressedImage(data=b'\xff\xd8photo')
         photo.header.stamp.sec = 100
         node._cb_upright(photo)
-        said = NAMES
+        rings = [[0, 0, 250, 800, 990, 10]]
+        chair = dict(NAMES['boxes'][1], name='chair', word='의자', low=False, rings=rings)
+        said = {**NAMES, 'boxes': NAMES['boxes'] + [chair]}
         node._server_looked(said)
         number, jpeg, text = node.camera_window(0, 0.3)
         over = json.loads(text)
         assert (number, jpeg, over['size']) == (1, b'\xff\xd8photo', [480, 640])
+        assert over['boxes'][2]['rings'] == rings
         assert over['boxes'][0]['word'] == '사람'
         assert over['boxes'][0]['box'] == pytest.approx([200, 100, 280, 400], 0.02)
         assert (over['boxes'][1]['low'], over['boxes'][1]['height_m']) == (True, 0.04), 'the page draws it in yellow'
         assert node.camera_window(1, 0.05) == (1, b'', ''), 'the same photo is not sent twice'
         page = json.loads(node.snapshot_json())
-        assert page['victim_alert'] == '사람 발견 1.8 m (신뢰도 88 %)' and page['yolo_count'] == 2
+        assert page['victim_alert'] == '사람 발견 1.8 m (신뢰도 88 %)' and page['yolo_count'] == 3
         assert [p['person'] for p in page['scene']['pins']] == [True] and node.scene.fetch('/api/pins/1.jpg')
 
         node._cb_stream_gate_status(String(data=json.dumps({'state': 'BLOCKED'})))

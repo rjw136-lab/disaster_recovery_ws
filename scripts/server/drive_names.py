@@ -129,6 +129,35 @@ class Spot(NamedTuple):
     side: float                         # how far the middle of its near side lies to the left of x, y
 
 
+def _chair_outline(f: Found) -> Dict[str, Any]:
+    """Keep the gaps between the legs. Coordinates are thousandths of the detection box."""
+    if f.name != 'chair' or f.shape is None:
+        return {}
+    left, top, right, bottom = f.box
+    x, y = max(0, int(left)), max(0, int(top))
+    if right - left < 3 or bottom - top < 3:
+        return {}
+    mask = f.shape[y:int(bottom) + 1, x:int(right) + 1].astype(np.uint8)
+    if not mask.size:
+        return {}
+    contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    # Never send a partial object when the mask is badly fragmented.
+    rings: List[List[int]] = []
+    budget = 256
+    for contour in contours:
+        if cv2.contourArea(contour) < 4:
+            continue
+        points = cv2.approxPolyDP(contour, 1.0, True).reshape(-1, 2)
+        if len(points) < 3:
+            continue
+        budget -= len(points)
+        if budget < 0 or len(rings) >= 32:
+            return {}
+        unit = (points + (x - left, y - top)) / (right - left, bottom - top)
+        rings.append(np.rint(np.clip(unit, 0, 1) * 1000).astype(int).ravel().tolist())
+    return {'rings': rings} if rings else {}
+
+
 class Look(NamedTuple):
     """What the last photo showed."""
     found: Found
@@ -450,7 +479,8 @@ class Names:
             word = KOREAN[f.name] if f.agreed else KOREAN[f.name] + '?'
         else:
             word = cls._word(t) if t is not None else KOREAN[f.name]
-        return {'name': f.name, 'word': word, 'score': round(f.score, 2), 'box': [round(v, 1) for v in f.box],
+        return {**_chair_outline(f), 'name': f.name, 'word': word, 'score': round(f.score, 2),
+                'box': [round(v, 1) for v in f.box],
                 'distance_m': None if q.far is None else round(q.far, 2),
                 'height_m': None if t is None else t.height_m, 'low': t is not None and t.low}
 

@@ -238,7 +238,7 @@ ros2 run disaster_recovery web_telemetry_node
 
 <p align="center">
   <img src="images/web_hud_demo.png" width="92%" alt="웹 관제 화면의 시연용 예시"><br/>
-  웹 관제 화면. 로봇 없이 표시한 시연용 데이터이며, 화면의 수치는 측정값이 아니다.
+  실습실 녹화 영상으로 재구성한 웹 관제 화면이다. 물체 거리는 추정값이며 제어 상태는 시연용이다.
 </p>
 
 블랙박스 기록은 로봇의 `~/blackbox_logs`에 저장된다. 관제 PC로 복사한 뒤 [`blackbox_to_mp4.py`](../scripts/host/blackbox_to_mp4.py)로 시각이 표시된 MP4를 만든다.

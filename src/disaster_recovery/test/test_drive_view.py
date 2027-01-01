@@ -1218,3 +1218,13 @@ def test_old_or_invalid_optional_sweep_is_ignored():
                  {'stamp': 3.0, 'xy': [[float('nan'), 0.]]},
                  {'stamp': 3.0, 'xy': [[2., 0.]] * 721}):
         assert drive_view_server.read_sweep(item, 3.0) is None
+
+
+def test_chair_rings_survive_transport_without_losing_range():
+    rings = [[0, 0, 900, 0, 500, 990]]
+    for value in (rings, [[0, 1]], [[0, 0, 999, 1001, 1, 0]], ['bad'], rings * 70):
+        box = dict(FOUND['boxes'][0], rings=value)
+        names = read_names(json.dumps(dict(FOUND, stamp=1, boxes=[box])).encode())
+        shown = boxes_now(names, names['pose'], CAMERA)[0]
+        assert shown.get('rings') == (rings if value == rings else None)
+        assert shown['distance_m'] == 1.5

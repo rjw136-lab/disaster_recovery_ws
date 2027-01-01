@@ -493,3 +493,14 @@ def test_rough_floor_without_a_reliable_plane_keeps_a_possible_fallen_person(nam
     _, people = names.see([candidate], foot, standing, (0, 0, 0), 0.)
     assert names.report()['boxes'][0]['name'] == 'person'
     assert people is not None and people.any()
+
+
+def test_chair_outline_keeps_open_back_and_unmasked_fallback():
+    shape = np.zeros((100, 120), bool)
+    shape[10:80, 20:90] = True
+    shape[20:55, 30:80] = False
+    chair = Found('chair', .95, (20, 10, 90, 80), shape)
+    rings = Names.boxes_of([chair])[0]['rings']
+    assert len(rings) == 2 and all(0 <= n <= 1000 for ring in rings for n in ring)
+    assert 'rings' not in Names.boxes_of([chair._replace(shape=None)])[0]
+    assert 'rings' not in Names.boxes_of([chair._replace(name='person')])[0]

@@ -1010,10 +1010,11 @@ class WebTelemetryNode(Node):
         with self._lock:
             newest = self._poses.newest()
             pose = self._poses.at(stamp_s) or (None if newest is None else newest[1])
-        camera, wanted = self.scene.camera(), ('name', 'word', 'box', 'distance_m', 'low', 'height_m')
+        camera = self.scene.camera()
+        wanted = ('name', 'word', 'box', 'distance_m', 'low', 'height_m', 'rings')
         boxes = [] if pose is None else boxes_now(names, pose, camera)
         return number, jpeg, json.dumps({'size': [camera['width'], camera['height']],
-                                         'boxes': [{k: b[k] for k in wanted} for b in boxes]},
+                                         'boxes': [{k: b[k] for k in wanted if k in b} for b in boxes]},
                                         separators=(',', ':'), allow_nan=False)
 
     def _cb_cmd_vel(self, msg: Twist):

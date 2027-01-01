@@ -369,6 +369,8 @@
     }
     .feed:not(.stopped) #feed-stopped { display: none; }
     #yolo-boxes { z-index: 4; pointer-events: none; }
+    #yolo-boxes path { fill: var(--box); fill-opacity: .30; fill-rule: evenodd;
+      stroke: var(--box); stroke-width: 1.6; stroke-linejoin: round; }
     #yolo-boxes rect { fill: none; stroke: var(--box); stroke-width: 3; }
     #yolo-boxes text { fill: var(--box); font-size: 23px; font-weight: 700; paint-order: stroke; stroke: rgba(0, 0, 0, 0.8); stroke-width: 6px; stroke-linejoin: round; }
     .feed-corner { position: absolute; width: 14px; height: 14px; border-color: rgba(56, 189, 248, 0.55); border-style: solid; z-index: 5; pointer-events: none; }
@@ -1204,9 +1206,9 @@
           for (const [key, value] of Object.entries(values)) el.setAttribute(key, value);
           return el;
         };
-        cameraTracks = boxes.map(({ name, word, box, distance_m, low, height_m }, i) => {
+        cameraTracks = boxes.map(({ name, word, box, distance_m, low, height_m, rings }, i) => {
           const old = matches[i];
-          if (old) {
+          if (old && !rings) {
             // Ignore a few pixels of wobble, follow small changes gently and snap to real motion.
             const shift = Math.max(...box.map((p, k) => Math.abs(p - old.box[k]))) * 480 / width;
             const gain = shift <= 3 ? 0 : Math.min(1, 0.2 + shift / 24);
@@ -1217,11 +1219,23 @@
           if (distance !== null && old?.distance != null && Math.abs(distance_m - old.distance) < 0.08) distance = old.distance;
           const [x, y, right, bottom] = box;
           const group = make('g', { style: `--box: ${name === 'person' ? '#ff783c' : low ? '#ffcd28' : '#46c8ff'}` });
-          const rect = make('rect', { x, y, width: right - x, height: bottom - y, rx: 4 });
-          if (name === 'person' && word.endsWith('?')) rect.setAttribute('stroke-dasharray', '8 5');
+          let shape;
+          if (name === 'chair' && rings?.length) {
+            const d = rings.map(ring => {
+              const points = [];
+              for (let j = 0; j < ring.length; j += 2) {
+                points.push(x + ring[j] * (right - x) / 1000, y + ring[j + 1] * (bottom - y) / 1000);
+              }
+              return 'M' + points.join(' ') + 'Z';
+            }).join('');
+            shape = make('path', { d });
+          } else {
+            shape = make('rect', { x, y, width: right - x, height: bottom - y, rx: 4 });
+            if (name === 'person' && word.endsWith('?')) shape.setAttribute('stroke-dasharray', '8 5');
+          }
           const text = make('text', { x: 0, y: 0 });
           text.textContent = word + highText({ low, height_m }) + (distance === null ? '' : farText(distance));
-          group.append(rect, text);
+          group.append(shape, text);
           return { id: old?.id ?? nextTrack++, name, box, distance, offset: old?.offset, group, text };
         });
         svg.replaceChildren(...cameraTracks.map(t => t.group));
