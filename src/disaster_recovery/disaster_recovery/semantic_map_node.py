@@ -286,7 +286,12 @@ class SemanticMapNode(Node):
         self.scan_buffer.append((scan_t, msg))
 
     def cb_camera_info(self, msg: CameraInfo):
-        if len(msg.k) >= 9 and msg.k[0] > 0.0 and msg.k[4] > 0.0:
+        if (
+            len(msg.k) >= 9
+            and np.all(np.isfinite(msg.k[:9]))
+            and msg.k[0] > 0.0
+            and msg.k[4] > 0.0
+        ):
             width = int(msg.width) if msg.width > 0 else self.camera_width
             height = int(msg.height) if msg.height > 0 else self.camera_height
             self.intrinsics = CameraIntrinsics.from_camera_matrix(
@@ -378,12 +383,13 @@ class SemanticMapNode(Node):
         rotation_angle = int(payload.get('rotation_angle', 0))
 
         intrinsics = self.intrinsics
-        if not self.camera_info_received and (
-            orig_width != intrinsics.width or orig_height != intrinsics.height
-        ):
-            intrinsics = CameraIntrinsics.from_fov(
-                orig_width, orig_height, self.camera_hfov_rad
-            )
+        if orig_width != intrinsics.width or orig_height != intrinsics.height:
+            if not self.camera_info_received:
+                intrinsics = CameraIntrinsics.from_fov(
+                    orig_width, orig_height, self.camera_hfov_rad
+                )
+            elif orig_width > 0 and orig_height > 0:
+                intrinsics = intrinsics.scaled(orig_width, orig_height)
 
         # Match closest LaserScan within ±max_scan_sync_dt_sec using core ring-buffer matcher
         matched_scan: Optional[LaserScan] = find_closest_timed_item(

@@ -20,13 +20,15 @@ import json
 import math
 import os
 import random
+import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass, asdict
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 os.environ.setdefault("ROS_LOCALHOST_ONLY", "1")
 os.environ.setdefault("GAZEBO_IP", "127.0.0.1")
@@ -55,10 +57,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(WS_ROOT, "src", "disaster_recovery"))
 from debris_utils import (  # noqa: E402
     delete_debris_entities,
-    select_random_debris_positions,
+    few_rocks_warning,
+    rocks_of_trial,
     spawn_random_debris_cluster,
 )
 from disaster_recovery.local_grid_planner import RollingLocalGrid, astar_2d  # noqa: E402
+from contact_evaluation import (  # noqa: E402
+    ContactRun, LEGACY_VERSION, ScanFrames, summarize_contacts,
+)
 
 
 def normalize_angle(a: float) -> float:
@@ -570,6 +576,7 @@ class SimHarnessNode(Node):
         self.scan_angles: Optional[np.ndarray] = None
         self.scan_pts_robot: Optional[np.ndarray] = None
         self.scan_seq = 0
+        self.evaluation_scan_frames = None
         self.last_grid_scan_seq = -1
         self.outbound_grid = RollingLocalGrid(
             size_m=7.2,
@@ -672,6 +679,12 @@ class SimHarnessNode(Node):
         self.scan_right_min = float(np.min(ranges[right])) if np.any(right) else 10.0
         phys_valid = (ranges >= 0.120) & (ranges <= 3.5) & np.isfinite(ranges)
         self.scan_all_min = float(np.min(ranges[phys_valid])) if np.any(phys_valid) else 10.0
+        if self.evaluation_scan_frames is not None:
+            stamp = msg.header.stamp
+            self.evaluation_scan_frames.add(
+                msg.header.frame_id, stamp.sec * 1_000_000_000 + stamp.nanosec,
+                self.scan_all_min if np.any(phys_valid) else None,
+            )
         self.scan_ranges = clean
         self.scan_angles = angles
         pts_mask = (ranges >= 0.13) & (ranges <= 3.5) & np.isfinite(ranges)
@@ -953,6 +966,7 @@ def launch_stack(
     context_rl_onnx_path: str = "",
     disable_phase2b_envelope: bool = False,
     extra_controller_params: Optional[Sequence[str]] = None,
+    contact_run: Optional[ContactRun] = None,
 ):
     gz_master_uri = f"http://127.0.0.1:{gz_port}"
     if kill_stale:
@@ -964,9 +978,15 @@ def launch_stack(
         _kill_matching_gazebo_procs(gz_master_uri)
     time.sleep(1.0)
 
-    os.makedirs("/tmp/disaster_recovery", exist_ok=True)
-    log_gz = open(f"/tmp/disaster_recovery/ab_gz_{cfg.name}_{strategy}_{gz_port}.log", "w")
-    log_ctrl = open(f"/tmp/disaster_recovery/ab_ctrl_{cfg.name}_{strategy}_{gz_port}.log", "w")
+    world_file = cfg.world_file
+    if contact_run is None:
+        os.makedirs("/tmp/disaster_recovery", exist_ok=True)
+        log_gz = open(f"/tmp/disaster_recovery/ab_gz_{cfg.name}_{strategy}_{gz_port}.log", "w")
+        log_ctrl = open(f"/tmp/disaster_recovery/ab_ctrl_{cfg.name}_{strategy}_{gz_port}.log", "w")
+    else:
+        world_file, log_dir = contact_run.prepare_world(world_file)
+        log_gz = open(f"{log_dir}/ab_gz_{cfg.name}_{strategy}_{gz_port}.log", "w")
+        log_ctrl = open(f"{log_dir}/ab_ctrl_{cfg.name}_{strategy}_{gz_port}.log", "w")
 
     rx, ry, ryaw = cfg.reset_pose
     gazebo_models = os.path.expanduser("~/.gazebo/models")
@@ -985,7 +1005,7 @@ def launch_stack(
     gz_cmd = (
         env_prefix
         + f"ros2 launch disaster_recovery disaster_world.launch.py "
-        f"x_pose:={rx} y_pose:={ry} yaw_pose:={ryaw} world:={cfg.world_file} gui:=false"
+        f"x_pose:={rx} y_pose:={ry} yaw_pose:={ryaw} world:={shlex.quote(world_file)} gui:=false"
     )
     p_gz = subprocess.Popen(
         ["bash", "-c", gz_cmd],
@@ -1109,6 +1129,43 @@ def _write_json_atomic(path: str, payload: dict) -> None:
     os.replace(tmp_path, path)
 
 
+def _check_trials(specs: List[dict], trials: List[dict], source: str) -> Set[int]:
+    """Return the completed trial numbers only if their seeds and ordered layouts match."""
+    try:
+        by_trial = {int(s["trial"]): s for s in specs}
+        numbers = [int(row["trial"]) for row in trials]
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit(f"{source}: missing or invalid trial number") from None
+    if len(by_trial) != len(specs):
+        raise SystemExit(f"{source}: duplicate trial in fixed_specs")
+    seen = set()
+    for trial, row in zip(numbers, trials):
+        if trial not in by_trial:
+            raise SystemExit(f"{source}: trial {trial} missing from fixed_specs")
+        if trial in seen:
+            raise SystemExit(f"{source}: duplicate trial {trial}")
+        seen.add(trial)
+        for field in ("seed", "debris_positions"):
+            if row.get(field) is None or row[field] != by_trial[trial].get(field):
+                raise SystemExit(f"{source}: trial {trial} {field} missing or different from fixed_specs")
+    return seen
+
+
+def _rock_counts(cfg: ScenarioConfig, trials: List[dict]) -> dict:
+    """Older records may lack counts or the timing data needed for a full summary."""
+    enough_rocks = []
+    for row in trials:
+        count = row.get("debris_count")
+        if count is None and isinstance(row.get("debris_positions"), list):
+            count = len(row["debris_positions"])
+        if count is not None and count >= cfg.debris_min:
+            enough_rocks.append(row)
+    return {
+        "trials_with_enough_rocks": len(enough_rocks),
+        "passes_with_enough_rocks": sum(1 for r in enough_rocks if r["success"]),
+    }
+
+
 def _summarize_results(cfg: ScenarioConfig, strategy: str, results: List[dict]) -> dict:
     """Aggregate summary statistics across completed trials for one strategy."""
     ordered = sorted(results, key=lambda r: int(r["trial"]))
@@ -1125,6 +1182,7 @@ def _summarize_results(cfg: ScenarioConfig, strategy: str, results: List[dict]) 
         "arrival_passes": len(arrival_passes),
         "arrival_success_rate_pct": round(100.0 * len(arrival_passes) / max(1, len(ordered)), 1),
         "collision_trials": len(collision_trials),
+        **_rock_counts(cfg, ordered),
         "mean_error_cm_all": round(float(np.mean([r["terminal_error_cm"] for r in ordered])), 2),
         "mean_error_cm_pass": round(float(np.mean([r["terminal_error_cm"] for r in passes])), 2) if passes else None,
         "mean_time_s_all": round(float(np.mean([r["return_duration_s"] for r in ordered])), 2),
@@ -1132,6 +1190,8 @@ def _summarize_results(cfg: ScenarioConfig, strategy: str, results: List[dict]) 
         "mean_ret_path_m_pass": round(float(np.mean([r["return_path_len_m"] for r in passes])), 2) if passes else None,
         "mean_explored_m": round(float(np.mean([r["explored_path_m"] for r in ordered])), 2),
     }
+    if any("contact_evaluation" in row for row in ordered):
+        summary["contact_evaluation"] = summarize_contacts(ordered)
     return {"summary": summary, "trials": ordered}
 
 
@@ -1151,9 +1211,10 @@ def run_strategy_suite(
     strict_collision_free: bool = True,
     max_arrival_error_m: float = 0.25,
     extra_controller_params: Optional[Sequence[str]] = None,
+    contact_run: Optional[ContactRun] = None,
 ) -> dict:
     results: List[dict] = list(initial_results) if initial_results else []
-    done_trials = {int(r["trial"]) for r in results}
+    done_trials = _check_trials(scenario_specs, results, f"{cfg.name} {strategy}")
     pending_specs = [s for s in scenario_specs if int(s["trial"]) not in done_trials]
 
     print(f"\n{'='*86}")
@@ -1183,6 +1244,7 @@ def run_strategy_suite(
             context_rl_onnx_path=context_rl_onnx_path,
             disable_phase2b_envelope=disable_phase2b_envelope,
             extra_controller_params=extra_controller_params,
+            contact_run=contact_run,
         )
         new_node = SimHarnessNode()
         new_node.crossfire_dynamic = cfg.crossfire_dynamic
@@ -1456,38 +1518,15 @@ def run_strategy_suite(
                 spec["reference_explored_m"] = round(explored_m, 3)
 
             # Phase 2: Spawn Identical Debris While Heartbeat Remains Active, Then Trigger Blackout
-            if save_debris_into_specs or spec["debris_positions"] is None:
-                kept: List[Tuple[float, float]] = []
-                for attempt in range(4):
-                    cand_rng = random.Random(spec["seed"] + 7919 * attempt) if attempt > 0 else rng
-                    cand = select_random_debris_positions(
-                        outbound_path,
-                        min_count=cfg.debris_min,
-                        max_count=cfg.debris_max,
-                        min_spacing=cfg.min_spacing,
-                        jitter_std=0.14 if cfg.use_guided_outbound else 0.22,
-                        rng=cand_rng,
-                    )
-                    if cfg.doorway_keepouts:
-                        cand = [
-                            (px, py) for px, py in cand
-                            if all(math.hypot(px - kx, py - ky) >= kr for kx, ky, kr in cfg.doorway_keepouts)
-                        ]
-                    for p in cand:
-                        if all(math.hypot(p[0] - q[0], p[1] - q[1]) >= cfg.min_spacing for q in kept):
-                            kept.append(p)
-                    if len(kept) >= cfg.debris_min:
-                        break
-                debris_positions = kept[: cfg.debris_max]
-                spec["debris_positions"] = [[round(px, 3), round(py, 3)] for px, py in debris_positions]
-            else:
-                debris_positions = [tuple(p) for p in spec["debris_positions"]]
+            def _spawn_hb_tick():
+                node.drive_raw(0.0, 0.0)
+                rclpy.spin_once(node, timeout_sec=0.01)
 
+            debris_positions = rocks_of_trial(cfg, spec, outbound_path, rng, save_debris_into_specs, _spawn_hb_tick)
+            few = few_rocks_warning(len(debris_positions), cfg.debris_min)
+            if few:
+                print(f"  {few}")
             if debris_positions:
-                def _spawn_hb_tick():
-                    node.drive_raw(0.0, 0.0)
-                    rclpy.spin_once(node, timeout_sec=0.01)
-
                 spawn_random_debris_cluster(
                     debris_positions,
                     wait=True,
@@ -1509,8 +1548,14 @@ def run_strategy_suite(
             node.crossfire_t0 = node.sim_now()
             node.return_trajectory = [[round(turnoff_x, 3), round(turnoff_y, 3)]]
             node.recording_return_path = True
+            evaluation_offset = contact_run.mark() if contact_run is not None else None
+            if contact_run is not None:
+                node.evaluation_scan_frames = ScanFrames()
             node.set_heartbeat(False)
             t_blackout = node.sim_now()
+            if contact_run is not None:
+                evaluation_start_ns = node.get_clock().now().nanoseconds
+                evaluation_start_wall_ns = time.monotonic_ns()
             prev_sim_clock = t_blackout
             sim_elapsed_s = 0.0
 
@@ -1621,6 +1666,15 @@ def run_strategy_suite(
                 stop_tp_poll.set()
                 tp_thread.join(timeout=1.0)
 
+            contact_arrival_state = success or (
+                node.ctrl_state in ("MISSION_COMPLETE", "ARUCO_DOCKING")
+                and (saw_recovery or "EMERGENCY_STOP" in states_visited)
+            )
+            if contact_run is not None:
+                evaluation_end_ns = node.get_clock().now().nanoseconds
+                evaluation_end_wall_ns = time.monotonic_ns()
+            evaluation_scan_frames = node.evaluation_scan_frames
+            node.evaluation_scan_frames = None
             node.recording_return_path = False
             node.recording_cmd_telemetry = False
             raw_return_duration = node.sim_now() - t_blackout
@@ -1756,6 +1810,21 @@ def run_strategy_suite(
                 "outbound_path": outbound_path,
                 "return_path": return_trajectory,
             }
+            if contact_run is not None:
+                contact = contact_run.finish(
+                    evaluation_start_ns, evaluation_end_ns, (base_x, base_y),
+                    contact_arrival_state, max_arrival_error_m,
+                )
+                contact["source"] = str(contact_run.path.relative_to(contact_run.root.parents[2]))
+                contact["legacy_proxy_version"] = LEGACY_VERSION
+                contact["clock_window_ns"] = [evaluation_start_ns, evaluation_end_ns]
+                contact["wall_monotonic_window_ns"] = [evaluation_start_wall_ns, evaluation_end_wall_ns]
+                contact["physics_epoch"] = contact_run.epoch
+                contact["trace_file_offset_bytes"] = evaluation_offset
+                contact["scan_frames"] = evaluation_scan_frames.report(
+                    evaluation_start_ns, evaluation_end_ns,
+                )
+                rec["contact_evaluation"] = contact
             results.append(rec)
             if on_trial_done is not None:
                 on_trial_done(rec, results)
@@ -1871,7 +1940,20 @@ def main():
         action="store_true",
         help="Pass enable_spatiotemporal_dynamic_control:=false to recovery_controller for Step B~B-4 ablation control",
     )
+    parser.add_argument(
+        "--contact-plugin", type=Path, metavar="SHARED_LIBRARY",
+        help="Record optional Gazebo 11 physics contacts in a new, empty --out-dir",
+    )
     args = parser.parse_args()
+    if args.contact_plugin is not None:
+        if not args.contact_plugin.is_file():
+            parser.error("--contact-plugin must point to a compiled shared library")
+        if args.out_dir == os.path.join(WS_ROOT, "benchmark_results", "ab_comparison"):
+            parser.error("--contact-plugin requires a dedicated --out-dir")
+        if args.resume or args.kill_stale:
+            parser.error("--contact-plugin requires a fresh run without --resume or --kill-stale")
+        if os.path.exists(args.out_dir) and any(os.scandir(args.out_dir)):
+            parser.error("--contact-plugin requires a new or empty --out-dir")
 
     os.environ["ROS_LOCALHOST_ONLY"] = "1"
     os.environ["GAZEBO_MASTER_URI"] = f"http://127.0.0.1:{args.gz_port}"
@@ -1887,7 +1969,8 @@ def main():
         selected = list(SCENARIOS.keys())
     else:
         selected = [args.scenario]
-    all_reports = {}
+    all_reports: Dict[str, dict] = {}
+    pending = []
 
     for s_idx, s_name in enumerate(selected):
         cfg = SCENARIOS[s_name]
@@ -1902,30 +1985,33 @@ def main():
         base_in_path = os.path.join(base_src_dir, f"ab_{s_name}_{args.trials}trials.json")
 
         if args.resume and os.path.exists(out_path):
-            try:
-                with open(out_path, "r") as f:
-                    done_data = json.load(f)
-                done_base = list(done_data.get("baseline", {}).get("trials", []))
-                done_prop = list(done_data.get("proposed", {}).get("trials", []))
-                base_ok = args.proposed_only or len(done_base) >= args.trials
-                prop_ok = len(done_prop) >= args.trials
-                if base_ok and prop_ok:
-                    all_reports[s_name] = {
-                        "baseline": done_data.get("baseline", {}).get("summary", {}),
-                        "proposed": done_data.get("proposed", {}).get("summary", {}),
-                    }
-                    print(f"\n[RESUME SKIP] {s_name}: already completed ({out_path})")
-                    continue
-            except Exception:
-                pass
+            with open(out_path, "r") as f:
+                done_data = json.load(f)
+            done_base = list(done_data.get("baseline", {}).get("trials", []))
+            done_prop = list(done_data.get("proposed", {}).get("trials", []))
+            _check_trials(done_data.get("fixed_specs", []), done_base, f"{out_path} baseline")
+            _check_trials(done_data.get("fixed_specs", []), done_prop, f"{out_path} proposed")
+            base_ok = args.proposed_only or len(done_base) >= args.trials
+            if base_ok and len(done_prop) >= args.trials:
+                all_reports[s_name] = {}
+                for strategy, rows in (("baseline", done_base), ("proposed", done_prop)):
+                    summary = done_data.get(strategy, {}).get("summary", {})
+                    if rows:
+                        summary.update(_rock_counts(cfg, rows))
+                    all_reports[s_name][strategy] = summary
+                print(f"\n[RESUME SKIP] {s_name}: already completed ({out_path})")
+                continue
 
         if (args.reuse_baseline or args.proposed_only) and os.path.exists(base_in_path):
             with open(base_in_path, "r") as f:
                 prev = json.load(f)
+            if not prev.get("fixed_specs"):
+                raise SystemExit(f"{base_in_path}: missing fixed_specs")
             specs = prev["fixed_specs"]
             prev_base = prev.get("baseline", {})
             prev_base_trials = list(prev_base.get("trials", []))
             if prev_base_trials:
+                _check_trials(specs, prev_base_trials, f"{base_in_path} baseline")
                 base_res = _summarize_results(cfg, "baseline", prev_base_trials)
                 base_trials_init = prev_base_trials
                 by_trial = {int(t["trial"]): t for t in prev_base_trials}
@@ -1943,19 +2029,48 @@ def main():
                 with open(partial_path, "r") as f:
                     part = json.load(f)
                 prop_trials_init = list(part.get("proposed_trials", []))
+                _check_trials(specs, prop_trials_init, f"{partial_path} proposed vs {base_in_path}")
+                if "fixed_specs" in part:
+                    _check_trials(part["fixed_specs"], prop_trials_init, f"{partial_path} proposed")
                 print(f"[RESUME PARTIAL] Loaded {len(prop_trials_init)} proposed trials from {partial_path}")
         elif args.resume and os.path.exists(partial_path):
             with open(partial_path, "r") as f:
                 part = json.load(f)
+            if not part.get("fixed_specs"):
+                raise SystemExit(f"{partial_path}: missing fixed_specs")
             specs = part["fixed_specs"]
             base_trials_init = list(part.get("baseline_trials", []))
             prop_trials_init = list(part.get("proposed_trials", []))
+            _check_trials(specs, base_trials_init, f"{partial_path} baseline")
+            _check_trials(specs, prop_trials_init, f"{partial_path} proposed")
             print(
                 f"\n[RESUME CHECKPOINT] Loaded baseline={len(base_trials_init)}, "
                 f"proposed={len(prop_trials_init)} from {partial_path}"
             )
         else:
             specs = generate_fixed_scenarios(cfg, args.trials, args.seed + s_idx * 1000)
+
+        if base_res is None and args.proposed_only:
+            ex_trials = []
+            if os.path.exists(out_path):
+                with open(out_path, "r") as f:
+                    existing_out = json.load(f)
+                ex_trials = list(existing_out.get("baseline", {}).get("trials", []))
+                _check_trials(specs, ex_trials, f"{out_path} baseline")
+            base_res = _summarize_results(cfg, "baseline", ex_trials)
+        elif base_res is None and prop_trials_init:
+            # A new baseline would redraw rocks already used by the proposed strategy.
+            completed = {int(row["trial"]) for row in base_trials_init}
+            for row in prop_trials_init:
+                if int(row["trial"]) not in completed:
+                    raise SystemExit(f"{partial_path}: trial {row['trial']} has no baseline. "
+                                     "Resuming both strategies would redraw its debris.")
+
+        # Check every selected scenario before the first checkpoint can replace an existing file.
+        pending.append((s_name, out_path, partial_path, specs, base_res, base_trials_init, prop_trials_init))
+
+    for s_name, out_path, partial_path, specs, base_res, base_trials_init, prop_trials_init in pending:
+        cfg = SCENARIOS[s_name]
 
         def _save_checkpoint(_rec: dict, _cur: List[dict], *, phase: str) -> None:
             payload = {
@@ -1968,7 +2083,7 @@ def main():
             }
             _write_json_atomic(partial_path, payload)
 
-        if base_res is None and not args.proposed_only:
+        if base_res is None:
             base_res = run_strategy_suite(
                 cfg,
                 "baseline",
@@ -1982,19 +2097,11 @@ def main():
                 kill_stale=args.kill_stale,
                 strict_collision_free=(not args.allow_collision_pass),
                 max_arrival_error_m=args.max_arrival_error_m,
+                contact_run=(ContactRun(Path(args.out_dir) / "contacts" / s_name / "baseline",
+                                        args.contact_plugin) if args.contact_plugin else None),
             )
             base_trials_init = list(base_res["trials"])
             _save_checkpoint({}, base_trials_init, phase="baseline")
-        elif base_res is None and args.proposed_only:
-            # Check if out_path or summary already has baseline before falling back to empty
-            if os.path.exists(out_path):
-                with open(out_path, "r") as f:
-                    existing_out = json.load(f)
-                ex_trials = list(existing_out.get("baseline", {}).get("trials", []))
-                if ex_trials:
-                    base_res = _summarize_results(cfg, "baseline", ex_trials)
-            if base_res is None:
-                base_res = _summarize_results(cfg, "baseline", [])
 
         prop_extra_params = list(args.controller_param)
         if args.disable_spatiotemporal_control:
@@ -2016,6 +2123,8 @@ def main():
             strict_collision_free=(not args.allow_collision_pass),
             max_arrival_error_m=args.max_arrival_error_m,
             extra_controller_params=prop_extra_params,
+            contact_run=(ContactRun(Path(args.out_dir) / "contacts" / s_name / "proposed",
+                                    args.contact_plugin) if args.contact_plugin else None),
         )
 
         # Save fixed specs and A/B comparison JSON
@@ -2049,7 +2158,7 @@ def main():
         all_reports[s_name] = scen_report
 
     # Aggregate all ab_*_{trials}trials.json files in args.out_dir into ab_summary_all_{trials}trials.json
-    full_dir_reports = {}
+    full_dir_reports = dict(all_reports)
     for s_key, s_cfg in SCENARIOS.items():
         s_file = os.path.join(args.out_dir, f"ab_{s_key}_{args.trials}trials.json")
         if os.path.exists(s_file):

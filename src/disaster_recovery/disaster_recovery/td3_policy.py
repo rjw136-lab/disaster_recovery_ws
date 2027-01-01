@@ -16,6 +16,8 @@ Hierarchical Hybrid Recovery Architecture - Layer 2: Local Reactive Avoidance (T
 
 import os
 import math
+from typing import TYPE_CHECKING, Optional
+
 import numpy as np
 
 try:
@@ -71,7 +73,7 @@ def normalize_angle(angle: float) -> float:
 # -----------------------------------------------------------------------------------------------
 # PyTorch Actor-Critic Architecture
 # -----------------------------------------------------------------------------------------------
-if TORCH_AVAILABLE:
+if TYPE_CHECKING or TORCH_AVAILABLE:
     class TD3Actor(nn.Module):
         """
         Residual TD3 Actor with Heuristic Potential Field / VFH Prior:
@@ -119,7 +121,9 @@ if TORCH_AVAILABLE:
             right_sec = torch.flip(laser_m[..., 18:24], dims=[-1])
 
             left_pen = torch.clamp((PRIOR_OBS_THRESHOLD - left_sec) / PRIOR_OBS_THRESHOLD, min=0.0) ** PRIOR_REPULSE_EXP
-            right_pen = torch.clamp((PRIOR_OBS_THRESHOLD - right_sec) / PRIOR_OBS_THRESHOLD, min=0.0) ** PRIOR_REPULSE_EXP
+            right_pen = (
+                torch.clamp((PRIOR_OBS_THRESHOLD - right_sec) / PRIOR_OBS_THRESHOLD, min=0.0) ** PRIOR_REPULSE_EXP
+            )
 
             repulse_w = torch.sum((right_pen - left_pen) * self.sector_weights, dim=-1, keepdim=True)
 
@@ -178,7 +182,6 @@ if TORCH_AVAILABLE:
 
             return torch.cat([v, w], dim=-1)
 
-
     class TD3Critic(nn.Module):
         """
         Twin Critic Network Q1, Q2 (s, a_norm | phi_1, phi_2) for TD3 value estimation.
@@ -217,6 +220,7 @@ if TORCH_AVAILABLE:
 else:
     class TD3Actor:
         pass
+
     class TD3Critic:
         pass
 
@@ -272,7 +276,7 @@ def extract_state_vector(
             # Entire scan is invalid: induce conservative deceleration / obstacle avoidance
             state[:num_laser_bins] = safe_fallback_norm
         else:
-            ranges = raw.copy()
+            ranges: np.ndarray = raw.copy()
             # 1) +inf or > max_laser_range -> max_laser_range
             far_mask = valid_mask & (np.isposinf(ranges) | (ranges > max_laser_range))
             ranges[far_mask] = max_laser_range
@@ -462,7 +466,7 @@ class TD3LocalAvoidancePolicy:
     """
     def __init__(
         self,
-        model_path: str = None,
+        model_path: Optional[str] = None,
         max_v: float = 0.15,
         min_v: float = 0.03,
         max_w: float = 0.60,

@@ -1,0 +1,2055 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TB3 재난 탐사 · 자율 복귀 관제</title>
+  <link rel="stylesheet" href="hud.css" />
+  <style>
+    /* ------------------------------------------------------------------
+       Design tokens — slate mission-control palette
+       (JS rewrites utility classNames on status elements; only shape is
+        normalised here via id selectors so semantic colours still apply.)
+       ------------------------------------------------------------------ */
+    :root {
+      --bg: #07090d;
+      --bg-grad: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.06), transparent 60%),
+                 radial-gradient(900px 500px at 100% 0%, rgba(16, 185, 129, 0.04), transparent 60%);
+      --surface: #0d1117;
+      --surface-2: #121821;
+      --surface-3: #18202b;
+      --line: #1d2633;
+      --line-hi: #2a3544;
+      --text: #e6edf3;
+      --text-2: #a3b0c2;
+      --text-3: #6b7a8f;
+      --accent: #38bdf8;
+      --accent-2: #0ea5e9;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --font-sans: "Pretendard", "Pretendard Variable", "Noto Sans KR", "Noto Sans CJK KR", "Apple SD Gothic Neo", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg-grad), var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+      padding: 14px;
+    }
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
+    }
+
+    /* ---------- App shell ---------- */
+    .app {
+      max-width: 1680px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: calc(100vh - 28px);
+    }
+    .cockpit {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; }
+    @media (min-width: 1100px) {
+      .cockpit { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+    }
+
+    /* ---------- Panels ---------- */
+    .card {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 40%), var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 10px 30px -12px rgba(0, 0, 0, 0.6);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 26px;
+    }
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-2);
+      margin: 0;
+    }
+    .panel-title .bar {
+      width: 3px; height: 12px; border-radius: 2px; background: var(--accent);
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+    }
+    .panel-title .bar.red { background: var(--danger); box-shadow: 0 0 8px rgba(248, 113, 113, 0.7); animation: blink 1.6s ease-in-out infinite; }
+    .panel-meta { font-size: 10.5px; color: var(--text-3); }
+    @keyframes blink { 50% { opacity: 0.35; } }
+
+    .glass {
+      background: rgba(10, 14, 20, 0.72);
+      -webkit-backdrop-filter: blur(12px) saturate(140%);
+      backdrop-filter: blur(12px) saturate(140%);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+    }
+
+    /* ---------- Header ---------- */
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 10px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-mark {
+      position: relative;
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      background: linear-gradient(135deg, #0ea5e9 0%, #10b981 100%);
+      display: grid; place-items: center;
+      box-shadow: 0 6px 18px -6px rgba(14, 165, 233, 0.7);
+    }
+    .brand-mark svg { width: 18px; height: 18px; color: #04121c; }
+    .brand-mark #conn-dot {
+      position: absolute; right: -3px; bottom: -3px;
+      width: 11px !important; height: 11px !important;
+      border: 2px solid var(--surface);
+    }
+    .brand-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .brand-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; letter-spacing: -0.02em; margin: 0; color: #fff; }
+    .brand-sub { font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    #state-pill, #gate-pill, #onboard-pill, .stat-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 11px; border-radius: 9px;
+      font-size: 11px; white-space: nowrap;
+    }
+    #state-pill { font-size: 12px; background: var(--surface-3); border-color: var(--line-hi); }
+    #state-dot { flex-shrink: 0; }
+    #state-text { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+    .stat-pill { background: var(--surface-2); border: 1px solid var(--line); color: var(--text-3); }
+    .stat-pill strong { color: var(--text); font-weight: 600; }
+    .stat-sep { width: 1px; height: 18px; background: var(--line-hi); margin: 0 4px; }
+
+    /* JS-managed badges: normalise shape only */
+    #source-badge, #teleop-badge, #auth-status-badge, #gate-state-badge, #onboard-state-badge, #yolo-fps-badge {
+      display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+      border-radius: 6px; font-size: 10px; letter-spacing: 0.02em; white-space: nowrap;
+    }
+    #auth-status-badge.hidden { display: none; }
+
+    /* ---------- Buttons / chips ---------- */
+    .chip {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 28px; padding: 0 10px; border-radius: 8px;
+      font-size: 11.5px; font-weight: 500;
+      color: var(--text-2);
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .chip:hover { color: #fff; border-color: rgba(148, 163, 184, 0.3); }
+    .chip.active { color: #fff; background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); }
+    .chip.tone-amber { color: #fcd34d; border-color: rgba(245, 158, 11, 0.3); }
+    .chip.tone-amber:hover { background: rgba(245, 158, 11, 0.14); }
+    .chip.tone-rose { color: #fda4af; border-color: rgba(244, 63, 94, 0.3); }
+    .chip.tone-rose:hover { background: rgba(244, 63, 94, 0.14); }
+    .chip-select {
+      height: 28px; padding: 0 26px 0 10px; border-radius: 8px;
+      font-size: 11.5px; color: var(--text); cursor: pointer;
+      -webkit-appearance: none; appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, #94a3b8 50%), linear-gradient(135deg, #94a3b8 50%, transparent 50%);
+      background-position: calc(100% - 13px) 12px, calc(100% - 9px) 12px;
+      background-size: 4px 4px; background-repeat: no-repeat;
+    }
+    .chip-select option { background: #0d1117; color: var(--text); }
+    .toolbar { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 11px; }
+    .toolbar .divider { width: 1px; height: 18px; background: rgba(148, 163, 184, 0.18); margin: 0 3px; }
+    .segmented { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; }
+    .segmented .chip { height: 24px; padding: 0 9px; font-size: 11px; border: 1px solid transparent; background: transparent; }
+    .segmented .chip { color: var(--text-3); }
+    .segmented .chip.active { color: #e0f2fe; background: rgba(56, 189, 248, 0.16); border-color: transparent; }
+
+    /* ---------- Tactical map ---------- */
+    .map-card { position: relative; overflow: hidden; flex: 1 1 0; min-height: 380px; background: #05070a; }
+    .map-card::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.45) 100%);
+    }
+    .canvas-fill { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .map-overlay { position: absolute; z-index: 5; }
+    .map-overlay.tl { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+    .map-overlay.tr { top: 12px; right: 12px; }
+    .map-readouts {
+      position: absolute; z-index: 5; inset: auto 12px 12px;
+      display: flex; gap: 5px; flex-wrap: wrap; justify-content: space-between;
+    }
+    .map-readouts .readout { position: static; max-width: 100%; }
+    .readout {
+      display: flex; align-items: stretch; border-radius: 10px; overflow: hidden;
+      font-size: 11px;
+    }
+    .readout > div { display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; border-left: 1px solid rgba(148, 163, 184, 0.12); overflow-wrap: anywhere; }
+    .readout > div:first-child { border-left: 0; }
+    .readout .k { font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-3); font-family: var(--font-sans); }
+    .readout .v { color: #fff; font-weight: 600; font-size: 12.5px; }
+    .readout .u { color: var(--text-3); font-size: 10px; margin-left: 2px; font-weight: 400; }
+
+    /* ---------- Teleop console ---------- */
+    .console {
+      display: grid; gap: 16px; padding: 14px 16px; align-items: center;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    @media (min-width: 760px) {
+      .console { grid-template-columns: minmax(0, 1fr) auto auto; }
+    }
+    .console-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .console-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .hint { font-size: 11.5px; color: var(--text-3); line-height: 1.55; }
+    .hint strong { color: var(--text); font-weight: 600; }
+    kbd {
+      display: inline-flex; align-items: center; height: 18px; padding: 0 5px;
+      border-radius: 5px; border: 1px solid var(--line-hi); border-bottom-width: 2px;
+      background: var(--surface-3); color: var(--text); font-family: var(--font-mono); font-size: 10px;
+    }
+    .token-field {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 8px;
+      border-radius: 7px; background: var(--surface-2); border: 1px solid var(--line);
+      font-size: 10.5px; color: var(--text-3);
+    }
+    .token-field:focus-within { border-color: rgba(56, 189, 248, 0.6); }
+    #auth-token-input {
+      width: 110px; height: 18px; padding: 0 6px; border: 0; border-radius: 5px;
+      background: transparent; color: var(--text); font-size: 10.5px; outline: none;
+    }
+    .sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .slider {
+      display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+      border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line);
+    }
+    .slider-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5px; color: var(--text-3); }
+    .slider-head span:last-child { color: var(--text); font-size: 11.5px; font-weight: 600; }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 4px;
+      background: var(--line-hi); outline: none; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+      background: #fff; border: 3px solid var(--thumb, var(--accent)); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.35);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #fff; border: 3px solid var(--thumb, var(--accent)); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.35);
+    }
+    input[type="range"]::-moz-range-progress { background: var(--thumb, var(--accent)); height: 4px; border-radius: 4px; }
+    #speed-v { --thumb: #38bdf8; }
+    #speed-w { --thumb: #34d399; }
+
+    .dpad { display: grid; grid-template-columns: repeat(3, 54px); grid-template-rows: repeat(3, 46px); gap: 6px; justify-content: center; }
+    .keycap {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      line-height: 1; cursor: pointer;
+      background: linear-gradient(180deg, #1c2430 0%, #141a23 100%);
+      border: 1px solid var(--line-hi);
+      border-bottom: 3px solid #05070a;
+      color: var(--text);
+      border-radius: 10px;
+      transition: transform 70ms ease, background 90ms ease, border-color 90ms ease, box-shadow 90ms ease;
+      touch-action: none;
+    }
+    .keycap .glyph { font-size: 12px; }
+    .keycap .cap { font-family: var(--font-mono); font-size: 9px; color: var(--text-3); }
+    .keycap:hover { background: linear-gradient(180deg, #232d3b 0%, #19212c 100%); border-color: #3a4757; }
+    .keycap.pressed {
+      transform: translateY(2px); border-bottom-width: 1px;
+      background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+      border-color: #7dd3fc; color: #fff;
+      box-shadow: 0 0 18px rgba(14, 165, 233, 0.55);
+    }
+    .keycap.pressed .cap { color: rgba(255, 255, 255, 0.8); }
+    .console button:disabled { cursor: default; opacity: 0.5; animation: none; }
+    .keycap-stop { background: linear-gradient(180deg, #2a1418 0%, #1b0c0f 100%); border-color: #4c1d24; color: #fca5a5; }
+    .keycap-stop:hover { background: linear-gradient(180deg, #3a1820 0%, #261015 100%); border-color: #ef4444; }
+    .keycap-stop .glyph { font-size: 11px; font-weight: 700; }
+    .keycap-stop.pressed { background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%); border-color: #fca5a5; box-shadow: 0 0 18px rgba(239, 68, 68, 0.55); }
+
+    .kill-btn {
+      position: relative; overflow: hidden;
+      width: 124px; height: 150px; flex-shrink: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px; cursor: pointer;
+      background: linear-gradient(180deg, #221708 0%, #160f06 100%);
+      border: 1px solid #6b3a0c;
+      border-bottom: 3px solid #05070a;
+      color: #fcd34d;
+      border-radius: 14px;
+    }
+    .kill-btn::before {
+      content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px;
+      background: repeating-linear-gradient(-45deg, #f59e0b 0 8px, #0b0b0b 8px 16px); opacity: 0.85;
+    }
+    .kill-btn:hover { border-color: #f59e0b; color: #fef3c7; background: linear-gradient(180deg, #2e1f0a 0%, #1c1307 100%); }
+    .kill-btn .key {
+      font-family: var(--font-mono); font-size: 20px; font-weight: 800;
+      width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center;
+      background: rgba(0, 0, 0, 0.4); border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 35%, transparent);
+    }
+    #blackout-h-label { font-size: 13px; font-weight: 700; }
+    #blackout-h-sub { font-family: var(--font-mono); font-size: 10px; opacity: 0.7; }
+    .kill-btn.active-blackout {
+      background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+      border-color: #fca5a5; color: #fff;
+      box-shadow: 0 0 28px rgba(239, 68, 68, 0.5);
+      animation: killPulse 1.2s ease-in-out infinite;
+    }
+    .kill-btn.active-blackout::before { background: repeating-linear-gradient(-45deg, #fff 0 8px, #7f1d1d 8px 16px); }
+    @keyframes killPulse { 50% { box-shadow: 0 0 6px rgba(239, 68, 68, 0.25); } }
+
+    /* ---------- Camera ---------- */
+    .vision { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .feed {
+      position: relative; overflow: hidden; border-radius: 10px; background: #000;
+      border: 1px solid var(--line); width: 100%; height: clamp(190px, 27vh, 320px);
+    }
+    .feed .canvas-fill, .feed img { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .feed-corner { position: absolute; width: 14px; height: 14px; border-color: rgba(56, 189, 248, 0.55); border-style: solid; z-index: 5; pointer-events: none; }
+    .feed-corner.c1 { top: 8px; left: 8px; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
+    .feed-corner.c2 { top: 8px; right: 8px; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
+    .feed-corner.c3 { bottom: 8px; left: 8px; border-width: 0 0 2px 2px; border-bottom-left-radius: 4px; }
+    .feed-corner.c4 { bottom: 8px; right: 8px; border-width: 0 2px 2px 0; border-bottom-right-radius: 4px; }
+    .feed-stats { display: flex; align-items: center; gap: 12px; font-size: 11px; color: var(--text-3); }
+    .feed-stats strong { color: var(--text); font-weight: 600; }
+
+    /* ---------- Metrics ---------- */
+    .metrics { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tile {
+      position: relative; padding: 8px 11px; border-radius: 11px;
+      background: var(--surface-2); border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 4px; min-width: 0;
+    }
+    .tile-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--text-3); }
+    .tile-head .label { font-weight: 600; color: var(--text-2); }
+    .tile-value { display: flex; align-items: baseline; gap: 4px; }
+    #val-v, #val-w, #lidar-min-val, #gas-val { font-size: 20px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; }
+    .tile-unit { font-size: 10.5px; color: var(--text-3); }
+    .track { width: 100%; height: 4px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
+    .track > div { height: 100%; border-radius: 4px; }
+    #gate-bytes-val, #onboard-rate-temp { font-size: 12.5px; }
+    #gate-counts-sub, #onboard-counts-sub { font-size: 10px; color: var(--text-2); }
+    .tile .truncate { white-space: normal; overflow-wrap: anywhere; }
+    .spark-wrap { display: flex; flex-direction: column; gap: 6px; }
+    #sparkline-canvas { height: 32px; border-radius: 8px; background: #05070a; border: 1px solid var(--line); }
+
+    /* Detail values come from the latest ROS messages, independently of the map refresh. */
+    .diagnostics { padding: 10px 14px; }
+    .diagnostics summary { cursor: pointer; color: var(--text-2); font-size: 12px; font-weight: 700; }
+    .diagnostics summary::marker { color: var(--accent); }
+    #fault-val { margin-left: 10px; font-size: 11px; overflow-wrap: anywhere; }
+    #heartbeat-status { float: right; font-size: 11px; }
+    .diag-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px;
+      border-top: 1px solid var(--line); padding-top: 9px; margin-top: 9px;
+      font-size: 11px; line-height: 1.65; color: var(--text-2); overflow-wrap: anywhere;
+    }
+    .diag-grid h3 { font-size: 11px; color: var(--text); font-weight: 700; margin: 0 0 2px; }
+    .diag-grid .mono { white-space: pre-line; user-select: text; }
+    #gas-detail { color: var(--text-2); }
+    .map-message {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      font-size: 13px; text-align: center; color: var(--text-2);
+      background: #090d14e6; border-radius: 6px; padding: 6px 10px;
+    }
+    .feed .signal, #gate-blocked-overlay { z-index: 10; background: #090d14; }
+    #alert-banner { z-index: 20; }
+    .tile-head, .feed-stats, .console .panel-head, .vision .panel-head { flex-wrap: wrap; }
+
+    /* ---------- Log ---------- */
+    .log-card { padding: 12px; display: flex; flex-direction: column; gap: 8px; flex: 1 1 0; min-height: 110px; }
+    #event-log {
+      flex: 1 1 0; min-height: 56px; max-height: 150px; overflow-y: auto; overflow-wrap: anywhere;
+      padding: 8px 10px; border-radius: 9px; background: #05070a; border: 1px solid var(--line);
+      font-size: 10.5px; line-height: 1.7;
+    }
+    #event-log > div { padding-left: 8px; border-left: 2px solid currentColor; border-left-color: color-mix(in srgb, currentColor 40%, transparent); }
+    #event-log > div + div { margin-top: 3px; }
+    .dark-scroll::-webkit-scrollbar { width: 6px; }
+    .dark-scroll::-webkit-scrollbar-track { background: transparent; }
+    .dark-scroll::-webkit-scrollbar-thumb { background: var(--line-hi); border-radius: 6px; }
+    .dark-scroll { scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
+
+    /* ---------- Mission rail ---------- */
+    .rail { display: flex; align-items: center; gap: 10px; padding: 12px 20px; overflow-x: auto; }
+    .rail-step {
+      position: relative; display: flex; align-items: center; gap: 9px; white-space: nowrap;
+      font-size: 12px; color: var(--text-3); transition: color 180ms ease;
+    }
+    .rail-step .dot {
+      width: 12px; height: 12px; border-radius: 9999px; flex-shrink: 0;
+      background: var(--surface-3); border: 2px solid var(--line-hi);
+      transition: all 180ms ease;
+    }
+    .rail-line { flex: 1 1 24px; min-width: 24px; height: 2px; border-radius: 2px; background: var(--line); transition: background 180ms ease; }
+    .rail-step.done { color: var(--text-2); }
+    .rail-step.done .dot { background: var(--accent-2); border-color: #7dd3fc; }
+    .rail-step.done + .rail-line { background: linear-gradient(90deg, var(--accent-2), rgba(14, 165, 233, 0.35)); }
+    .rail-step.active { color: #fff; font-weight: 700; }
+    .rail-step.active .dot {
+      background: var(--ok); border-color: #a7f3d0;
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18), 0 0 12px rgba(16, 185, 129, 0.8);
+    }
+
+    .pulse-alert { animation: pAlert 1.1s ease-in-out infinite; }
+    @keyframes pAlert {
+      0%, 100% { border-color: rgba(239, 68, 68, 0.5); }
+      50% { border-color: rgba(239, 68, 68, 1); box-shadow: 0 0 22px rgba(239, 68, 68, 0.35); }
+    }
+    .hidden { display: none !important; }
+
+    @media (max-width: 759px) {
+      .console { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 12px; }
+      .console-info { grid-column: 1 / -1; }
+      .readout > div { padding: 5px 6px; }
+      .rail { flex-wrap: wrap; padding: 12px; gap: 8px 18px; }
+      .rail-step { font-size: 11px; }
+      .rail-line { display: none; }
+    }
+    @media (max-width: 640px) {
+      body { padding: 8px; }
+      .diag-grid { grid-template-columns: minmax(0, 1fr); }
+      .brand-sub, .stat-sep { display: none; }
+      .map-overlay.tr { top: 58px; right: auto; left: 12px; }
+      .map-overlay.tl { max-width: calc(100% - 24px); }
+      .toolbar { overflow-x: auto; white-space: nowrap; }
+      .toolbar > * { flex-shrink: 0; }
+      .tile { padding: 8px; }
+      #heartbeat-status { display: block; float: none; margin-top: 3px; }
+      .panel-meta { font-size: 9px; }
+      .map-card { min-height: 440px; }
+      #tactical-canvas { top: 66px; height: calc(100% - 202px); }
+      .map-message { top: 42%; }
+    }
+    @media (max-width: 520px) {
+      .map-readouts .readout { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .map-readouts .br { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .readout .v { font-size: 11px; }
+      .readout .k { letter-spacing: normal; }
+      .tile:nth-child(n+5) { grid-column: 1 / -1; }
+      .panel-meta { display: none; }
+      .map-card { min-height: 475px; }
+      #tactical-canvas { height: calc(100% - 235px); }
+      .kill-btn { width: 108px; padding: 6px; }
+    }
+    @media (max-width: 369px) {
+      .sliders { grid-template-columns: minmax(0, 1fr); }
+      .tile:nth-child(n+3) { grid-column: 1 / -1; }
+      .dpad { grid-template-columns: repeat(3, 46px); }
+      .kill-btn { width: 96px; }
+      #blackout-h-label { font-size: 11px; }
+    }
+  </style>
+</head>
+<body class="select-none">
+  <div class="app">
+    <!-- 상단 바 -->
+    <header class="card topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <div class="rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" id="conn-dot"></div>
+        </div>
+        <div class="brand-text">
+          <h1 class="brand-title">
+            TB3 재난 구조 관제
+            <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">
+              연결 대기
+            </span>
+          </h1>
+          <span class="brand-sub mono">TurtleBot3 Burger · ROS 2 Humble · 자율 복귀</span>
+        </div>
+      </div>
+
+      <div class="statusbar">
+        <span id="state-pill" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100 font-semibold flex items-center gap-1.5">
+          <span id="state-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+          <span id="state-text">상태 수신 대기</span>
+        </span>
+        <span id="gate-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+          게이트 대기
+        </span>
+        <span id="onboard-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+          온보드 대기
+        </span>
+        <span class="stat-sep"></span>
+        <span class="stat-pill mono"><span id="rate-label">SSE 설정</span> <strong id="hz-val">—</strong> Hz</span>
+        <span class="stat-pill mono">CBF 평균 <strong id="cbf-ms-top">—</strong> ms</span>
+        <span class="stat-pill mono">T+ <strong id="sim-clock">—</strong></span>
+      </div>
+    </header>
+
+    <!-- 메인 코크핏 (좌 7 : 우 5) -->
+    <main class="cockpit">
+      <!-- 좌측: 전술 지도 + 조종 콘솔 -->
+      <section class="col">
+        <div class="card map-card">
+          <canvas id="tactical-canvas" class="canvas-fill"></canvas>
+          <div id="map-message" class="map-message hidden">위치 수신 대기</div>
+
+          <!-- 좌상단: 시나리오 / 라이브 툴바 -->
+          <div class="map-overlay tl">
+            <div id="live-controls" class="hidden glass toolbar">
+              <button type="button" id="btn-follow" class="chip active">로봇 추적</button>
+              <button type="button" id="btn-clear-trail" class="chip">궤적 초기화</button>
+            </div>
+            <div id="demo-controls" class="glass toolbar">
+              <select id="scenario-select" class="glass chip-select outline-none">
+                <option value="crossfire">데모: 동적 교차 통로</option>
+                <option value="smoke">데모: 가스 누출 복도</option>
+                <option value="docking">데모: ArUco 도킹</option>
+              </select>
+              <span class="divider"></span>
+              <button type="button" id="btn-play" class="chip">일시정지</button>
+              <button type="button" id="btn-reset" class="chip">리셋</button>
+              <span class="divider"></span>
+              <button type="button" id="btn-gas" class="chip tone-amber border">가스</button>
+              <button type="button" id="btn-survivor" class="chip tone-rose border">생존자</button>
+            </div>
+          </div>
+
+          <!-- 우상단: 레이어 토글 -->
+          <div class="map-overlay tr glass segmented">
+            <button type="button" data-layer="lidar" class="chip active">라이다</button>
+            <button type="button" data-layer="semantic" class="chip active">시맨틱</button>
+            <button type="button" data-layer="cbf" class="chip active">CBF</button>
+            <button type="button" data-layer="imm" class="chip active">IMM</button>
+            <button type="button" data-layer="lane" class="chip active">경로</button>
+          </div>
+
+          <div class="map-readouts">
+            <div class="map-overlay bl glass readout mono">
+              <div><span class="k">X</span><span class="v"><span id="pose-x">—</span><span class="u">m</span></span></div>
+              <div><span class="k">Y</span><span class="v"><span id="pose-y">—</span><span class="u">m</span></span></div>
+              <div><span class="k">방위</span><span class="v"><span id="pose-yaw">—</span><span class="u">°</span></span></div>
+              <div><span class="k">원점 거리</span><span class="v"><span id="dist-base" class="text-emerald-400">—</span><span class="u">m</span></span></div>
+            </div>
+
+            <div class="map-overlay br glass readout mono">
+              <div><span class="k">맵</span><span class="v"><span id="map-badge" class="text-zinc-300">—</span></span></div>
+              <div><span class="k">모델</span><span class="v"><span id="urdf-badge" class="text-emerald-400">—</span></span></div>
+              <div><span class="k">시맨틱</span><span class="v"><span id="sem-cnt" class="text-cyan-400">—</span></span></div>
+              <div><span class="k">스택</span><span class="v"><span id="stack-cnt">—</span></span></div>
+              <div><span class="k">CBF 개입</span><span class="v"><span id="cbf-intv">—</span></span></div>
+              <div><span class="k">교차</span><span class="v"><span id="lane-badge" class="text-blue-400">—</span></span></div>
+            </div>
+          </div>
+        </div>
+
+        <details id="diagnostics" class="card diagnostics" open>
+          <summary>복귀 진단<span id="fault-val"></span><span id="heartbeat-status" class="mono"></span></summary>
+          <div class="diag-grid">
+            <div>
+              <h3>제어기 · 수신 경과</h3>
+              <div id="status-detail" class="mono"></div>
+            </div>
+            <div>
+              <h3>CBF-QP · 누적 통계</h3>
+              <div id="cbf-detail" class="mono"></div>
+            </div>
+            <div>
+              <h3>온보드 YOLO · 지연 (ms)</h3>
+              <div id="latency-detail" class="mono"></div>
+            </div>
+            <div>
+              <h3>온보드 YOLO · 제외 사유별 누계</h3>
+              <div id="drops-detail" class="mono"></div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 수동 조종 콘솔 (꾹 눌러서 이동 + H 하트비트 전환) -->
+        <div class="card console">
+          <div class="console-info">
+            <div class="panel-head">
+              <h2 class="panel-title"><span class="bar"></span>수동 조종</h2>
+              <div class="console-row">
+                <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
+                <span id="auth-status-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hidden">인증 필요</span>
+                <label class="token-field">
+                  토큰
+                  <input id="auth-token-input" type="password" autocomplete="off" placeholder="X-Auth-Token" class="mono" />
+                </label>
+              </div>
+            </div>
+            <p class="hint">
+              <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 또는 방향키를 <strong>누르는 동안</strong> 이동을 요청한다. 키를 떼거나 <kbd>SPACE</kbd>를 누르면 정지를 요청한다. <kbd>H</kbd> 하트비트 전환.
+            </p>
+            <div class="sliders">
+              <label class="slider">
+                <span class="slider-head"><span>선속도</span><span id="speed-v-lbl" class="mono">0.16 m/s</span></span>
+                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="accent-blue-500" />
+              </label>
+              <label class="slider">
+                <span class="slider-head"><span>회전 속도</span><span id="speed-w-lbl" class="mono">1.0 rad/s</span></span>
+                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="accent-emerald-500" />
+              </label>
+            </div>
+          </div>
+
+          <!-- D-Pad -->
+          <div class="dpad">
+            <div></div>
+            <button type="button" id="key-up" data-dir="up" class="keycap"><span class="glyph">▲</span><span class="cap">W</span></button>
+            <div></div>
+            <button type="button" id="key-left" data-dir="left" class="keycap"><span class="glyph">◀</span><span class="cap">A</span></button>
+            <button type="button" id="key-stop" data-dir="stop" class="keycap keycap-stop"><span class="glyph">정지</span><span class="cap">SPACE</span></button>
+            <button type="button" id="key-right" data-dir="right" class="keycap"><span class="glyph">▶</span><span class="cap">D</span></button>
+            <div></div>
+            <button type="button" id="key-down" data-dir="down" class="keycap"><span class="glyph">▼</span><span class="cap">S</span></button>
+            <div></div>
+          </div>
+
+          <!-- H 하트비트 전환 -->
+          <button type="button" id="btn-blackout-h" class="kill-btn">
+            <span class="key">H</span>
+            <span id="blackout-h-label">하트비트 차단</span>
+            <span id="blackout-h-sub">호스트 발행 요청</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 우측: 카메라 + 계기판 + 로그 -->
+      <section class="col">
+        <!-- YOLO26n 카메라 피드 -->
+        <div id="vision-card" class="card vision">
+          <div class="panel-head">
+            <h2 class="panel-title"><span class="bar red"></span>YOLO26n 카메라
+              <span id="yolo-fps-badge" class="mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">—</span>
+            </h2>
+            <div class="feed-stats">
+              <span>탐지 <strong id="yolo-obj-count" class="mono text-zinc-200">—</strong></span>
+              <span>음성 <strong id="whisper-status" class="text-zinc-500">—</strong></span>
+            </div>
+          </div>
+
+          <div class="feed">
+            <img id="yolo-mjpeg" alt="YOLO26n 스트림" class="hidden object-contain bg-black" />
+            <canvas id="yolo-sim-canvas" class="canvas-fill"></canvas>
+            <span class="feed-corner c1"></span><span class="feed-corner c2"></span>
+            <span class="feed-corner c3"></span><span class="feed-corner c4"></span>
+            <div id="gate-blocked-overlay" class="hidden absolute inset-0 z-10 bg-zinc-950/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
+              <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300">STREAM GATE BLOCKED</span>
+              <div class="text-xs font-semibold text-zinc-100">Wi-Fi 영상·음성 송신 차단 중</div>
+              <div id="gate-overlay-detail" class="mono text-[10.5px] text-zinc-300">—</div>
+            </div>
+            <div id="yolo-offline-overlay" class="signal hidden absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
+              <span id="video-status" class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300">SIGNAL LOST</span>
+              <div id="video-detail" class="text-xs font-semibold text-zinc-100">영상 수신 대기</div>
+            </div>
+            <div id="alert-banner" class="hidden absolute top-2.5 left-2.5 right-2.5 z-20 text-xs font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white flex items-center justify-between shadow-lg">
+              <span id="alert-banner-text">생존자 감지됨</span>
+              <span class="mono text-[10px] bg-black/30 px-1.5 py-0.5 rounded">긴급 경보</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 계기판 -->
+        <div class="card metrics">
+          <div class="panel-head">
+            <h2 class="panel-title"><span class="bar"></span>텔레메트리</h2>
+          </div>
+          <div class="tile-grid">
+            <div class="tile">
+              <div class="tile-head"><span class="label">선속도 명령</span><span class="mono">m/s</span></div>
+              <div class="tile-value"><span id="val-v" class="mono text-xl font-bold text-white">—</span></div>
+              <div class="track"><div id="bar-v" class="h-full bg-blue-500 rounded-full transition-all duration-100" style="width: 0%"></div></div>
+            </div>
+
+            <div class="tile">
+              <div class="tile-head"><span class="label">각속도 명령</span><span class="mono">rad/s</span></div>
+              <div class="tile-value"><span id="val-w" class="mono text-xl font-bold text-white">—</span></div>
+              <div class="track"><div id="bar-w" class="h-full bg-emerald-500 rounded-full transition-all duration-100" style="width: 0%"></div></div>
+            </div>
+
+            <div class="tile">
+              <div class="tile-head"><span class="label">최소 라이다 거리</span><span id="imm-count" class="mono text-[10px] text-amber-400">—</span></div>
+              <div class="tile-value"><span id="lidar-min-val" class="mono text-lg font-bold text-emerald-400">—</span></div>
+              <div class="track"><div id="lidar-min-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 0%"></div></div>
+            </div>
+
+            <div class="tile">
+              <div class="tile-head"><span class="label" title="제어기 설정과 다를 수 있다">MQ-2 <span class="mono tile-unit">표시 기준 0.40</span></span><span class="mono" id="gas-detail"></span></div>
+              <div class="tile-value"><span id="gas-val" class="mono text-lg font-bold text-zinc-400">미수신</span></div>
+              <div class="track"><div id="gas-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-150" style="width: 0%"></div></div>
+            </div>
+
+            <!-- Wi-Fi 스트림 게이트 (#62) -->
+            <div class="tile">
+              <div class="tile-head">
+                <span class="label">Wi-Fi 게이트</span>
+                <span class="flex items-center gap-1">
+                  <span id="gate-sup-badge" class="mono text-[9.5px] text-zinc-500">SUP -</span>
+                  <span id="gate-state-badge" class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">미수신</span>
+                </span>
+              </div>
+              <div id="gate-bytes-val" class="mono text-xs font-bold text-zinc-200 truncate">—</div>
+              <div id="gate-counts-sub" class="mono text-[9.5px] text-zinc-500 truncate">—</div>
+            </div>
+
+            <!-- 온보드 YOLO26n (#56) -->
+            <div class="tile">
+              <div class="tile-head">
+                <span class="label">온보드 YOLO</span>
+                <span id="onboard-state-badge" class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">미수신</span>
+              </div>
+              <div id="onboard-rate-temp" class="mono text-xs font-bold text-zinc-200 truncate">—</div>
+              <div id="onboard-counts-sub" class="mono text-[9.5px] text-zinc-500 truncate">—</div>
+            </div>
+          </div>
+
+          <!-- CBF-QP 스파크라인 -->
+          <div class="spark-wrap">
+            <div class="tile-head"><span class="label">CBF-QP 풀이 시간 · 누적 평균</span><span id="cbf-ms-val" class="mono text-zinc-200 font-semibold">—</span></div>
+            <canvas id="sparkline-canvas" class="w-full block"></canvas>
+          </div>
+        </div>
+
+        <!-- 이벤트 로그 -->
+        <div class="card log-card">
+          <div class="panel-head">
+            <h2 class="panel-title"><span class="bar"></span>시스템 로그</h2>
+            <span class="panel-meta mono">/recovery · /stream_gate · /onboard_yolo</span>
+          </div>
+          <div id="event-log" class="dark-scroll mono"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 하단 5단계 진행 레일 -->
+    <footer class="card rail dark-scroll">
+      <div id="step-0" class="rail-step"><span class="dot"></span><span>1. 수동 조종</span></div>
+      <div class="rail-line"></div>
+      <div id="step-1" class="rail-step"><span class="dot"></span><span>2. 비상 정지</span></div>
+      <div class="rail-line"></div>
+      <div id="step-2" class="rail-step"><span class="dot"></span><span>3. 복귀 · 회피</span></div>
+      <div class="rail-line"></div>
+      <div id="step-3" class="rail-step"><span class="dot"></span><span>4. ArUco 도킹</span></div>
+      <div class="rail-line"></div>
+      <div id="step-4" class="rail-step"><span class="dot"></span><span>5. 임무 완료</span></div>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const isHttpServed = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+      let liveMode = false;
+      let liveData = null;
+      let followRobot = true;
+      let trailClearAfterSeq = 0;
+      const layers = { lidar: true, semantic: true, cbf: true, imm: true, lane: true };
+
+      const dom = {
+        canvas: document.getElementById('tactical-canvas'),
+        mapMessage: document.getElementById('map-message'),
+        yoloCanvas: document.getElementById('yolo-sim-canvas'),
+        yoloImg: document.getElementById('yolo-mjpeg'),
+        yoloOfflineOverlay: document.getElementById('yolo-offline-overlay'),
+        videoStatus: document.getElementById('video-status'),
+        videoDetail: document.getElementById('video-detail'),
+        spark: document.getElementById('sparkline-canvas'),
+        connDot: document.getElementById('conn-dot'),
+        sourceBadge: document.getElementById('source-badge'),
+        stateText: document.getElementById('state-text'),
+        stateDot: document.getElementById('state-dot'),
+        gatePill: document.getElementById('gate-pill'),
+        onboardPill: document.getElementById('onboard-pill'),
+        hzVal: document.getElementById('hz-val'),
+        rateLabel: document.getElementById('rate-label'),
+        cbfMsTop: document.getElementById('cbf-ms-top'),
+        cbfMsVal: document.getElementById('cbf-ms-val'),
+        simClock: document.getElementById('sim-clock'),
+        poseX: document.getElementById('pose-x'),
+        poseY: document.getElementById('pose-y'),
+        poseYaw: document.getElementById('pose-yaw'),
+        distBase: document.getElementById('dist-base'),
+        stackCnt: document.getElementById('stack-cnt'),
+        cbfIntv: document.getElementById('cbf-intv'),
+        valV: document.getElementById('val-v'),
+        barV: document.getElementById('bar-v'),
+        valW: document.getElementById('val-w'),
+        barW: document.getElementById('bar-w'),
+        lidarMinVal: document.getElementById('lidar-min-val'),
+        lidarMinBar: document.getElementById('lidar-min-bar'),
+        gasVal: document.getElementById('gas-val'),
+        gasDetail: document.getElementById('gas-detail'),
+        gasBar: document.getElementById('gas-bar'),
+        immCount: document.getElementById('imm-count'),
+        faultVal: document.getElementById('fault-val'),
+        diagnostics: document.getElementById('diagnostics'),
+        heartbeatStatus: document.getElementById('heartbeat-status'),
+        statusDetail: document.getElementById('status-detail'),
+        cbfDetail: document.getElementById('cbf-detail'),
+        latencyDetail: document.getElementById('latency-detail'),
+        dropsDetail: document.getElementById('drops-detail'),
+        mapBadge: document.getElementById('map-badge'),
+        urdfBadge: document.getElementById('urdf-badge'),
+        semCnt: document.getElementById('sem-cnt'),
+        laneBadge: document.getElementById('lane-badge'),
+        eventLog: document.getElementById('event-log'),
+        yoloFps: document.getElementById('yolo-fps-badge'),
+        yoloObjCount: document.getElementById('yolo-obj-count'),
+        whisperStatus: document.getElementById('whisper-status'),
+        gateBlockedOverlay: document.getElementById('gate-blocked-overlay'),
+        gateOverlayDetail: document.getElementById('gate-overlay-detail'),
+        gateStateBadge: document.getElementById('gate-state-badge'),
+        gateSupBadge: document.getElementById('gate-sup-badge'),
+        gateBytesVal: document.getElementById('gate-bytes-val'),
+        gateCountsSub: document.getElementById('gate-counts-sub'),
+        onboardStateBadge: document.getElementById('onboard-state-badge'),
+        onboardRateTemp: document.getElementById('onboard-rate-temp'),
+        onboardCountsSub: document.getElementById('onboard-counts-sub'),
+        alertBanner: document.getElementById('alert-banner'),
+        alertBannerText: document.getElementById('alert-banner-text'),
+        visionCard: document.getElementById('vision-card'),
+        liveControls: document.getElementById('live-controls'),
+        demoControls: document.getElementById('demo-controls'),
+        btnFollow: document.getElementById('btn-follow'),
+        btnClearTrail: document.getElementById('btn-clear-trail'),
+        scenarioSelect: document.getElementById('scenario-select'),
+        btnPlay: document.getElementById('btn-play'),
+        btnReset: document.getElementById('btn-reset'),
+        btnGas: document.getElementById('btn-gas'),
+        btnSurvivor: document.getElementById('btn-survivor'),
+        teleopBadge: document.getElementById('teleop-badge'),
+        authTokenInput: document.getElementById('auth-token-input'),
+        authStatusBadge: document.getElementById('auth-status-badge'),
+        speedV: document.getElementById('speed-v'),
+        speedW: document.getElementById('speed-w'),
+        speedVLbl: document.getElementById('speed-v-lbl'),
+        speedWLbl: document.getElementById('speed-w-lbl'),
+        btnBlackoutH: document.getElementById('btn-blackout-h'),
+        blackoutHLabel: document.getElementById('blackout-h-label'),
+        blackoutHSub: document.getElementById('blackout-h-sub'),
+        dpad: {
+          up: document.getElementById('key-up'),
+          down: document.getElementById('key-down'),
+          left: document.getElementById('key-left'),
+          right: document.getElementById('key-right'),
+          stop: document.getElementById('key-stop')
+        },
+        steps: [0, 1, 2, 3, 4].map(i => document.getElementById(`step-${i}`))
+      };
+
+      // 맵 canvas는 CPU 렌더링: 브라우저 GPU canvas에서 패널 전체가 까맣게 남는 현상 회피
+      const ctx = dom.canvas.getContext('2d', { willReadFrequently: true });
+      const yCtx = dom.yoloCanvas.getContext('2d');
+      const sCtx = dom.spark.getContext('2d');
+
+      // One mapping for both the badge and phase rail. Unknown states must not imply teleop.
+      const stateInfo = new Map([
+        ['OFFLINE', ['제어기 상태 대기', -1, 'bg-zinc-500']],
+        ['STALE', ['제어기 수신 지연', -1, 'bg-amber-400']],
+        ['INIT', ['초기화 대기', -1, 'bg-amber-400']],
+        ['NORMAL_TELEOP', ['수동 조종', 0]],
+        ['EMERGENCY_STOP', ['비상 정지', 1, 'bg-red-500']],
+        ['BACKTRACKING_ROTATE', ['복귀 · 회전', 2]],
+        ['BACKTRACKING_TRANSLATE', ['복귀 · 직진', 2]],
+        ['BACKTRACKING_HYBRID', ['하이브리드 복귀', 2]],
+        ['LOCAL_TD3_AVOIDANCE', ['TD3 국소 회피', 2, 'bg-amber-400']],
+        ['OBSTACLE_HOLD', ['장애물 대기', 2, 'bg-amber-400']],
+        ['HANDOVER_TO_ARUCO', ['ArUco 인계', 3]],
+        ['ARUCO_DOCKING', ['ArUco 도킹', 3]],
+        ['MISSION_COMPLETE', ['임무 완료', 4]],
+        ['TELEOP', ['수동 조종', 0]],
+        ['GAS_ESCAPE', ['가스 긴급 탈출', 2, 'bg-red-500']],
+      ]);
+
+      function translateFault(raw) {
+        const s = (raw || '').toUpperCase();
+        if (!s || s === 'NONE') return '트리거 없음';
+        if (s === 'OFFLINE') return '—';
+        if (s.startsWith('GAS_SENSOR_STALE')) return '가스 수신 지연';
+        if (s.startsWith('GAS_DANGER_EXCEEDED') || s === 'GAS_HAZARD') return '가스 기준 초과';
+        if (s.startsWith('HEARTBEAT_TIMEOUT') || s === 'COMM_LOST') return '하트비트 시간 초과';
+        return raw;
+      }
+
+      function formatBytes(n) {
+        const b = Math.max(0, Number(n) || 0);
+        if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+        if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+        return `${Math.round(b)} B`;
+      }
+
+      function translateSemanticLabel(clsName) {
+        const s = String(clsName || '').toLowerCase();
+        if (s === 'person') return '생존자';
+        if (s === 'gas_hazard') return '가스';
+        if (s === 'audio_distress') return '구조음';
+        if (s === 'low_obstacle') return '저상장애물';
+        return String(clsName || '객체');
+      }
+
+      function pushLog(msg, tone = 'zinc') {
+        const colors = {
+          zinc: 'text-zinc-400',
+          sky: 'text-blue-400',
+          emerald: 'text-emerald-400',
+          amber: 'text-amber-400',
+          rose: 'text-red-400'
+        };
+        const t = isHttpServed ? liveData?.uptime_s : sim.t;
+        const line = document.createElement('div');
+        line.className = colors[tone] || colors.zinc;
+        line.textContent = Number.isFinite(t) ? `[${fixed(t, 1)}s] ${msg}` : msg;
+        dom.eventLog.prepend(line);
+        while (dom.eventLog.children.length > 24) dom.eventLog.lastChild.remove();
+      }
+
+      // =========================================================================
+      // Hold-to-Move 수동 조종 + H 하트비트 전환
+      // =========================================================================
+      const activeDirs = new Set();
+      let teleopTimer = null;
+      let heartbeatEnabled = true;
+      let heartbeatPending = false;
+      let lastToggleTs = -Infinity;
+
+      function updateBlackoutButtonUI() {
+        dom.btnBlackoutH.classList.toggle('active-blackout', !heartbeatEnabled);
+        dom.btnBlackoutH.disabled = heartbeatPending || (isHttpServed && !liveData);
+        dom.blackoutHLabel.textContent = heartbeatEnabled ? '하트비트 차단' : '하트비트 재개';
+        dom.blackoutHSub.textContent = heartbeatPending ? '요청 중' : isHttpServed ? '호스트 발행 요청' : '데모 전환';
+      }
+
+      async function toggleBlackoutH() {
+        const now = performance.now();
+        if (dom.btnBlackoutH.disabled || now - lastToggleTs < 280) return;
+        lastToggleTs = now;
+        dom.btnBlackoutH.blur();
+        const enable = !heartbeatEnabled;
+        if (isHttpServed) {
+          // Only SSE confirms the server's last request. Actual Header arrivals are reported separately.
+          heartbeatPending = true;
+          updateBlackoutButtonUI();
+          try {
+            const res = await fetch('/api/heartbeat', {
+              method: 'POST', headers: authHeaders(), body: JSON.stringify({ enable })
+            });
+            if (res.status === 401) handleUnauthorized();
+            else if (!res.ok) pushLog(`하트비트 요청 실패 (HTTP ${res.status})`, 'rose');
+          } catch (_) {
+            pushLog('하트비트 요청 응답 없음', 'rose');
+          } finally {
+            heartbeatPending = false;
+            updateBlackoutButtonUI();
+          }
+          return;
+        }
+        heartbeatEnabled = enable;
+        updateBlackoutButtonUI();
+        sim.state = enable ? 'TELEOP' : 'BACKTRACKING_HYBRID';
+        sim.fault = enable ? 'NONE' : 'COMM_LOST';
+        pushLog(enable ? '데모 하트비트 재개' : '데모 하트비트 차단', enable ? 'emerald' : 'rose');
+      }
+      dom.btnBlackoutH.addEventListener('click', (e) => { e.preventDefault(); toggleBlackoutH(); });
+
+      function currentTeleopCmd() {
+        const vMax = parseFloat(dom.speedV.value);
+        const wMax = parseFloat(dom.speedW.value);
+        if (activeDirs.has('stop')) return { v: 0.0, w: 0.0 };
+        let v = 0.0, w = 0.0;
+        if (activeDirs.has('up')) v += vMax;
+        if (activeDirs.has('down')) v -= vMax;
+        if (activeDirs.has('left')) w += wMax;
+        if (activeDirs.has('right')) w -= wMax;
+        return { v, w };
+      }
+
+      // 선택적 X-Auth-Token: ?token= 쿼리가 우선이며, HUD 입력값은 sessionStorage에 저장한다.
+      const AUTH_TOKEN_STORAGE_KEY = 'phase4HudAuthToken';
+      function readAuthToken() {
+        let urlToken = '';
+        try {
+          urlToken = new URLSearchParams(window.location.search).get('token') || '';
+        } catch (_) {}
+        if (urlToken) {
+          try { sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, urlToken); } catch (_) {}
+          try {
+            const params = new URLSearchParams(window.location.search);
+            params.delete('token');
+            const qs = params.toString();
+            window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+          } catch (_) {}
+          return urlToken;
+        }
+        try {
+          return sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || '';
+        } catch (_) {
+          return '';
+        }
+      }
+
+      function authHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        const token = readAuthToken();
+        if (token) headers['X-Auth-Token'] = token;
+        return headers;
+      }
+
+      function handleUnauthorized() {
+        dom.authStatusBadge.classList.remove('hidden');
+        pushLog('401 Unauthorized: X-Auth-Token이 필요합니다. 토큰 입력 또는 ?token= 쿼리를 확인하세요.', 'rose');
+      }
+
+      function sendTeleop(v, w) {
+        if (!isHttpServed) return;
+        fetch('/api/teleop', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ v, w })
+        }).then((res) => { if (res && res.status === 401) handleUnauthorized(); }).catch(() => {});
+      }
+
+      function syncTeleopUI() {
+        Object.entries(dom.dpad).forEach(([k, el]) => el.classList.toggle('pressed', activeDirs.has(k)));
+        const cmd = currentTeleopCmd();
+        if (activeDirs.size > 0 && !activeDirs.has('stop')) {
+          dom.teleopBadge.textContent = `입력 v=${cmd.v.toFixed(2)} w=${cmd.w.toFixed(1)}`;
+          dom.teleopBadge.className = 'mono text-[10px] px-2 py-0.5 rounded bg-blue-600/25 border border-blue-500/40 text-blue-300';
+          if (!teleopTimer) {
+            sendTeleop(cmd.v, cmd.w);
+            teleopTimer = setInterval(() => {
+              const c = currentTeleopCmd();
+              sendTeleop(c.v, c.w);
+            }, 80);
+          }
+        } else {
+          if (teleopTimer) { clearInterval(teleopTimer); teleopTimer = null; }
+          sendTeleop(0.0, 0.0);
+          setTimeout(() => { if (activeDirs.size === 0) sendTeleop(0.0, 0.0); }, 40);
+          dom.teleopBadge.textContent = activeDirs.has('stop') ? '긴급 정지' : '대기 중';
+          dom.teleopBadge.className = activeDirs.has('stop')
+            ? 'mono text-[10px] px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300'
+            : 'mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400';
+        }
+      }
+
+      Object.entries(dom.dpad).forEach(([dir, el]) => {
+        const down = (e) => {
+          e.preventDefault();
+          if (el.disabled) return;
+          if (el.setPointerCapture && e.pointerId !== undefined) {
+            try { el.setPointerCapture(e.pointerId); } catch (_) {}
+          }
+          activeDirs.add(dir);
+          syncTeleopUI();
+        };
+        const up = (e) => { e.preventDefault(); if (activeDirs.delete(dir)) syncTeleopUI(); };
+        el.addEventListener('pointerdown', down);
+        el.addEventListener('pointerup', up);
+        el.addEventListener('pointercancel', up);
+        el.addEventListener('lostpointercapture', up);
+        el.addEventListener('contextmenu', (e) => e.preventDefault());
+      });
+
+      const keyMap = {
+        ArrowUp: 'up', KeyW: 'up',
+        ArrowDown: 'down', KeyS: 'down',
+        ArrowLeft: 'left', KeyA: 'left',
+        ArrowRight: 'right', KeyD: 'right',
+        Space: 'stop'
+      };
+      window.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+        if (e.repeat) return;
+        if (e.code === 'KeyH') { e.preventDefault(); toggleBlackoutH(); return; }
+        const dir = keyMap[e.code];
+        if (!dir || dom.dpad[dir].disabled) return;
+        e.preventDefault();
+        if (!activeDirs.has(dir)) { activeDirs.add(dir); syncTeleopUI(); }
+      });
+      window.addEventListener('keyup', (e) => {
+        const dir = keyMap[e.code];
+        if (!dir || !activeDirs.delete(dir)) return;
+        e.preventDefault();
+        syncTeleopUI();
+      });
+      function releaseDirections() {
+        if (activeDirs.size > 0) { activeDirs.clear(); syncTeleopUI(); }
+      }
+      window.addEventListener('blur', releaseDirections);
+
+      dom.speedV.addEventListener('input', () => { dom.speedVLbl.textContent = `${parseFloat(dom.speedV.value).toFixed(2)} m/s`; });
+      dom.speedW.addEventListener('input', () => { dom.speedWLbl.textContent = `${parseFloat(dom.speedW.value).toFixed(1)} rad/s`; });
+
+      // =========================================================================
+      // 데모 시뮬레이터 (오프라인 프리뷰용)
+      // =========================================================================
+      const sim = {
+        running: true, scenario: 'crossfire', t: 0,
+        robot: { x: 8.6, y: 0.0, yaw: Math.PI, v: 0.0, w: 0.0 },
+        trail: [], cbfHistory: new Array(60).fill(0.40),
+        gasSpikeTimer: 0, survivorTimer: 0, gasLevel: 0.02, cbfIntv: 0,
+        state: 'BACKTRACKING_HYBRID', fault: 'COMM_LOST', crossMode: 'DASH',
+        obstacles: [],
+        semanticObjects: [],
+        gateCamFwd: 0,
+        gateCamDrop: 0,
+        gateCamFwdMsgs: 0,
+        gateCamDropMsgs: 0,
+        onboardFrames: 0,
+        walls: [
+          { x1: -0.6, y1: -1.75, x2: 9.2, y2: -1.75 }, { x1: -0.6, y1: 1.75, x2: 9.2, y2: 1.75 },
+          { x1: -0.6, y1: -1.75, x2: -0.6, y2: 1.75 }, { x1: 9.2, y1: -1.75, x2: 9.2, y2: 1.75 },
+          { x1: 2.6, y1: -1.75, x2: 2.6, y2: -0.58 }, { x1: 2.6, y1: 0.58, x2: 2.6, y2: 1.75 },
+          { x1: 5.4, y1: -1.75, x2: 5.4, y2: -0.58 }, { x1: 5.4, y1: 0.58, x2: 5.4, y2: 1.75 }
+        ]
+      };
+
+      function resetSim() {
+        sim.t = 0; sim.gasSpikeTimer = 0; sim.survivorTimer = 0; sim.gasLevel = 0.02; sim.cbfIntv = 0;
+        sim.cbfHistory = new Array(60).fill(0.40);
+        dom.eventLog.innerHTML = '';
+        if (sim.scenario === 'crossfire') {
+          sim.robot = { x: 8.6, y: 0.0, yaw: Math.PI, v: 0.18, w: 0.0 };
+          sim.obstacles = [
+            { x: 2.6, y: 0.0, r: 0.23, amp: 0.95, omega: 0.68, phase: 0.2 },
+            { x: 5.4, y: 0.0, r: 0.23, amp: 0.95, omega: 0.74, phase: 2.1 }
+          ];
+          sim.state = 'BACKTRACKING_HYBRID'; sim.fault = 'COMM_LOST';
+          pushLog('데모 시작: 4-Ch CPPO + 2-Circle CBF-QP (10 Hz)', 'sky');
+        } else if (sim.scenario === 'smoke') {
+          sim.robot = { x: 8.2, y: 0.35, yaw: Math.PI, v: 0.17, w: 0.0 };
+          sim.obstacles = [{ x: 4.0, y: 0.0, r: 0.24, amp: 0.78, omega: 0.85, phase: 0.6 }];
+          sim.gasSpikeTimer = 6.0; sim.state = 'GAS_ESCAPE'; sim.fault = 'GAS_HAZARD';
+          pushLog('MQ-2 가스 임계치 초과 → 긴급 탈출', 'rose');
+        } else {
+          sim.robot = { x: 1.9, y: -0.25, yaw: Math.PI - 0.12, v: 0.12, w: 0.0 };
+          sim.obstacles = []; sim.state = 'ARUCO_DOCKING'; sim.fault = 'COMM_LOST';
+          pushLog('ArUco 마커 0 정밀 도킹 모드', 'emerald');
+        }
+        sim.trail = [{ x: sim.robot.x, y: sim.robot.y }];
+        sim.gateCamFwd = 240000;
+        sim.gateCamDrop = 0;
+        sim.gateCamFwdMsgs = 12;
+        sim.gateCamDropMsgs = 0;
+        sim.onboardFrames = 0;
+        sim.semanticObjects = [
+          { marker_id: 1, class_name: 'low_obstacle', x: 6.4, y: 0.72, radius: 0.24, channel: 1, conf: 0.86, low_confidence: false, source: 'host' },
+          { marker_id: 90001, class_name: 'person', x: 3.8, y: -0.95, radius: 0.50, channel: 2, conf: 0.91, low_confidence: false, source: 'onboard' }
+        ];
+      }
+
+      function raySegDist(ox, oy, dx, dy, w) {
+        const vx = w.x2 - w.x1, vy = w.y2 - w.y1;
+        const denom = dx * vy - dy * vx;
+        if (Math.abs(denom) < 1e-6) return null;
+        const t = ((w.x1 - ox) * vy - (w.y1 - oy) * vx) / denom;
+        const u = ((w.x1 - ox) * dy - (w.y1 - oy) * dx) / denom;
+        return (t > 0 && u >= 0 && u <= 1) ? t : null;
+      }
+
+      function rayCircleDist(ox, oy, dx, dy, cx, cy, r) {
+        const fx = ox - cx, fy = oy - cy;
+        const b = 2 * (fx * dx + fy * dy);
+        const c = fx * fx + fy * fy - r * r;
+        const disc = b * b - 4 * c;
+        if (disc < 0) return null;
+        const t = (-b - Math.sqrt(disc)) / 2;
+        return t > 0 ? t : null;
+      }
+
+      function computeDemoScan() {
+        const rays = 120, pts = []; let minD = 3.5;
+        for (let i = 0; i < rays; i++) {
+          const ang = (i / rays) * Math.PI * 2;
+          const dx = Math.cos(ang), dy = Math.sin(ang);
+          let best = 3.5;
+          for (const w of sim.walls) { const d = raySegDist(sim.robot.x, sim.robot.y, dx, dy, w); if (d !== null && d < best) best = d; }
+          for (const o of sim.obstacles) { const d = rayCircleDist(sim.robot.x, sim.robot.y, dx, dy, o.x, o.y, o.r); if (d !== null && d < best) best = d; }
+          if (best < minD) minD = best;
+          pts.push({ x: sim.robot.x + dx * best, y: sim.robot.y + dy * best });
+        }
+        return { pts, minD };
+      }
+
+      function stepSim(dt) {
+        if (!sim.running || liveMode) return;
+        sim.t += dt;
+        for (const o of sim.obstacles) o.y = Math.sin(sim.t * o.omega + o.phase) * o.amp;
+        if (sim.gasSpikeTimer > 0) { sim.gasSpikeTimer = Math.max(0, sim.gasSpikeTimer - dt); sim.gasLevel = Math.min(0.84, sim.gasLevel + dt * 0.48); }
+        else sim.gasLevel = Math.max(0.02 + 0.01 * Math.sin(sim.t * 1.4), sim.gasLevel - dt * 0.25);
+        if (sim.survivorTimer > 0) sim.survivorTimer = Math.max(0, sim.survivorTimer - dt);
+
+        const r = sim.robot;
+        if (activeDirs.size > 0) {
+          const cmd = currentTeleopCmd(); r.v = cmd.v; r.w = cmd.w; sim.state = 'TELEOP';
+        } else {
+          const distBase = Math.hypot(r.x, r.y);
+          if (distBase < 0.08) { sim.state = 'MISSION_COMPLETE'; r.v = 0; r.w = 0; sim.crossMode = 'DONE'; return; }
+          // CrossingLaneScheduler-style IMM 2.5s forecast + zero-collision HOLD/DASH
+          let targetY = 0.0, mode = 'DASH', holdStop = false;
+          for (const o of sim.obstacles) {
+            const dx = r.x - o.x;
+            if (dx > 0.38 && dx < 0.65) {
+              let conflict = false;
+              for (let k = 0; k <= 14; k++) {
+                const tk = sim.t + k * 0.18;
+                const yPred = Math.sin(tk * o.omega + o.phase) * o.amp;
+                const rxPred = r.x - k * 0.18 * 0.30;
+                if (Math.abs(rxPred - o.x) < 0.36 && Math.abs(yPred - targetY) < (o.r + 0.18)) {
+                  conflict = true;
+                  break;
+                }
+              }
+              if (conflict) {
+                mode = 'HOLD';
+                holdStop = true;
+                sim.cbfIntv += 1;
+              }
+            }
+          }
+          sim.crossMode = mode;
+          sim.state = sim.gasLevel >= 0.40 ? 'GAS_ESCAPE' : (distBase <= 0.55 ? 'ARUCO_DOCKING' : 'BACKTRACKING_HYBRID');
+          const goalX = Math.max(0, r.x - 1.1), goalY = distBase < 1.0 ? 0.0 : targetY;
+          const desiredYaw = Math.atan2(goalY - r.y, goalX - r.x);
+          const errYaw = Math.atan2(Math.sin(desiredYaw - r.yaw), Math.cos(desiredYaw - r.yaw));
+          let vCmd = holdStop ? 0.0 : (distBase <= 0.55 ? 0.12 : 0.30);
+          if (sim.gasLevel >= 0.40 && !holdStop) vCmd = 0.30;
+          const wCmd = Math.max(-1.6, Math.min(1.6, errYaw * 2.6));
+          r.v += (vCmd - r.v) * Math.min(1, dt * 16);
+          r.w += (wCmd - r.w) * Math.min(1, dt * 16);
+        }
+        r.yaw += r.w * dt;
+        r.x = Math.max(-0.4, Math.min(8.9, r.x + Math.cos(r.yaw) * r.v * dt));
+        r.y = Math.max(-1.45, Math.min(1.45, r.y + Math.sin(r.yaw) * r.v * dt));
+        const last = sim.trail[sim.trail.length - 1];
+        if (!last || Math.hypot(r.x - last.x, r.y - last.y) > 0.06) {
+          sim.trail.push({ x: r.x, y: r.y }); if (sim.trail.length > 260) sim.trail.shift();
+        }
+        sim.cbfHistory.push(0.37 + 0.06 * Math.sin(sim.t * 3.1) + (sim.crossMode === 'YIELD' ? 0.22 : 0.0));
+        if (sim.cbfHistory.length > 60) sim.cbfHistory.shift();
+        if (heartbeatEnabled) {
+          sim.gateCamFwd += Math.round(dt * 300000);
+          sim.gateCamFwdMsgs += dt * 15;
+        } else {
+          sim.gateCamDrop += Math.round(dt * 300000);
+          sim.gateCamDropMsgs += dt * 15;
+          sim.onboardFrames += dt * 2.5;
+        }
+      }
+
+      // =========================================================================
+      // 캔버스 렌더러 (Foxglove / Obsidian 스타일)
+      // =========================================================================
+      function fitCanvas(c) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = c.getBoundingClientRect();
+        if (c.width !== Math.round(rect.width * dpr) || c.height !== Math.round(rect.height * dpr)) {
+          c.width = Math.round(rect.width * dpr);
+          c.height = Math.round(rect.height * dpr);
+        }
+        const g = c.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { w: rect.width, h: rect.height };
+      }
+
+      // Live /map OccupancyGrid PNG cache
+      let slamMapImg = null;
+      let slamMapMeta = null;
+      let pendingMap = null;
+      function syncSlamMapImage(meta) {
+        if (!isHttpServed || !meta?.rev || pendingMap || meta.rev === slamMapMeta?.rev) return;
+        const img = new Image();
+        pendingMap = img;
+        img.onload = () => {
+          if (pendingMap !== img) return;
+          pendingMap = null;
+          slamMapImg = img;
+          slamMapMeta = meta;
+        };
+        img.onerror = () => {
+          // Retry on a later snapshot, at most once per second.
+          setTimeout(() => { if (pendingMap === img) pendingMap = null; }, 1000);
+        };
+        img.src = `/api/map.png?rev=${meta.rev}`;
+      }
+
+      // Top-down TurtleBot3 Burger URDF renderer (/robot_description scaled)
+      function drawTurtleBot3Model(rx, ry, yaw, scale, model) {
+        const lenM = (model && model.length) ? model.length : 0.138;
+        const widM = (model && model.width) ? model.width : 0.178;
+        const scanXM = (model && typeof model.scan_x === 'number') ? model.scan_x : -0.032;
+
+        // Keep footprint clearly readable while preserving URDF aspect ratio
+        const pxPerM = Math.max(scale, 135);
+        const L = lenM * pxPerM;
+        const W = widM * pxPerM;
+        const wheelL = 0.066 * pxPerM;
+        const wheelW = 0.018 * pxPerM;
+        const scanR = 0.035 * pxPerM;
+        const scanOffX = scanXM * pxPerM;
+
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(-yaw); // Canvas Y is inverted relative to ROS +Y
+
+        // 1. Subtle front camera FOV cone
+        const fovLen = Math.max(42, L * 2.2);
+        const fovGrad = ctx.createLinearGradient(L * 0.45, 0, L * 0.45 + fovLen, 0);
+        fovGrad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
+        fovGrad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+        ctx.fillStyle = fovGrad;
+        ctx.beginPath();
+        ctx.moveTo(L * 0.45, 0);
+        ctx.lineTo(L * 0.45 + fovLen, -fovLen * 0.42);
+        ctx.lineTo(L * 0.45 + fovLen, fovLen * 0.42);
+        ctx.closePath();
+        ctx.fill();
+
+        // 2. Left & Right Drive Wheels (TB3 Burger rubber tires)
+        ctx.fillStyle = '#09090b';
+        ctx.strokeStyle = '#52525b';
+        ctx.lineWidth = 1.2;
+        [-W * 0.48 - wheelW * 0.35, W * 0.48 - wheelW * 0.65].forEach(wy => {
+          ctx.beginPath();
+          ctx.roundRect(-wheelL * 0.5, wy, wheelL, wheelW, 2.5);
+          ctx.fill();
+          ctx.stroke();
+        });
+
+        // 3. Waffle Plate Chassis (dark matte graphite + crisp bevel)
+        ctx.fillStyle = '#1f232b';
+        ctx.strokeStyle = '#a1a1aa';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-L * 0.5, -W * 0.44, L, W * 0.88, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        // 4. Four Brass Corner Standoffs
+        ctx.fillStyle = '#d97706';
+        const sx = L * 0.34, sy = W * 0.30;
+        [[-sx, -sy], [-sx, sy], [sx, -sy], [sx, sy]].forEach(([px, py]) => {
+          ctx.beginPath(); ctx.arc(px, py, 1.8, 0, Math.PI * 2); ctx.fill();
+        });
+
+        // 5. Front Direction Strip & Camera Lens
+        ctx.fillStyle = '#10b981';
+        ctx.fillRect(L * 0.40, -W * 0.18, 2.5, W * 0.36);
+
+        // 6. Top-mounted LDS-01 360° LiDAR Turret (rotating emitter)
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#60a5fa';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(scanOffX, 0, scanR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Spinning LiDAR inner rotor
+        const spin = (performance.now() * 0.008) % (Math.PI * 2);
+        ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(scanOffX, 0);
+        ctx.lineTo(scanOffX + Math.cos(spin) * (scanR - 1), Math.sin(spin) * (scanR - 1));
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive, mapMeta, robotModel, semanticObjs) {
+        const { w, h } = fitCanvas(dom.canvas);
+        ctx.fillStyle = '#0b0b0e'; // Unexplored dark space
+        ctx.fillRect(0, 0, w, h);
+
+        // /map can be latched before the first pose or outlive the odometry stream.
+        if (!robot) {
+          if (slamMapImg && mapMeta) {
+            const ratio = Math.min((w - 50) / mapMeta.width, (h - 120) / mapMeta.height);
+            const mw = mapMeta.width * ratio, mh = mapMeta.height * ratio;
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(slamMapImg, (w - mw) / 2, (h - mh) / 2, mw, mh);
+            ctx.restore();
+          }
+          return;
+        }
+
+        let minX = -1.2, maxX = 9.8, minY = -2.3, maxY = 2.3;
+        if (isLive) {
+          if (followRobot) {
+            minX = robot.x - 3.6; maxX = robot.x + 3.6;
+            minY = robot.y - 2.6; maxY = robot.y + 2.6;
+          } else {
+            const span = Math.max(4.5, Math.hypot(robot.x, robot.y) + 2.2);
+            minX = Math.min(-1.5, robot.x - span * 0.5); maxX = Math.max(3.5, robot.x + span * 0.65);
+            minY = Math.min(-2.5, robot.y - span * 0.45); maxY = Math.max(2.5, robot.y + span * 0.45);
+          }
+        }
+        const scale = Math.min((w - 50) / (maxX - minX), (h - 50) / (maxY - minY));
+        const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+        const toX = x => w / 2 + (x - cx) * scale;
+        const toY = y => h / 2 - (y - cy) * scale;
+
+        // 1. SLAM /map OccupancyGrid (real gray free-space + bright walls!)
+        if (isLive && slamMapImg && mapMeta && mapMeta.width > 0) {
+          const mapW = mapMeta.width * mapMeta.resolution;
+          const mapH = mapMeta.height * mapMeta.resolution;
+          const x0 = toX(mapMeta.origin_x);
+          const yTop = toY(mapMeta.origin_y + mapH);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(slamMapImg, x0, yTop, mapW * scale, mapH * scale);
+          ctx.restore();
+        } else if (layers.lidar && scanPts.length > 8) {
+          // Before /map arrives (or in demo): fill explored LiDAR visibility polygon in RViz SLAM gray!
+          ctx.save();
+          ctx.fillStyle = '#262932';
+          ctx.beginPath();
+          scanPts.forEach((p, i) => i === 0 ? ctx.moveTo(toX(p.x), toY(p.y)) : ctx.lineTo(toX(p.x), toY(p.y)));
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Subtle reference grid only very faintly so gray SLAM fill stays clean
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
+        ctx.lineWidth = 1;
+        for (let gx = Math.floor(minX); gx <= Math.ceil(maxX); gx++) {
+          ctx.beginPath(); ctx.moveTo(toX(gx), 0); ctx.lineTo(toX(gx), h); ctx.stroke();
+        }
+        for (let gy = Math.floor(minY); gy <= Math.ceil(maxY); gy++) {
+          ctx.beginPath(); ctx.moveTo(0, toY(gy)); ctx.lineTo(w, toY(gy)); ctx.stroke();
+        }
+
+        if (!isLive) {
+          ctx.strokeStyle = '#d4d4d8';
+          ctx.lineWidth = 2.2;
+          for (const wl of sim.walls) {
+            ctx.beginPath(); ctx.moveTo(toX(wl.x1), toY(wl.y1)); ctx.lineTo(toX(wl.x2), toY(wl.y2)); ctx.stroke();
+          }
+        }
+
+        // 기지 원점 (0,0)
+        const bx = toX(0), by = toY(0);
+        ctx.strokeStyle = 'rgba(59, 130, 246, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(bx, by, 15, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#3b82f6';
+        ctx.beginPath(); ctx.arc(bx, by, 3.8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#d4d4d8';
+        ctx.font = '600 10px "JetBrains Mono", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(isLive ? 'ODOM (0,0)' : 'BASE (0,0)', bx, by + 27);
+
+        if (layers.lane && !isLive) {
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.moveTo(toX(robot.x), toY(robot.y)); ctx.lineTo(bx, by); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        if (layers.lane && trail.length > 1) {
+          ctx.strokeStyle = '#10b981';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          trail.forEach((p, i) => i === 0 ? ctx.moveTo(toX(p.x), toY(p.y)) : ctx.lineTo(toX(p.x), toY(p.y)));
+          ctx.stroke();
+        }
+
+        if (layers.lidar && scanPts.length) {
+          ctx.fillStyle = '#60a5fa';
+          for (const p of scanPts) ctx.fillRect(toX(p.x) - 1.3, toY(p.y) - 1.3, 2.6, 2.6);
+        }
+
+        for (const o of obstacles) {
+          const ox = toX(o.x), oy = toY(o.y);
+          if (layers.imm && o.amp) {
+            ctx.setLineDash([3, 3]);
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            for (let k = 0; k <= 12; k++) {
+              const fy = Math.sin((sim.t + k * 0.25) * o.omega + o.phase) * o.amp;
+              const fx = o.x - k * 0.03;
+              k === 0 ? ctx.moveTo(toX(fx), toY(fy)) : ctx.lineTo(toX(fx), toY(fy));
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+          ctx.strokeStyle = '#fef3c7';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.arc(ox, oy, Math.max(7, (o.r || 0.22) * scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+
+        if (layers.semantic && Array.isArray(semanticObjs) && semanticObjs.length) {
+          for (const obj of semanticObjs) {
+            if (!Number.isFinite(obj.x) || !Number.isFinite(obj.y)) continue;
+            const sx = toX(obj.x), sy = toY(obj.y);
+            const isCh2 = Number(obj.channel) === 2;
+            const isOnboard = obj.source === 'onboard';
+            const radPx = Math.max(8, (Number(obj.radius) || (isCh2 ? 0.55 : 0.22)) * scale);
+            const alpha = obj.low_confidence ? 0.55 : 0.92;
+
+            ctx.save();
+            if (obj.low_confidence) ctx.setLineDash([3, 3]);
+            ctx.fillStyle = isCh2
+              ? `rgba(239, 68, 68, ${obj.low_confidence ? 0.12 : 0.20})`
+              : `rgba(34, 211, 238, ${obj.low_confidence ? 0.12 : 0.20})`;
+            ctx.strokeStyle = isCh2 ? `rgba(248, 113, 113, ${alpha})` : `rgba(34, 211, 238, ${alpha})`;
+            ctx.lineWidth = isOnboard ? 2.0 : 1.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, radPx, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            if (isCh2) {
+              ctx.fillStyle = isOnboard ? '#fbbf24' : '#ef4444';
+              ctx.beginPath();
+              ctx.moveTo(sx, sy - 5.5);
+              ctx.lineTo(sx + 5.5, sy);
+              ctx.lineTo(sx, sy + 5.5);
+              ctx.lineTo(sx - 5.5, sy);
+              ctx.closePath();
+              ctx.fill();
+            } else {
+              ctx.fillStyle = isOnboard ? '#fbbf24' : '#22d3ee';
+              ctx.fillRect(sx - 4, sy - 4, 8, 8);
+            }
+
+            const tag = `${translateSemanticLabel(obj.class_name)}${isOnboard ? ' [OB]' : ''}`;
+            ctx.font = '600 9.5px "JetBrains Mono", "Noto Sans KR", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = isCh2 ? '#fecaca' : '#cffafe';
+            ctx.fillText(tag, sx, sy - Math.min(26, radPx) - 5);
+            ctx.restore();
+          }
+        }
+
+        const rx = toX(robot.x), ry = toY(robot.y);
+        if (layers.cbf && !isLive) {
+          const rcPx = Math.max(12, 0.098 * scale * 1.45);
+          const lfX = toX(robot.x + Math.cos(robot.yaw) * 0.06), lfY = toY(robot.y + Math.sin(robot.yaw) * 0.06);
+          const lrX = toX(robot.x - Math.cos(robot.yaw) * 0.12), lrY = toY(robot.y - Math.sin(robot.yaw) * 0.12);
+          ctx.strokeStyle = 'rgba(96, 165, 250, 0.55)';
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.08)';
+          ctx.lineWidth = 1.2;
+          [[lfX, lfY], [lrX, lrY]].forEach(([cxp, cyp]) => {
+            ctx.beginPath(); ctx.arc(cxp, cyp, rcPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          });
+        }
+
+        // Draw detailed top-down TurtleBot3 Burger URDF model
+        drawTurtleBot3Model(rx, ry, robot.yaw, scale, robotModel);
+      }
+
+      function drawDemoYoloFeed() {
+        if (liveMode) return;
+        const { w, h } = fitCanvas(dom.yoloCanvas);
+        yCtx.fillStyle = '#09090b';
+        yCtx.fillRect(0, 0, w, h);
+
+        yCtx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        yCtx.lineWidth = 1;
+        yCtx.beginPath();
+        yCtx.moveTo(0, h); yCtx.lineTo(w * 0.34, h * 0.36);
+        yCtx.moveTo(w, h); yCtx.lineTo(w * 0.66, h * 0.36);
+        yCtx.moveTo(0, 0); yCtx.lineTo(w * 0.34, h * 0.36);
+        yCtx.moveTo(w, 0); yCtx.lineTo(w * 0.66, h * 0.36);
+        yCtx.strokeRect(w * 0.34, h * 0.36, w * 0.32, h * 0.34);
+        yCtx.stroke();
+
+        const sway = Math.sin(sim.t * 1.1) * 44;
+        const boxes = [{ x: w * 0.45 + sway, y: h * 0.28, bw: 58, bh: 96, label: '장애물 0.84', col: '#f59e0b' }];
+        if (sim.survivorTimer > 0) boxes.push({ x: w * 0.20, y: h * 0.20, bw: 68, bh: 128, label: '생존자 0.91', col: '#ef4444' });
+
+        for (const b of boxes) {
+          yCtx.strokeStyle = b.col; yCtx.lineWidth = 2; yCtx.strokeRect(b.x, b.y, b.bw, b.bh);
+          yCtx.font = '700 10.5px "Noto Sans KR", sans-serif';
+          const lw = Math.max(b.bw, yCtx.measureText(b.label).width + 12);
+          yCtx.fillStyle = b.col; yCtx.fillRect(b.x, b.y - 18, lw, 18);
+          yCtx.fillStyle = '#09090b'; yCtx.fillText(b.label, b.x + 5, b.y - 5);
+        }
+        yCtx.fillStyle = '#71717a';
+        yCtx.font = '500 10px "JetBrains Mono", sans-serif';
+        yCtx.fillText('YOLO26n · 640×480 · NMS-free (데모)', 12, h - 10);
+      }
+
+      function drawSparkline(arr) {
+        const { w, h } = fitCanvas(dom.spark);
+        sCtx.clearRect(0, 0, w, h);
+        if (!arr.length) return;
+        const maxV = Math.max(1.0, ...arr);
+        const grad = sCtx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, 'rgba(59, 130, 246, 0.25)');
+        grad.addColorStop(1, 'rgba(59, 130, 246, 0.0)');
+        sCtx.beginPath();
+        arr.forEach((v, i) => {
+          const x = (i / Math.max(1, arr.length - 1)) * w;
+          const y = h - 4 - (v / maxV) * (h - 8);
+          i === 0 ? sCtx.moveTo(x, y) : sCtx.lineTo(x, y);
+        });
+        sCtx.lineTo(w, h); sCtx.lineTo(0, h); sCtx.closePath();
+        sCtx.fillStyle = grad; sCtx.fill();
+
+        sCtx.strokeStyle = '#3b82f6'; sCtx.lineWidth = 1.6;
+        sCtx.beginPath();
+        arr.forEach((v, i) => {
+          const x = (i / Math.max(1, arr.length - 1)) * w;
+          const y = h - 4 - (v / maxV) * (h - 8);
+          i === 0 ? sCtx.moveTo(x, y) : sCtx.lineTo(x, y);
+        });
+        sCtx.stroke();
+      }
+
+      function fixed(value, decimals = 2) {
+        return Number.isFinite(value) ? value.toFixed(decimals) : '—';
+      }
+
+      function age(topic) {
+        if (!Number.isFinite(topic?.age_s)) return '미수신';
+        return `${topic.online ? '' : '지연 '}${fixed(topic.age_s, 1)}s`;
+      }
+
+      function updateDiagnostics(p) {
+        const t = p.topics;
+        const heartbeat = t['/heartbeat'];
+        dom.heartbeatStatus.textContent = `호스트 HB · ${age(heartbeat)}`;
+        dom.heartbeatStatus.className = heartbeat?.online ? 'mono text-emerald-400' : 'mono text-amber-400';
+        const status = t['/recovery/status'];
+        dom.statusDetail.textContent = [
+          `${status?.online ? p.state : '/recovery/status'} · ${age(status)}`,
+          `FAULTS  ${status?.online ? (p.fault || 'NONE') : '—'}`,
+          `odom ${age(t['/odom'])} · scan ${age(t['/scan'])}`,
+          `cmd_vel ${age(t['/cmd_vel'])} · gas ${age(t['/gas/level'])}`,
+        ].join('\n');
+
+        const c = p.cbf;
+        dom.cbfDetail.textContent = c ? [
+          `개입 ${c.intervention_steps ?? '—'} / ${c.total_steps ?? '—'} · 후진 ${c.reverse_steps ?? '—'}`,
+          `방향 반전 ${c.v_sign_reversals ?? '—'} · 정지 전환 ${c.v_stall_toggles ?? '—'}`,
+          `최대 완화량 ${fixed(c.max_slack_seen, 4)} · MQ-2 탈출 ${c.mq2_escape_steps ?? '—'}`,
+          `평균 ${fixed(c.mean_solve_ms, 3)} · 최대 ${fixed(c.max_solve_ms, 3)} ms`,
+        ].join('\n') : (status?.online ? 'CBF 통계 미포함' : '제어기 상태 대기');
+
+        const ob = p.onboard_yolo_online ? p.onboard_yolo : null;
+        const latency = ob?.latency_ms;
+        const stages = ['decode', 'infer', 'post', 'total'];
+        const times = group => stages.map(k => fixed(group?.[k])).join(' / ');
+        dom.latencyDetail.textContent = ob ? [
+          '디코딩 / 추론 / 후처리 / 합계',
+          `최근  ${times(latency?.last)}`,
+          `EMA   ${times(latency?.avg)}`,
+        ].join('\n') : age(t['/onboard_yolo/status']);
+        const d = ob?.drops;
+        dom.dropsDetail.textContent = ob ? [
+          `오래된 프레임 ${d?.stale_frame ?? '—'} · TF ${d?.tf ?? '—'} · 디코딩 ${d?.decode ?? '—'}`,
+          `수평선 ${d?.horizon ?? '—'} · 거리 ${d?.range ?? '—'} · 오류 ${d?.error ?? '—'}`,
+          `온보드 HB 경과 ${fixed(ob.heartbeat_age_s)} s`,
+        ].join('\n') : '—';
+      }
+
+      function updateStateSteps(idx) {
+        dom.steps.forEach((el, i) => {
+          el.classList.toggle('done', !isHttpServed && i < idx);
+          el.classList.toggle('active', i === idx);
+        });
+      }
+
+      function updateUI(p) {
+        const [label, step, color = 'bg-emerald-400'] = stateInfo.get(p.state) || [p.state, -1, 'bg-amber-400'];
+        dom.stateText.textContent = label;
+        dom.stateDot.className = `w-1.5 h-1.5 rounded-full ${color}`;
+        updateStateSteps(step);
+        dom.hzVal.textContent = fixed(p.loop_hz, 1);
+        dom.cbfMsTop.textContent = fixed(p.cbf_ms, 3);
+        dom.cbfMsVal.textContent = Number.isFinite(p.cbf_ms) ? `${fixed(p.cbf_ms, 3)} ms` : '통계 없음';
+        dom.simClock.textContent = `${fixed(p.clock, 1)}s`;
+        const { x, y, yaw, v, w } = p.robot;
+        dom.poseX.textContent = fixed(x);
+        dom.poseY.textContent = fixed(y);
+        dom.poseYaw.textContent = Number.isFinite(yaw) ? Math.round(yaw * 180 / Math.PI % 360 + 360) % 360 : '—';
+        dom.distBase.textContent = Number.isFinite(x) && Number.isFinite(y) ? fixed(Math.hypot(x, y)) : '—';
+        dom.stackCnt.textContent = p.stack ?? '—';
+        dom.cbfIntv.textContent = p.cbf_intv ?? '—';
+        dom.laneBadge.textContent = p.cross_mode || '—';
+        dom.immCount.textContent = `동적 트랙 ${p.dyn_tracks ?? '—'}`;
+        dom.faultVal.textContent = translateFault(p.fault);
+        dom.faultVal.className = p.fault && !['NONE', 'OFFLINE'].includes(p.fault) ? 'text-amber-400' : 'text-zinc-400';
+        if (isHttpServed) updateDiagnostics(p);
+
+        dom.valV.textContent = fixed(v);
+        dom.barV.style.width = Number.isFinite(v) ? `${Math.min(100, Math.max(0, (v + 0.22) / 0.44 * 100))}%` : '0%';
+        dom.valW.textContent = fixed(w);
+        dom.barW.style.width = Number.isFinite(w) ? `${Math.min(100, Math.max(0, (w + 1.82) / 3.64 * 100))}%` : '0%';
+
+        const minD = p.min_lidar;
+        const lidarValid = Number.isFinite(minD);
+        dom.lidarMinVal.textContent = lidarValid ? `${fixed(minD)} m` : p.lidar_label;
+        dom.lidarMinVal.className = `mono ${!lidarValid ? 'text-zinc-400' : minD < 0.25 ? 'text-red-400' : minD < 0.45 ? 'text-amber-400' : 'text-emerald-400'}`;
+        dom.lidarMinBar.style.width = lidarValid ? `${Math.min(100, minD / 1.5 * 100)}%` : '0%';
+        dom.lidarMinBar.className = `h-full rounded-full transition-all duration-150 ${minD < 0.25 ? 'bg-red-500' : minD < 0.45 ? 'bg-amber-500' : 'bg-emerald-500'}`;
+
+        const g = p.gas;
+        const validGas = Number.isFinite(g);
+        dom.gasVal.textContent = validGas ? `${fixed(g)} ${g >= 0.40 ? '기준 이상' : '기준 미만'}` : p.gas_label;
+        dom.gasVal.className = `mono ${g >= 0.40 || p.gas_sensor_ok === false ? 'text-red-400' : validGas ? 'text-emerald-400' : 'text-zinc-400'}`;
+        dom.gasBar.style.width = validGas ? `${Math.min(100, g / 0.8 * 100)}%` : '0%';
+        dom.gasBar.className = `h-full rounded-full transition-all duration-150 ${g >= 0.40 ? 'bg-red-500' : 'bg-emerald-500'}`;
+        dom.gasDetail.textContent = isHttpServed ? `${fixed(p.gas_voltage)} V · Rs/Ro ${fixed(p.gas_rs_ro)}` : '';
+
+        dom.yoloObjCount.textContent = Number.isFinite(p.yolo_count) ? `${p.yolo_count}개` : '—';
+        dom.yoloFps.textContent = `${fixed(p.yolo_fps, 1)} FPS`;
+        dom.semCnt.textContent = Array.isArray(p.semantic_objects) ? p.semantic_objects.length : 0;
+
+        // Stream Gate (#62) telemetry & camera blocked overlay
+        const sgOnline = Boolean(p.stream_gate_online);
+        const sg = sgOnline ? p.stream_gate : {};
+        const sgState = sgOnline ? (sg.state || 'UNKNOWN') : 'OFFLINE';
+        const sgSup = sgOnline ? (sg.supervisor_state || '-') : '-';
+        const fwdBytes = (sg.cam_fwd_bytes || 0) + (sg.audio_fwd_bytes || 0);
+        const dropBytes = (sg.cam_drop_bytes || 0) + (sg.audio_drop_bytes || 0);
+        if (sgState === 'BLOCKED') {
+          dom.gatePill.textContent = `게이트 BLOCKED (${formatBytes(dropBytes)})`;
+          dom.gatePill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/45 text-amber-300 font-semibold';
+          dom.gateStateBadge.textContent = 'BLOCKED';
+          dom.gateStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold';
+        } else if (sgState === 'OPEN') {
+          dom.gatePill.textContent = '게이트 OPEN';
+          dom.gatePill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold';
+          dom.gateStateBadge.textContent = 'OPEN';
+          dom.gateStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold';
+        } else {
+          const label = missingLabel(p.topics?.['/stream_gate/status']);
+          dom.gatePill.textContent = '게이트 ' + label;
+          dom.gatePill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-500';
+          dom.gateStateBadge.textContent = label;
+          dom.gateStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold';
+        }
+        dom.gateSupBadge.textContent = `SUP ${sgSup}`;
+        dom.gateBytesVal.textContent = sgOnline ? `송신 ${formatBytes(fwdBytes)} · 폐기 ${formatBytes(dropBytes)}` : '—';
+        dom.gateCountsSub.textContent = sgOnline
+          ? `CAM ${sg.cam_fwd_msgs}/${sg.cam_drop_msgs} · AUD ${sg.audio_fwd_msgs}/${sg.audio_drop_msgs} · HB ${fixed(sg.heartbeat_age_s)}s`
+          : age(p.topics?.['/stream_gate/status']);
+
+        if (sgState === 'BLOCKED') {
+          dom.gateBlockedOverlay.classList.remove('hidden');
+          dom.gateOverlayDetail.textContent = `폐기 ${formatBytes(dropBytes)} (CAM ${sg.cam_drop_msgs || 0} · AUD ${sg.audio_drop_msgs || 0})`;
+        } else {
+          dom.gateBlockedOverlay.classList.add('hidden');
+        }
+        if (isHttpServed) {
+          const image = p.topics['/detection/image'];
+          dom.yoloOfflineOverlay.classList.toggle('hidden', p.yolo_online || sgState === 'BLOCKED');
+          dom.videoStatus.textContent = !liveData || image?.age_s != null ? 'SIGNAL LOST' : 'WAITING FOR IMAGE';
+          dom.videoDetail.textContent = !liveData ? '관제 데이터 수신 대기'
+            : `/detection/image · ${age(image)}${p.yolo_publisher_online ? ' · 발행자 있음' : ''}`;
+        }
+
+        // Onboard YOLO26n NCNN (#56) telemetry
+        const obOnline = Boolean(p.onboard_yolo_online);
+        const ob = obOnline ? p.onboard_yolo : {};
+        const obState = obOnline ? (ob.state || 'UNKNOWN') : 'OFFLINE';
+        const obTemp = (typeof ob.temp_c === 'number' && Number.isFinite(ob.temp_c)) ? ob.temp_c : null;
+        const tempStr = obTemp !== null ? `${obTemp.toFixed(1)}°C` : '--.-°C';
+        const rateStr = `${(Number(ob.rate_hz) || 0).toFixed(1)} Hz`;
+        if (obState === 'ACTIVE') {
+          dom.onboardPill.textContent = `온보드 ACTIVE · ${tempStr}`;
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/45 text-amber-300 font-semibold';
+          dom.onboardStateBadge.textContent = ob.throttled ? 'ACTIVE·열제한' : 'ACTIVE';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold';
+        } else if (obState === 'IDLE') {
+          dom.onboardPill.textContent = `온보드 IDLE · ${tempStr}`;
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300 font-semibold';
+          dom.onboardStateBadge.textContent = 'IDLE';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-semibold';
+        } else if (obState === 'DISABLED') {
+          dom.onboardPill.textContent = '온보드 DISABLED';
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-300 font-semibold';
+          dom.onboardStateBadge.textContent = 'DISABLED';
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-semibold';
+        } else {
+          const label = missingLabel(p.topics?.['/onboard_yolo/status']);
+          dom.onboardPill.textContent = '온보드 ' + label;
+          dom.onboardPill.className = 'mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-500';
+          dom.onboardStateBadge.textContent = label;
+          dom.onboardStateBadge.className = 'mono text-[9.5px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold';
+        }
+        const tempColor = obTemp === null ? 'text-zinc-200' : (obTemp >= 76 ? 'text-red-400' : obTemp >= 70 ? 'text-amber-300' : 'text-emerald-300');
+        dom.onboardRateTemp.className = `mono text-xs font-bold mt-1 truncate ${tempColor}`;
+        const msStr = (typeof ob.total_ms_avg === 'number' && Number.isFinite(ob.total_ms_avg)) ? ` · ${ob.total_ms_avg.toFixed(0)}ms` : '';
+        dom.onboardRateTemp.textContent = obOnline ? `${rateStr} · ${tempStr}${msStr}` : '—';
+        if (!obOnline) {
+          dom.onboardCountsSub.textContent = age(p.topics?.['/onboard_yolo/status']);
+        } else if (obState === 'DISABLED' && ob.reason) {
+          dom.onboardCountsSub.textContent = `비활성: ${ob.reason}`;
+        } else {
+          dom.onboardCountsSub.textContent = `프레임 ${ob.frames || 0} · 발행 ${ob.published || 0} · 트랙 ${ob.tracks || 0}`;
+        }
+
+        const alerts = [p.victim_alert, p.audio_alert].filter(Boolean);
+        dom.alertBanner.classList.toggle('hidden', !alerts.length);
+        dom.visionCard.classList.toggle('pulse-alert', alerts.length > 0);
+        dom.alertBannerText.textContent = alerts.join(' · ');
+        dom.whisperStatus.textContent = p.audio_alert ? '구조 요청!' : (p.whisper_online ? '발행자 있음' : '미수신');
+        dom.whisperStatus.className = p.audio_alert ? 'text-red-400 font-semibold' : 'text-zinc-400';
+        drawSparkline(p.cbf_history);
+      }
+
+      // =========================================================================
+      // ROS 2 실시간 SSE 연결
+      // =========================================================================
+      const liveCbfHistory = [];
+      function missingLabel(topic) {
+        return topic?.age_s != null ? '수신 지연' : '미수신';
+      }
+
+      function renderLiveReadings() {
+        const d = liveData || {};
+        const topics = d.topics || {};
+        const status = topics['/recovery/status'];
+        const statusOk = status?.online;
+        const pose = d.pose_online ? d.robot : {};
+        const cmd = topics['/cmd_vel']?.online ? d.robot : {};
+        const scan = topics['/scan'];
+        const gas = topics['/gas/level'];
+        const gasError = d.gas_sensor_ok === false;
+        const cbf = statusOk ? d.cbf : null;
+        const hasMap = d.map_meta?.rev > 0 && slamMapImg;
+        dom.mapMessage.classList.toggle('hidden', Boolean(d.pose_online));
+        dom.mapMessage.textContent = d.robot_ever_seen ? '위치 수신 지연' : '위치 수신 대기';
+        dom.mapBadge.textContent = hasMap ? '/map SLAM' : scan?.online ? '/scan' : '맵 대기';
+        dom.urdfBadge.textContent = d.robot_model?.loaded ? `URDF: ${d.robot_model.name}` : 'TB3 기본모델';
+        dom.connDot.className = `rounded-full ${liveData ? 'bg-emerald-500' : 'bg-zinc-500'}`;
+        for (const [dir, key] of Object.entries(dom.dpad)) key.disabled = dir !== 'stop' && !liveData;
+        updateBlackoutButtonUI();
+        updateUI({
+          ...d, topics, cbf,
+          state: statusOk ? d.state : (status?.age_s != null ? 'STALE' : 'OFFLINE'),
+          fault: statusOk ? d.fault : 'OFFLINE',
+          stack: statusOk ? d.stack : null,
+          cbf_intv: cbf?.intervention_steps,
+          cbf_ms: cbf?.total_steps > 0 ? cbf.mean_solve_ms : null,
+          cbf_history: liveCbfHistory,
+          clock: d.uptime_s,
+          robot: { x: pose.x, y: pose.y, yaw: pose.yaw, v: cmd.v, w: cmd.w },
+          min_lidar: scan?.online && d.scan_has_return ? d.min_lidar : null,
+          lidar_label: scan?.online ? '유효 거리 없음' : missingLabel(scan),
+          gas: gas?.online && !gasError ? d.gas : null,
+          gas_label: gasError ? '읽기 오류' : d.gas_sensor_ok && gas?.age_s == null ? '수치 대기' : missingLabel(gas),
+          dyn_tracks: statusOk ? d.dyn_tracks : null,
+          cross_mode: statusOk ? d.cross_mode : null,
+          yolo_count: topics['/detection/objects']?.online ? d.yolo_count : null,
+          yolo_fps: d.yolo_online ? d.yolo_fps : null,
+        });
+      }
+
+      function tryConnectLiveROS() {
+        if (!isHttpServed) return;
+        const es = new EventSource('/api/events');
+        let snapshotTimer;
+        // A stalled connection can remain open. Log-only packets must not extend the snapshot lifetime.
+        function expectSnapshot() {
+          clearTimeout(snapshotTimer);
+          snapshotTimer = setTimeout(() => {
+            es.close();
+            es.onerror();
+            tryConnectLiveROS();
+          }, 3500);
+        }
+        es.onopen = () => {
+          liveMode = true;
+          dom.sourceBadge.textContent = 'SSE 연결';
+          dom.sourceBadge.className = 'mono text-[10px] bg-emerald-500/15 border border-emerald-500/40 text-emerald-400';
+          dom.yoloImg.classList.remove('hidden');
+          dom.yoloImg.src = '/video/yolo';
+          dom.yoloOfflineOverlay.classList.add('hidden');
+          renderLiveReadings();
+          expectSnapshot();
+          pushLog('web_telemetry_node 연결', 'emerald');
+        };
+        es.onmessage = (ev) => {
+          let d;
+          try { d = JSON.parse(ev.data); } catch (_) { return; }
+          if (!liveMode || !d) return;
+          if (d.new_event) {
+            pushLog(d.new_event.msg, d.new_event.tone || 'sky');
+            return;
+          }
+          if (!d.robot || ![d.robot.x, d.robot.y, d.robot.yaw].every(Number.isFinite)) return;
+          expectSnapshot();
+          liveData = d;
+          // A backend restart can reset trail sequence numbers.
+          if (Array.isArray(d.trail) && d.trail.length > 0) {
+            let maxSeq = 0;
+            for (const pt of d.trail) {
+              const s = Number(pt && pt.seq) || 0;
+              if (s > maxSeq) maxSeq = s;
+            }
+            if (maxSeq < trailClearAfterSeq) trailClearAfterSeq = 0;
+          }
+          if (typeof d.heartbeat_enabled === 'boolean') heartbeatEnabled = d.heartbeat_enabled;
+          if (d.map_meta?.rev) syncSlamMapImage(d.map_meta);
+          if (d.topics?.['/recovery/status']?.online && d.cbf?.total_steps > 0 && Number.isFinite(d.cbf.mean_solve_ms)) {
+            liveCbfHistory.push(d.cbf.mean_solve_ms);
+            if (liveCbfHistory.length > 60) liveCbfHistory.shift();
+          } else {
+            liveCbfHistory.length = 0;
+          }
+          renderLiveReadings();
+        };
+        es.onerror = () => {
+          clearTimeout(snapshotTimer);
+          liveMode = false;
+          liveData = null;
+          releaseDirections();
+          liveCbfHistory.length = 0;
+          dom.sourceBadge.textContent = '재연결 중';
+          dom.sourceBadge.className = 'mono text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-400';
+          dom.yoloImg.classList.add('hidden');
+          dom.yoloImg.removeAttribute('src');
+          dom.yoloOfflineOverlay.classList.remove('hidden');
+          slamMapImg = null;
+          slamMapMeta = null;
+          pendingMap = null;
+          renderLiveReadings();
+        };
+      }
+
+      dom.scenarioSelect.addEventListener('change', (e) => { sim.scenario = e.target.value; resetSim(); });
+      dom.btnPlay.addEventListener('click', () => { sim.running = !sim.running; dom.btnPlay.textContent = sim.running ? '일시정지' : '재생'; });
+      dom.btnReset.addEventListener('click', resetSim);
+      dom.btnFollow.addEventListener('click', () => { followRobot = !followRobot; dom.btnFollow.classList.toggle('active', followRobot); });
+      dom.btnClearTrail.addEventListener('click', () => {
+        const liveTrail = (liveData && Array.isArray(liveData.trail)) ? liveData.trail : [];
+        trailClearAfterSeq = liveTrail.reduce((maxSeq, pt) => Math.max(maxSeq, Number(pt && pt.seq) || 0), 0);
+        pushLog('궤적을 초기화했습니다.', 'zinc');
+      });
+      dom.authTokenInput.addEventListener('change', () => {
+        const token = dom.authTokenInput.value.trim();
+        try {
+          if (token) sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+          else sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+        } catch (_) {}
+        dom.authStatusBadge.classList.add('hidden');
+        pushLog(token ? '인증 토큰을 저장했습니다.' : '인증 토큰을 비웠습니다.', 'zinc');
+      });
+      const initialAuthToken = readAuthToken();
+      if (initialAuthToken) dom.authTokenInput.value = initialAuthToken;
+      dom.btnGas.addEventListener('click', () => { sim.gasSpikeTimer = 5.0; pushLog('수동 가스 테스트 주입', 'rose'); });
+      dom.btnSurvivor.addEventListener('click', () => { sim.survivorTimer = 5.0; pushLog('생존자 + 음성 경보 테스트', 'rose'); });
+      document.querySelectorAll('[data-layer]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const k = btn.getAttribute('data-layer');
+          layers[k] = !layers[k];
+          btn.classList.toggle('active', layers[k]);
+        });
+      });
+
+      let lastTs = performance.now();
+      function frame(ts) {
+        const dt = Math.min(0.05, (ts - lastTs) / 1000);
+        lastTs = ts;
+        if (isHttpServed) {
+          if (liveData?.pose_online) {
+            const scan = liveData.topics?.['/scan']?.online ? liveData.scan_pts : [];
+            const trail = (liveData.trail || []).filter((pt) => (Number(pt?.seq) || 0) > trailClearAfterSeq);
+            drawTacticalMap(scan || [], liveData.robot, trail, [], true, slamMapMeta,
+                            liveData.robot_model, liveData.semantic_objects);
+          } else {
+            drawTacticalMap([], null, [], [], true, slamMapMeta);
+          }
+        } else {
+          stepSim(dt);
+          const scan = computeDemoScan();
+          drawTacticalMap(scan.pts, sim.robot, sim.trail, sim.obstacles, false, null, null, sim.semanticObjects);
+          drawDemoYoloFeed();
+          updateUI({
+            state: sim.state, fault: sim.fault,
+            stack: Math.max(0, Math.round(Math.hypot(sim.robot.x, sim.robot.y) * 3)),
+            cbf_intv: sim.cbfIntv, cbf_ms: sim.cbfHistory[sim.cbfHistory.length - 1],
+            loop_hz: 10.0, clock: sim.t, robot: sim.robot, min_lidar: scan.minD,
+            gas: sim.gasLevel, dyn_tracks: sim.obstacles.length, cross_mode: sim.crossMode,
+            yolo_count: sim.survivorTimer > 0 ? 2 : 1, yolo_fps: heartbeatEnabled ? 15.0 : 0.0,
+            whisper_online: false,
+            victim_alert: sim.survivorTimer > 0 ? '생존자 감지됨 (신뢰도 0.91)' : '',
+            audio_alert: sim.survivorTimer > 2.5 ? '구조 요청 음성: "살려주세요"' : '',
+            cbf_history: sim.cbfHistory,
+            stream_gate_online: true,
+            stream_gate: {
+              state: heartbeatEnabled ? 'OPEN' : 'BLOCKED',
+              supervisor_state: heartbeatEnabled ? 'IDLE' : 'ACTIVE',
+              cam_fwd_bytes: sim.gateCamFwd,
+              cam_drop_bytes: sim.gateCamDrop,
+              cam_fwd_msgs: Math.floor(sim.gateCamFwdMsgs),
+              cam_drop_msgs: Math.floor(sim.gateCamDropMsgs),
+              audio_fwd_bytes: 0,
+              audio_drop_bytes: 0,
+              audio_fwd_msgs: 0,
+              audio_drop_msgs: 0
+            },
+            onboard_yolo_online: true,
+            onboard_yolo: {
+              state: heartbeatEnabled ? 'IDLE' : 'ACTIVE',
+              rate_hz: 2.5,
+              temp_c: heartbeatEnabled ? 51.2 : 58.6,
+              throttled: false,
+              frames: Math.floor(sim.onboardFrames),
+              tracks: heartbeatEnabled ? 0 : 1,
+              published: Math.floor(sim.onboardFrames / 3),
+              total_ms_avg: heartbeatEnabled ? null : 138.0
+            },
+            semantic_objects: sim.semanticObjects
+          });
+        }
+        requestAnimationFrame(frame);
+      }
+
+      if (isHttpServed) {
+        dom.diagnostics.open = window.matchMedia('(min-width: 1100px) and (min-height: 950px)').matches;
+        dom.demoControls.classList.add('hidden');
+        dom.yoloCanvas.classList.add('hidden');
+        dom.liveControls.classList.remove('hidden');
+        dom.sourceBadge.textContent = 'SSE 연결 대기';
+        // No live topic publishes CBF geometry or IMM trajectories.
+        document.querySelector('[data-layer="cbf"]').classList.add('hidden');
+        document.querySelector('[data-layer="imm"]').classList.add('hidden');
+        document.querySelector('[data-layer="lane"]').textContent = '궤적';
+        renderLiveReadings();
+        tryConnectLiveROS();
+      } else {
+        dom.sourceBadge.textContent = '데모 모드';
+        dom.diagnostics.classList.add('hidden');
+        dom.rateLabel.textContent = '모의 주기';
+        dom.mapBadge.textContent = '데모';
+        dom.urdfBadge.textContent = 'TB3 기본모델';
+        updateBlackoutButtonUI();
+        resetSim();
+      }
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

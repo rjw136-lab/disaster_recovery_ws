@@ -2,22 +2,69 @@
 """
 Launch file for physical TurtleBot3 Burger onboard nodes (Raspberry Pi 4).
 Defaults to Phase 4 Track B (real_tb3_policy_student_phase4.onnx + 2-Circle Soft CBF-QP
-+ CV+Harmonic IMM, cbf_v_min=-0.08, 5 cm ArUco docking). Pass enable_phase4:=false to
++ CV+Harmonic IMM, cbf_v_min=-0.08). Pass enable_phase4:=false to
 fall back to the conservative Phase 2-B 1-Ch Track B profile.
 """
 
 import os
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import IfCondition
+from launch.substitutions import IfElseSubstitution, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+# The cores of the Pi share one cache and the memory. While YOLO infers, control ticks in which the robot looks for its
+# place took up to 197 ms. So the controller goes first on the core of YOLO's first thread (#158). On cores of their own
+# both compute at once, and nothing is gained.
+_PI_CORES = hasattr(os, 'sched_getaffinity') and os.sched_getaffinity(0) == {0, 1, 2, 3}
+
+
+def _build_onboard_yolo_node(context, *_args, **_kwargs):
+    params_file = LaunchConfiguration('onboard_yolo_params_file').perform(context)
+    model_dir = LaunchConfiguration('onboard_yolo_model_dir').perform(context).strip()
+    node_params = [params_file]
+    if model_dir:
+        node_params.append({'model_dir': model_dir})
+    return [
+        Node(
+            package='disaster_recovery',
+            executable='onboard_yolo_ncnn_node',
+            name='onboard_yolo_ncnn_node',
+            prefix="env GOMP_CPU_AFFINITY='2 3' nice -n 9" if _PI_CORES else None,
+            output='screen',
+            parameters=node_params,
+            emulate_tty=True,
+            condition=IfCondition(LaunchConfiguration('enable_onboard_yolo')),
+        )
+    ]
+
+
+def _build_aruco_docking_node(context, *_args, **_kwargs):
+    """Only with use_aruco_docking on: the node takes a quarter of a Pi 4 core for the camera images alone (#118)."""
+    params_file = LaunchConfiguration('params_file').perform(context)
+    with open(params_file, encoding='utf-8') as f:
+        controller = yaml.safe_load(f)['recovery_controller']['ros__parameters']
+    if not controller['use_aruco_docking']:
+        return []
+    return [
+        Node(
+            package='disaster_recovery',
+            executable='aruco_docking',
+            name='aruco_docking',
+            output='screen',
+            parameters=[params_file],
+            emulate_tty=True,
+        )
+    ]
 
 
 def generate_launch_description():
     pkg_dir = get_package_share_directory('disaster_recovery')
     default_param_file = os.path.join(pkg_dir, 'config', 'recovery_params_real.yaml')
+    default_onboard_yolo_param_file = os.path.join(pkg_dir, 'config', 'onboard_yolo_params.yaml')
     default_blackbox_dir = os.path.join(os.path.expanduser('~'), 'blackbox_logs')
 
     param_file_arg = DeclareLaunchArgument(
@@ -30,6 +77,21 @@ def generate_launch_description():
         default_value='true',
         description='Enable Phase 4 Track B (4-Ch ONNX + CBF-QP + CV+Harmonic IMM).',
     )
+    enable_onboard_yolo_arg = DeclareLaunchArgument(
+        'enable_onboard_yolo',
+        default_value='false',
+        description='Enable RPi 4 onboard YOLO26n NCNN failover detector (#56/#59).',
+    )
+    onboard_yolo_params_arg = DeclareLaunchArgument(
+        'onboard_yolo_params_file',
+        default_value=default_onboard_yolo_param_file,
+        description='Full path to onboard_yolo_ncnn_node ROS2 parameters YAML file.',
+    )
+    onboard_yolo_model_dir_arg = DeclareLaunchArgument(
+        'onboard_yolo_model_dir',
+        default_value='',
+        description='Optional NCNN model directory (with export_manifest.json) overriding YAML model_dir.',
+    )
     param_file = LaunchConfiguration('params_file')
     enable_phase4 = ParameterValue(LaunchConfiguration('enable_phase4'), value_type=bool)
 
@@ -37,6 +99,9 @@ def generate_launch_description():
         package='disaster_recovery',
         executable='recovery_controller',
         name='recovery_controller',
+        prefix=IfElseSubstitution(
+            LaunchConfiguration('enable_onboard_yolo'), 'env OPENBLAS_NUM_THREADS=1 taskset -c 2'
+        ) if _PI_CORES else None,
         output='screen',
         parameters=[
             param_file,
@@ -49,12 +114,15 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
-    aruco_docking_node = Node(
+    # A process of its own, started again if it dies: stops the wheels when their commander was killed or hangs
+    cmd_vel_watchdog_node = Node(
         package='disaster_recovery',
-        executable='aruco_docking',
-        name='aruco_docking',
+        executable='cmd_vel_watchdog',
+        name='cmd_vel_watchdog',
         output='screen',
         parameters=[param_file],
+        respawn=True,
+        respawn_delay=1.0,
         emulate_tty=True,
     )
 
@@ -85,12 +153,27 @@ def generate_launch_description():
         emulate_tty=True,
     )
 
+    stream_gate_node = Node(
+        package='disaster_recovery',
+        executable='stream_gate_node',
+        name='stream_gate_node',
+        output='screen',
+        parameters=[param_file],
+        emulate_tty=True,
+    )
+
     return LaunchDescription([
         param_file_arg,
         enable_phase4_arg,
+        enable_onboard_yolo_arg,
+        onboard_yolo_params_arg,
+        onboard_yolo_model_dir_arg,
         recovery_controller_node,
-        aruco_docking_node,
+        OpaqueFunction(function=_build_aruco_docking_node),
+        cmd_vel_watchdog_node,
         gas_sensor_node,
         blackbox_node,
         audio_node,
+        stream_gate_node,
+        OpaqueFunction(function=_build_onboard_yolo_node),
     ])

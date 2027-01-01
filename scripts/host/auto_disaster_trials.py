@@ -24,6 +24,7 @@ import random
 import subprocess
 import sys
 import time
+from typing import Any, Dict, List
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
@@ -38,7 +39,10 @@ if _HOST_DIR not in sys.path:
     sys.path.insert(0, _HOST_DIR)
 
 from debris_utils import (
+    TUNNEL_WORLD,
     delete_debris_entities,
+    few_rocks_warning,
+    loose_things,
     select_random_debris_positions,
     spawn_random_debris_cluster,
 )
@@ -270,7 +274,7 @@ def run_benchmark(
     base_camp_y = node.corr_y if node.corr_ready else node.cur_y
     print(f"[베이스캠프 등록] 원점 좌표: ({base_camp_x:.3f}, {base_camp_y:.3f})\n")
 
-    results = []
+    results: List[Dict[str, Any]] = []
 
     for trial_idx in range(1, trials + 1):
         print(f"▶ [회차 {trial_idx:02d}/{trials:02d}] " + "-"*65)
@@ -403,7 +407,12 @@ def run_benchmark(
                 max_count=debris_max,
                 min_spacing=1.2,
                 end_margin=1.2,
+                things=loose_things(TUNNEL_WORLD) if world_name == "tunnel" else (),
             )
+        few = few_rocks_warning(len(debris_positions), debris_min if drop_debris else 0)
+        if few:
+            print(f"  {few}")
+        if debris_positions:
             spawned_debris_names = spawn_random_debris_cluster(debris_positions, wait=True)
             coords_str = ", ".join(f"({px:.2f}, {py:.2f})" for px, py in debris_positions)
             print(f"  [동적 암석 랜덤 투하] 🚨 복귀 경로 상에 암석 {len(debris_positions)}개 투하 완료! 위치: [{coords_str}]")
@@ -496,6 +505,12 @@ def run_benchmark(
     avg_time = (sum(r['return_time_s'] for r in results if r['success']) / succ_count) if succ_count > 0 else 0.0
 
     print(f"• 전체 복귀 성공률 : {succ_rate:.1f}% ({succ_count}/{trials} 회 완료)")
+    enough = [r for r in results if r["debris_count"] >= (debris_min if drop_debris else 0)]
+    if not enough:
+        print(f"• 암석 {debris_min}개 이상 : 최소 충족 0회, 해당 성적 산출 불가")
+    elif len(enough) < len(results):
+        print(f"• 암석 {debris_min}개 이상 : {sum(1 for r in enough if r['success'])}/{len(enough)} 회 완료 "
+              f"(나머지 {len(results) - len(enough)}회는 암석이 모자람)")
     print(f"• 평균 종단 위치오차: {avg_err:.2f} cm")
     print(f"• 평균 복귀 소요시간: {avg_time:.1f} 초")
     print(f"{'='*95}\n")
@@ -504,6 +519,7 @@ def run_benchmark(
         "world": world_name,
         "base_camp_x": float(base_camp_x),
         "base_camp_y": float(base_camp_y),
+        "debris_min": debris_min if drop_debris else 0,
         "trials": results,
     }
     json_path = cfg["json_path"]

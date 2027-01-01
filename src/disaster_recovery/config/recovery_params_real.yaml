@@ -15,6 +15,9 @@ recovery_controller:
 
     # Stage 0 Extensions (default-safe)
     enable_semantic_astar_cost: false
+    # Search by cell count, not by the 65 ms clock: the compiled search (#117) fits up to 80,000 cells into it (#119)
+    astar_deterministic_budget: true
+    astar_max_expansions_per_tick: 2000
     enable_dynamic_headon_hold: false
     enable_teleop_rl_warmup: false
     enable_lidar_slip_residual: false
@@ -23,15 +26,15 @@ recovery_controller:
     enable_dynamic_tracker: false
     enable_cbf_safety_shield: false
     cbf_inner_loop_hz: 10.0
-    cbf_front_offset_m: 0.020
-    cbf_rear_offset_m: 0.060
+    cbf_front_offset_m: 0.060         # the real robot drives with the ball caster in front: the model's 0.020 and
+    cbf_rear_offset_m: 0.020          # 0.060 the other way round (#144). Its cables must not stick out of the plates
     cbf_circle_radius_m: 0.098
     cbf_v_min: -0.08
     cbf_gamma_dynamic_s: 3.0
     cbf_gamma_static_s: 6.0
     cbf_gamma_gas_s: 8.0
     cbf_w_v: 1.0
-    cbf_w_w: 0.05
+    cbf_w_w: 0.12
     cbf_slip_margin_mps: 0.020
     cbf_lidar_voxel_m: 0.10
     cbf_lidar_max_points: 16
@@ -55,7 +58,9 @@ recovery_controller:
     docking_start_distance_m: 0.50
 
     # Conservative Initial Physical Velocities & Stiction Deadzone Floor
-    linear_speed_max: 0.15            # Conservative cap (75% of 0.20 m/s) for initial real trials
+    linear_speed_max: 0.18            # The wheels reach 0.21 m/s (61 rpm): what is left is for turning (#148)
+    wheel_speed_max: 0.21             # slower in turns, so that the outer wheel keeps up (#148)
+    safe_interval_plan_in_thread: true  # a plan takes the Pi longer than a control tick (#150)
     angular_speed_max: 0.55           # Conservative cap (85% of 0.65 rad/s)
     min_effective_linear_vel: 0.025   # Overcomes OpenCR/Dynamixel static friction above 0.005 m/s
     min_effective_angular_vel: 0.08   # Overcomes tire-floor pivot friction above 0.02 rad/s
@@ -66,11 +71,17 @@ recovery_controller:
     lidar_min_range_m: 0.12
     lidar_max_danger_range_m: 0.28    # Slightly wider safety stop margin than sim (0.25 m)
     lidar_fov_half_deg: 22.0
+    # Our robot drives with the camera and the LiDAR in front, so the LiDAR is not 3.2 cm behind the axle as in the URDF
+    # and the simulator. Measured with the robot turning on the spot, 2026-12-24 (#140). Used by the position correction,
+    # the grid map, the dynamic tracker and the soft CBF (#144).
+    pre_disconnect_scan_offset_x_m: 0.025
+    lidar_offset_y_m: -0.006
+    lidar_yaw_deg: 2.6                # to the left
     local_grid_size_m: 6.0
     local_grid_res_m: 0.04
     local_grid_inflation_m: 0.095     # Extra C-space margin vs sim (0.085 m) for real slip
-    shortcut_rejoin_dist_m: 2.5       # Conservative topological shortcut window vs sim (3.2 m)
-    unstuck_window_sec: 2.8
+    shortcut_rejoin_dist_m: 1.6       # Conservative indoor shortcut window vs sim (3.2 m) to avoid cross-corner A* timeout
+    unstuck_window_sec: 4.5
     unstuck_min_disp_m: 0.06
     lookahead_dist_m: 0.45
 
@@ -78,7 +89,7 @@ recovery_controller:
     enable_scan_matching: true
     scan_match_weight: 0.40
     scan_match_max_dist_m: 0.45
-    use_aruco_docking: true           # Physical base camp uses printed ArUco ID 0 marker
+    use_aruco_docking: false          # No marker at the base camp; on without one, the robot stops up to 0.5 m short (#115)
     aruco_docking_timeout_sec: 12.0   # Safety guard timeout if marker stays occluded
 
     # Fallback Layers (when ONNX unavailable)
@@ -108,7 +119,7 @@ gas_sensor_node:
 aruco_docking:
   ros__parameters:
     marker_id: 0                      # DICT_4X4_50 ID 0 (scripts/rpi/generate_marker.py)
-    marker_size_m: 0.05               # Matches scripts/rpi/start.py & TURTLEBOT3_ARUCO_GUIDE.md (5.0 cm)
+    marker_size_m: 0.10               # Matches docs/TROUBLESHOOTING_REPORT.md & printed 10.0 cm marker (6x1.7 cm)
     target_dock_dist_m: 0.20
     dist_tolerance_m: 0.02
     lateral_tolerance_m: 0.02
@@ -128,4 +139,19 @@ audio_capture_node:
     sample_rate: 48000
     channels: 1
     chunk_duration_sec: 0.5
-    audio_topic: "/audio/raw"
+    audio_topic: "/robot_local/audio/raw"
+
+stream_gate_node:
+  ros__parameters:
+    camera_in_topic: "/robot_local/camera/image_raw/compressed"
+    camera_out_topic: "/camera/image_raw/compressed"
+    audio_in_topic: "/robot_local/audio/raw"
+    audio_out_topic: "/audio/raw"
+    heartbeat_topic: "/heartbeat"
+    status_topic: "/stream_gate/status"
+    heartbeat_timeout_s: 3.0
+    failback_stable_s: 2.0
+    failback_max_gap_s: 0.5
+    require_first_heartbeat: true
+    force_active: false
+    status_rate_hz: 1.0

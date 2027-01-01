@@ -1,0 +1,11 @@
+[flake8]
+# Shared by host flake8 (7.x) and the ROS container's ament_flake8 (flake8 4.0.1):
+#   flake8 --config .flake8 <paths>
+#   ament_flake8 --config /ws/disaster_recovery_ws/.flake8 <paths>
+# select and ignore are both explicit: an explicit select drops flake8's default ignore list, so the ignore list
+# below is pycodestyle's default plus E203 (whitespace before ':' in slices). C901 is reported only when
+# --max-complexity is given on the command line; it is tracked as a metric, not enforced.
+max-line-length = 120
+select = E,F,W,C90
+ignore = E121,E123,E126,E203,E226,E24,E704,W503,W504
+exclude = .git,__pycache__,build,install,log,.claude

@@ -8,9 +8,11 @@ Unit & Integration Tests for Next-Gen Hierarchical Hybrid Autonomous Recovery:
 5. Closed-loop TD3 obstacle avoidance trajectory verification
 """
 
+import importlib.util
 import os
 import time
 import math
+from pathlib import Path
 import numpy as np
 import pytest
 
@@ -25,7 +27,6 @@ from disaster_recovery.td3_policy import (
     TD3LocalAvoidancePolicy,
     extract_state_vector,
     check_line_of_sight_clear,
-    compute_expert_avoidance_action,
 )
 
 
@@ -121,7 +122,6 @@ def test_hybrid_pure_pursuit_curvature_and_blending():
     """Verify Pure Pursuit curvature calculation, speed regulation, and TD3 action blending."""
     lookahead_dist = 0.45
     v_max = 0.20
-    w_max = 0.65
 
     # Case 1: Straight line target directly ahead (alpha = 0)
     alpha = 0.0
@@ -140,7 +140,6 @@ def test_hybrid_pure_pursuit_curvature_and_blending():
     assert v_reg < 0.20  # Automatic regulation slows down on curves
 
     # Case 3: Blend with TD3 obstacle avoidance output
-    v_td3 = 0.10
     w_td3 = 0.40
     # In obstacle zone: RL dominance
     w_blend_obs = 0.85 * w_td3 + 0.15 * w_pp
@@ -238,6 +237,36 @@ def test_real_tb3_deadzone_and_asset_resolution():
     assert default_resolved == os.path.join(cfg_dir, "sim_policy_student.onnx")
 
 
+@pytest.mark.parametrize("docking", [False, True])
+@pytest.mark.parametrize("name", ["robot_onboard.launch.py", "robot_onboard_real.launch.py"])
+def test_aruco_node_starts_only_with_docking(name, docking, tmp_path, monkeypatch):
+    """The launch files follow use_aruco_docking: without docking the node only costs CPU time (#118)."""
+    import shutil
+    import launch
+    import yaml
+
+    package = Path(__file__).resolve().parents[1]
+    shutil.copytree(package / "config", tmp_path / "config", ignore=shutil.ignore_patterns("*.onnx", "*.pth"))
+    for params in (tmp_path / "config").glob("recovery_params*.yaml"):
+        data = yaml.safe_load(params.read_text(encoding="utf-8"))
+        data["recovery_controller"]["ros__parameters"]["use_aruco_docking"] = docking
+        params.write_text(yaml.safe_dump(data), encoding="utf-8")
+    monkeypatch.setattr("ament_index_python.packages.get_package_share_directory", lambda _: str(tmp_path))
+    spec = importlib.util.spec_from_file_location("launch_under_test", package / "launch" / name)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    context, started = launch.LaunchContext(), []
+    for entity in module.generate_launch_description().entities:
+        if isinstance(entity, launch.actions.DeclareLaunchArgument):
+            entity.execute(context)
+            continue
+        for node in (entity.execute(context) or []) if isinstance(entity, launch.actions.OpaqueFunction) else [entity]:
+            started.append(node.node_executable)
+    assert ("aruco_docking" in started) is docking
+    assert {"recovery_controller", "cmd_vel_watchdog", "gas_sensor_node", "blackbox_recorder"} <= set(started)
+
+
 def test_real_robot_profile_and_lds01_zero_dropouts():
     """Validate conservative recovery_params_real.yaml settings and LDS-01 0.0 dropout stability."""
     import yaml
@@ -259,15 +288,17 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     assert rc["enable_phase2b_envelope"] is True
     assert rc["context_rl_onnx_path"] == "real_tb3_policy_student.onnx"
     assert rc["smoke_lidar_noise_prob"] == 0.0
-    assert rc["linear_speed_max"] <= 0.16
+    assert rc["linear_speed_max"] <= 0.18     # the wheels reach 0.21 m/s, the rest is for turning (#148)
     assert rc["angular_speed_max"] <= 0.60
     assert rc["min_effective_linear_vel"] > 0.0
     assert rc["min_effective_angular_vel"] > 0.0
-    assert rc["use_aruco_docking"] is True
+    assert rc["use_aruco_docking"] is False     # no marker at the base camp (#115)
+    assert rc["astar_deterministic_budget"] is True         # with the C search the 65 ms clock is no limit (#117)
+    assert rc["astar_max_expansions_per_tick"] == 2000
 
     aruco = data["aruco_docking"]["ros__parameters"]
     assert aruco["marker_id"] == 0
-    assert abs(aruco["marker_size_m"] - 0.05) < 1e-6
+    assert abs(aruco["marker_size_m"] - 0.10) < 1e-6
     assert aruco["camera_rotation_deg"] == 270
 
     # Ensure Track B ONNX handles LDS-01 zero-range dropouts cleanly under real speed caps
@@ -282,6 +313,65 @@ def test_real_robot_profile_and_lds01_zero_dropouts():
     lds_ranges = np.full(360, 2.2, dtype=np.float32)
     lds_ranges[::9] = 0.0  # Real LDS-01 no-return / out-of-range beams
     lds_ranges[0] = 0.45
-    v, w = policy.predict(lds_ranges, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0, 0.06, 0.0, step_norm=0.2)
+    v, w = policy.predict(lds_ranges.tolist(), 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0, 0.06, 0.0, step_norm=0.2)
     assert math.isfinite(v) and math.isfinite(w)
     assert -0.10 <= v <= 0.20 and -0.65 <= w <= 0.65
+
+
+def _rl_context_wrap_angle(a):
+    from disaster_recovery.rl_context_policy import _wrap_angle
+
+    return _wrap_angle(a)
+
+
+def _local_grid_normalize_angle(a):
+    from disaster_recovery.local_grid_planner import _normalize_angle
+
+    return _normalize_angle(a)
+
+
+def _cbf_wrap_angle(a):
+    from disaster_recovery.cbf_safety_shield import _wrap_angle
+
+    return _wrap_angle(a)
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [normalize_angle, _rl_context_wrap_angle, _local_grid_normalize_angle, _cbf_wrap_angle],
+    ids=[
+        "controller_normalize_angle",
+        "rl_context_wrap_angle",
+        "local_grid_normalize_angle",
+        "cbf_wrap_angle",
+    ],
+)
+def test_angle_wrap_is_bounded_and_keeps_single_wrap_results(wrap):
+    """N1 (#49): the while-loop wraps never returned for +/-inf and took O(|angle|) steps on huge values,
+    which would freeze the odometry callback. Every call site passes at most one wrap (atan2 results,
+    differences of two headings, scan angles in [0, 2*pi)); those results must stay bit-identical."""
+    import threading
+
+    out = {}
+
+    def _run():
+        out["big"] = wrap(1.0e12)
+        out["pos_inf"] = wrap(float("inf"))
+        out["neg_inf"] = wrap(float("-inf"))
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout=1.0)
+    assert not th.is_alive(), "angle wrap did not return within 1 s (unbounded loop)"
+    # 1e12 rad wrapped to (-pi, pi], computed offline with 60-digit decimal pi.
+    assert math.isclose(out["big"], -0.657624759136786467, abs_tol=1e-9)
+    assert math.isnan(out["pos_inf"]) and math.isnan(out["neg_inf"]) and math.isnan(wrap(float("nan")))
+
+    # One wrap: the same arithmetic as the former loop (a -/+ 2*pi), so existing behaviour is unchanged.
+    rng = np.random.default_rng(49)
+    angles = rng.uniform(-3.0 * math.pi + 1e-6, 3.0 * math.pi - 1e-6, 4000).tolist()
+    angles += [0.0, math.pi, -math.pi, 2.0 * math.pi, -2.0 * math.pi]
+    angles += [math.nextafter(math.pi, 4.0), math.nextafter(-math.pi, -4.0)]
+    for a in angles:
+        want = a - 2.0 * math.pi if a > math.pi else (a + 2.0 * math.pi if a < -math.pi else a)
+        assert wrap(a) == want, f"wrap({a!r}) = {wrap(a)!r}, the former loop gave {want!r}"

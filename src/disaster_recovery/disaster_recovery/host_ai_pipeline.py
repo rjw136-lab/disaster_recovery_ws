@@ -54,6 +54,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from std_msgs.msg import Header, String, Bool, Float32, UInt8MultiArray
 from sensor_msgs.msg import Image, CompressedImage
 
+from disaster_recovery.survivor_alert_gate import SurvivorAlertGate
+
 # Import AI Libraries with graceful CPU fallbacks
 try:
     import torch
@@ -118,6 +120,7 @@ class HostAIPipelineNode(Node):
             ]
         )
         self.declare_parameter('min_consecutive_detections', 2)
+        self.declare_parameter('victim_alert_cooldown_sec', 5.0)
         self.declare_parameter('yolo_max_fps', 15.0)
         self.declare_parameter('cuda_device', 0)
         self.declare_parameter('sample_rate_hz', 16000)
@@ -149,6 +152,7 @@ class HostAIPipelineNode(Node):
             self.mapped_classes = []
         self.mapped_classes_set = set(self.mapped_classes)
         self.min_consecutive = self.get_parameter('min_consecutive_detections').value
+        self.victim_alert_cooldown_sec = max(0.0, float(self.get_parameter('victim_alert_cooldown_sec').value))
         self.yolo_max_fps = max(1.0, float(self.get_parameter('yolo_max_fps').value))
         self.device_id = self.get_parameter('cuda_device').value
         self.sample_rate = self.get_parameter('sample_rate_hz').value
@@ -164,8 +168,11 @@ class HostAIPipelineNode(Node):
         self.bridge = CvBridge() if CV_BRIDGE_AVAILABLE else None
         self.seq_id = 0
 
-        # Debounce counter for person detection
-        self.consecutive_person_count = 0
+        # Survivor alert debounce + re-trigger cooldown (SurvivorAlertGate)
+        self._survivor_gate = SurvivorAlertGate(
+            min_consecutive=int(self.min_consecutive),
+            cooldown_sec=self.victim_alert_cooldown_sec,
+        )
         self.fps_time = time.time()
         self.fps_counter = 0
         self.current_fps = 0.0
@@ -522,17 +529,14 @@ class HostAIPipelineNode(Node):
         })
         self.pub_detection_objects.publish(objects_msg)
 
-        # Debounce: Consecutive frame filter to prevent single-frame flickering false positives
-        if person_detected:
-            self.consecutive_person_count += 1
-        else:
-            self.consecutive_person_count = 0
-
-        # Only announce and publish SURVIVOR alert when confirmed over consecutive frames
-        if self.consecutive_person_count >= self.min_consecutive:
+        # Debounce + cooldown: confirm over consecutive frames, then rate-limit re-announcements
+        # while the person stays visible; a missed frame re-arms the gate immediately.
+        now_t = time.time()
+        if self._survivor_gate.update(person_detected, now_t):
             alert = String()
-            alert.data = f"SURVIVOR_DETECTED|Confidence:{highest_conf:.2f}|Time:{time.time()}"
+            alert.data = f"SURVIVOR_DETECTED|Confidence:{highest_conf:.2f}|Time:{now_t}"
             self.pub_victim_alert.publish(alert)
+        if self._survivor_gate.confirmed:
             cv2.putText(
                 annotated_frame, f"!!! SURVIVOR LOCATED ({highest_conf*100:.0f}%) !!!", (30, 50),
                 cv2.FONT_HERSHEY_DUPLEX, 1.0, (0, 0, 255), 2
@@ -554,7 +558,7 @@ class HostAIPipelineNode(Node):
         hb_str = "HB:ON" if self.enable_heartbeat else "HB:CUT"
         cv2.putText(
             annotated_frame,
-            f"FPS:{self.current_fps:.1f} | YOLO26n | {hb_str} | Person:{self.consecutive_person_count}",
+            f"FPS:{self.current_fps:.1f} | YOLO26n | {hb_str} | Person:{self._survivor_gate.consecutive}",
             (10, int(bar_h * 0.72)),
             cv2.FONT_HERSHEY_SIMPLEX,
             font_scale,

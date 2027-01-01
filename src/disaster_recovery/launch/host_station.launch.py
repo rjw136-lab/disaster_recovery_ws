@@ -68,6 +68,11 @@ def generate_launch_description():
             description='Minimum consecutive frames of person detection to trigger survivor alert'
         ),
         DeclareLaunchArgument(
+            'victim_alert_cooldown_sec',
+            default_value='5.0',
+            description='Seconds between survivor re-announcements while a person stays visible'
+        ),
+        DeclareLaunchArgument(
             'cuda_device',
             default_value='0',
             description='CUDA GPU device ID'
@@ -98,6 +103,16 @@ def generate_launch_description():
             description='Also launch RViz2 with config/disaster_station.rviz'
         ),
         DeclareLaunchArgument(
+            'use_web_hud',
+            default_value='false',
+            description='Launch lightweight Web Telemetry + YOLO26n HUD at http://localhost:8080'
+        ),
+        DeclareLaunchArgument(
+            'web_hud_port',
+            default_value='8080',
+            description='HTTP port for Web Telemetry HUD'
+        ),
+        DeclareLaunchArgument(
             'enable_semantic_map',
             default_value='true',
             description='Launch real-time 2D disaster semantic mapping node (semantic_map_node)'
@@ -123,6 +138,7 @@ def generate_launch_description():
                 'person_conf_threshold': LaunchConfiguration('person_conf_threshold'),
                 'only_person_detection': LaunchConfiguration('only_person_detection'),
                 'min_consecutive_detections': LaunchConfiguration('min_consecutive_detections'),
+                'victim_alert_cooldown_sec': LaunchConfiguration('victim_alert_cooldown_sec'),
                 'cuda_device': LaunchConfiguration('cuda_device'),
                 'whisper_model_size': LaunchConfiguration('whisper_model_size'),
                 'whisper_device': LaunchConfiguration('whisper_device'),
@@ -151,5 +167,18 @@ def generate_launch_description():
             parameters=[{'use_sim_time': LaunchConfiguration('use_sim_time')}],
             output='screen',
             condition=IfCondition(LaunchConfiguration('use_rviz'))
+        ),
+        Node(
+            package='disaster_recovery',
+            executable='web_telemetry_node',
+            name='web_telemetry_node',
+            output='screen',
+            parameters=[{
+                'port': LaunchConfiguration('web_hud_port'),
+                'use_sim_time': LaunchConfiguration('use_sim_time'),
+                'auto_launch_stack': False,
+            }],
+            condition=IfCondition(LaunchConfiguration('use_web_hud')),
+            emulate_tty=True
         )
     ])

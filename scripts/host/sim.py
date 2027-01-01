@@ -30,7 +30,10 @@ if _HOST_DIR not in sys.path:
     sys.path.insert(0, _HOST_DIR)
 
 from debris_utils import (
+    TUNNEL_WORLD,
     delete_debris_entities,
+    few_rocks_warning,
+    loose_things,
     select_random_debris_positions,
     spawn_random_debris_cluster,
 )
@@ -438,18 +441,24 @@ class GazeboSimulationRunner:
                                 min_spacing=1.2,
                                 end_margin=1.0,
                                 fallback_pose=(cur_x, cur_y, cur_yaw),
+                                things=(loose_things(TUNNEL_WORLD)
+                                        if self.world in ("tunnel", "gazebo_tunnel", "tunnel_world") else ()),
                             )
+                            few = few_rocks_warning(len(debris_pts), 3)
+                            if few:
+                                sys.stdout.write(f"\r\n>>> [OBSTACLE] {few}\r\n")
                             spawned_debris_names = spawn_random_debris_cluster(
                                 debris_pts, wait=False
                             )
                             coords_str = ", ".join(
                                 f"({px:.2f}, {py:.2f})" for px, py in debris_pts
                             )
-                            sys.stdout.write(
-                                f"\r\n>>> {Colors.BG_RED}{Colors.WHITE}[OBSTACLE]{Colors.RESET} "
-                                f"{Colors.RED}{Colors.BOLD}⚠️ 랜덤 붕괴 암석 {len(debris_pts)}개 투하! "
-                                f"위치: [{coords_str}] - 복귀 경로 장애물 생성!{Colors.RESET}\r\n"
-                            )
+                            if debris_pts:
+                                sys.stdout.write(
+                                    f"\r\n>>> {Colors.BG_RED}{Colors.WHITE}[OBSTACLE]{Colors.RESET} "
+                                    f"{Colors.RED}{Colors.BOLD}⚠️ 랜덤 붕괴 암석 {len(debris_pts)}개 투하! "
+                                    f"위치: [{coords_str}] - 복귀 경로 장애물 생성!{Colors.RESET}\r\n"
+                                )
                             sys.stdout.flush()
                         else:
                             delete_debris_entities(spawned_debris_names, wait=False)

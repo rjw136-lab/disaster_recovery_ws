@@ -33,12 +33,13 @@ Key Behaviors:
 """
 
 import os
-import json
 import math
+import signal
+import threading
 import time
 import collections
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from contextlib import nullcontext
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 try:
     import rclpy
@@ -64,1820 +65,67 @@ from disaster_recovery.rl_context_policy import (
     ContextRLStudentPolicy,
     compute_homotopy_blend,
 )
-from disaster_recovery.dynamic_tracker import DynamicObstacleTracker, predict_track_trajectory
-from disaster_recovery.cbf_safety_shield import DiscreteSoftCBFShield
-
-
-class SystemState:
-    INIT = 'INIT'
-    NORMAL_TELEOP = 'NORMAL_TELEOP'
-    EMERGENCY_STOP = 'EMERGENCY_STOP'
-    BACKTRACKING_ROTATE = 'BACKTRACKING_ROTATE'
-    BACKTRACKING_TRANSLATE = 'BACKTRACKING_TRANSLATE'
-    BACKTRACKING_HYBRID = 'BACKTRACKING_HYBRID'
-    LOCAL_TD3_AVOIDANCE = 'LOCAL_TD3_AVOIDANCE'
-    OBSTACLE_HOLD = 'OBSTACLE_HOLD'
-    HANDOVER_TO_ARUCO = 'HANDOVER_TO_ARUCO'
-    ARUCO_DOCKING = 'ARUCO_DOCKING'
-    MISSION_COMPLETE = 'MISSION_COMPLETE'
-
-
-class Waypoint:
-    def __init__(self, x: float, y: float, theta: float, scan_pts=None):
-        self.x = x
-        self.y = y
-        self.theta = theta
-        self.scan_pts = scan_pts  # Nx2 numpy array of Cartesian laser points in robot frame
-
-    def distance_to(self, other_x: float, other_y: float) -> float:
-        return math.hypot(self.x - other_x, self.y - other_y)
-
-
-def normalize_angle(angle: float) -> float:
-    """Normalize angle to [-pi, pi]."""
-    while angle > math.pi:
-        angle -= 2.0 * math.pi
-    while angle < -math.pi:
-        angle += 2.0 * math.pi
-    return angle
-
-
-def apply_motor_deadzone(
-    v_cmd: float,
-    w_cmd: float,
-    min_v: float = 0.0,
-    min_w: float = 0.0,
-    v_max: float = 0.20,
-    w_max: float = 0.65,
-    min_v_reverse: float = -0.10,
-    suppress_v_boost: bool = False,
-    suppress_w_boost: bool = False,
-) -> tuple[float, float]:
-    """
-    Compensate OpenCR/Dynamixel stiction deadzone while keeping explicit zero holds untouched.
-    When suppress_v_boost / suppress_w_boost is True (e.g., CBF decelerated that axis for safety),
-    sub-threshold commands clamp to 0.0 instead of boosting upward across the safety barrier.
-    """
-    v_out = float(v_cmd)
-    w_out = float(w_cmd)
-
-    if abs(v_out) <= 1e-4 and abs(w_out) <= 1e-4:
-        return 0.0, 0.0
-
-    if min_v > 0.0:
-        if abs(v_out) <= 0.005:
-            v_out = 0.0
-        elif abs(v_out) < min_v:
-            v_out = 0.0 if suppress_v_boost else math.copysign(min_v, v_out)
-
-    if min_w > 0.0:
-        if abs(w_out) <= 0.02:
-            w_out = 0.0
-        elif abs(w_out) < min_w:
-            w_out = 0.0 if suppress_w_boost else math.copysign(min_w, w_out)
-
-    v_out = max(float(min_v_reverse), min(float(v_max), v_out))
-    w_out = max(-float(w_max), min(float(w_max), w_out))
-    return v_out, w_out
-
-
-def resolve_config_asset(
-    configured_path: str,
-    default_filename: str,
-    search_dirs: Optional[list[str]] = None,
-) -> str:
-    """Resolve an explicit asset path or filename in package config directories without silent sim fallback."""
-    if search_dirs is None:
-        search_dirs = []
-        try:
-            from ament_index_python.packages import get_package_share_directory
-            search_dirs.append(os.path.join(get_package_share_directory("disaster_recovery"), "config"))
-        except Exception:
-            pass
-        mod_dir = os.path.dirname(os.path.abspath(__file__))
-        search_dirs.append(os.path.abspath(os.path.join(mod_dir, "..", "config")))
-
-    req = (configured_path or "").strip()
-    if req:
-        if os.path.exists(req):
-            return req
-        if not os.path.isabs(req):
-            for cfg_dir in search_dirs:
-                cand = os.path.join(cfg_dir, req)
-                if os.path.exists(cand):
-                    return cand
-        return ""
-
-    for cfg_dir in search_dirs:
-        cand = os.path.join(cfg_dir, default_filename)
-        if os.path.exists(cand):
-            return cand
-    return ""
-
-
-def resolve_semantic_rl_asset(
-    semantic_onnx_path: str,
-    fallback_onnx_path: str = "",
-    default_semantic_filename: str = "sim_policy_student_semantic_v3.onnx",
-    default_fallback_filename: str = "sim_policy_student.onnx",
-    search_dirs: Optional[list[str]] = None,
-) -> Tuple[str, bool]:
-    """
-    Resolve Phase 3 3-channel semantic ONNX model path, falling back gracefully to
-    the Phase 2-B 1-channel ONNX model if the semantic model is not yet present.
-    Returns (resolved_path, is_semantic_model).
-    """
-    req_sem = (semantic_onnx_path or "").strip()
-    if req_sem:
-        sem_resolved = resolve_config_asset(req_sem, default_semantic_filename, search_dirs=search_dirs)
-        if sem_resolved:
-            return sem_resolved, True
-    else:
-        base_hint = (fallback_onnx_path or "").strip()
-        inferred_default = default_semantic_filename
-        if "real_tb3" in os.path.basename(base_hint):
-            inferred_default = "real_tb3_policy_student_semantic_v3.onnx"
-        sem_resolved = resolve_config_asset("", inferred_default, search_dirs=search_dirs)
-        if sem_resolved:
-            return sem_resolved, True
-
-    fb_resolved = resolve_config_asset(fallback_onnx_path, default_fallback_filename, search_dirs=search_dirs)
-    return fb_resolved, False
-
-
-class SemanticObjectCache:
-    """
-    Lightweight onboard semantic cache for RPi 4 / recovery_controller.
-    Stores verified permanent objects received on /semantic_map/cached_objects (in odom frame)
-    and locally triggered gas hazards (/gas/level >= gas_threshold) so Ch 1 (low-lying obstacles)
-    and Ch 2 (gas hazard & survivor protection zones) persist across communication loss.
-    """
-
-    CH2_CLASSES = frozenset({"person", "gas_hazard", "audio_distress"})
-
-    def __init__(
-        self,
-        dedup_radius_m: float = 0.45,
-        default_ch1_radius_m: float = 0.22,
-        default_ch2_radius_m: float = 0.55,
-    ):
-        self.dedup_radius_m = float(dedup_radius_m)
-        self.default_ch1_radius_m = float(default_ch1_radius_m)
-        self.default_ch2_radius_m = float(default_ch2_radius_m)
-        self._entries: List[Dict[str, Any]] = []
-
-    def clear(self) -> None:
-        self._entries.clear()
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    @classmethod
-    def infer_channel(cls, class_name: str, explicit_channel: Optional[int] = None) -> int:
-        if explicit_channel in (1, 2):
-            return int(explicit_channel)
-        norm = str(class_name or "").strip().lower()
-        return 2 if norm in cls.CH2_CLASSES else 1
-
-    @classmethod
-    def _dedup_group(cls, class_name: str, channel: int) -> str:
-        """Separate Ch2 deduplication by semantic class group so GAS_HAZARD and person/AUDIO_DISTRESS never overwrite each other."""
-        if int(channel) != 2:
-            return "ch1"
-        norm = str(class_name or "").strip().lower()
-        if "gas" in norm:
-            return "gas_hazard"
-        if norm == "person":
-            return "person"
-        if "audio" in norm or "distress" in norm:
-            return "audio_distress"
-        return norm or "ch2_other"
-
-    @classmethod
-    def is_gas_hazard_class(cls, class_name: str) -> bool:
-        return cls._dedup_group(class_name, 2) == "gas_hazard"
-
-    def upsert_object(
-        self,
-        class_name: str,
-        x: float,
-        y: float,
-        radius: Optional[float] = None,
-        channel: Optional[int] = None,
-        conf: float = 1.0,
-        low_confidence: bool = False,
-        marker_id: Optional[int] = None,
-        update_position: bool = True,
-        local_mq2: bool = False,
-    ) -> Dict[str, Any]:
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return {}
-        ch = self.infer_channel(class_name, channel)
-        default_r = self.default_ch2_radius_m if ch == 2 else self.default_ch1_radius_m
-        r_val = float(radius) if (radius is not None and math.isfinite(radius) and radius > 0.0) else default_r
-        cls_str = str(class_name or ("GAS_HAZARD" if ch == 2 else "obstacle"))
-        grp = self._dedup_group(cls_str, ch)
-        is_local_flag = bool(local_mq2) and (grp == "gas_hazard")
-
-        # 1. Match by explicit marker_id when non-negative, same channel, and same class group
-        if marker_id is not None and int(marker_id) >= 0:
-            mid = int(marker_id)
-            for entry in self._entries:
-                if (
-                    entry.get("marker_id") == mid
-                    and entry.get("channel") == ch
-                    and self._dedup_group(entry.get("class_name", ""), ch) == grp
-                ):
-                    entry["class_name"] = cls_str
-                    if update_position:
-                        entry["x"] = float(x)
-                        entry["y"] = float(y)
-                    entry["radius"] = float(r_val)
-                    entry["conf"] = float(conf)
-                    entry["low_confidence"] = bool(low_confidence)
-                    entry["local_mq2"] = bool(entry.get("local_mq2", False) or is_local_flag)
-                    return entry
-
-        # 2. Spatial deduplication within dedup_radius_m on same channel AND same class group
-        for entry in self._entries:
-            if (
-                entry.get("channel") == ch
-                and self._dedup_group(entry.get("class_name", ""), ch) == grp
-            ):
-                dist = math.hypot(float(x) - float(entry["x"]), float(y) - float(entry["y"]))
-                if dist <= self.dedup_radius_m:
-                    entry["class_name"] = cls_str
-                    if update_position:
-                        entry["x"] = 0.5 * (float(entry["x"]) + float(x))
-                        entry["y"] = 0.5 * (float(entry["y"]) + float(y))
-                    entry["radius"] = max(float(entry["radius"]), float(r_val))
-                    entry["conf"] = max(float(entry.get("conf", 0.5)), float(conf))
-                    entry["low_confidence"] = bool(entry.get("low_confidence", False) and low_confidence)
-                    entry["local_mq2"] = bool(entry.get("local_mq2", False) or is_local_flag)
-                    if marker_id is not None and int(marker_id) >= 0:
-                        entry["marker_id"] = int(marker_id)
-                    return entry
-
-        new_entry = {
-            "marker_id": int(marker_id) if (marker_id is not None and int(marker_id) >= 0) else None,
-            "class_name": cls_str,
-            "x": float(x),
-            "y": float(y),
-            "radius": float(r_val),
-            "channel": int(ch),
-            "conf": float(conf),
-            "low_confidence": bool(low_confidence),
-            "local_mq2": is_local_flag,
-        }
-        self._entries.append(new_entry)
-        return new_entry
-
-    def sync_icp_correction(
-        self,
-        old_corr: Tuple[float, float, float],
-        new_corr: Tuple[float, float, float],
-    ) -> None:
-        """Transform all cached Ch1/Ch2 world coordinates by delta_T = T_new * T_old^-1 on ICP updates."""
-        ox, oy, oth = float(old_corr[0]), float(old_corr[1]), float(old_corr[2])
-        nx, ny, nth = float(new_corr[0]), float(new_corr[1]), float(new_corr[2])
-        d_th = normalize_angle(nth - oth)
-        c_d = math.cos(d_th)
-        s_d = math.sin(d_th)
-        d_tx = nx - (c_d * ox - s_d * oy)
-        d_ty = ny - (s_d * ox + c_d * oy)
-        for entry in self._entries:
-            ex = float(entry["x"])
-            ey = float(entry["y"])
-            entry["x"] = d_tx + c_d * ex - s_d * ey
-            entry["y"] = d_ty + s_d * ex + c_d * ey
-
-    def update_from_json(
-        self,
-        json_str: str,
-        corr_se2: Optional[Tuple[float, float, float]] = None,
-        logger=None,
-    ) -> int:
-        """
-        Parse and upsert semantic objects from JSON.
-        Coordinate policy:
-          - frame_id in ('odom', '/odom', ''): coordinates are in raw odom frame and transformed by corr_se2.
-          - Any other frame_id (e.g. 'map'): coordinates are stored verbatim without corr_se2 transform and a warning is logged.
-        """
-        if not json_str:
-            return 0
-        try:
-            payload = json.loads(json_str)
-        except Exception:
-            return 0
-        if not isinstance(payload, dict):
-            return 0
-        objects = payload.get("objects", [])
-        if not isinstance(objects, list):
-            return 0
-
-        frame_id = str(payload.get("frame_id", "odom") or "odom").strip().lower()
-        is_odom_frame = frame_id in ("odom", "/odom", "")
-        if not is_odom_frame:
-            msg_warn = (
-                f"[SemanticObjectCache] Received non-odom frame_id='{frame_id}'; "
-                "storing coordinates verbatim without corr_se2 transform."
-            )
-            if logger is not None:
-                logger.warn(msg_warn)
-            else:
-                import logging
-                logging.getLogger(__name__).warning(msg_warn)
-        apply_corr = (corr_se2 is not None) and is_odom_frame
-        if apply_corr:
-            cx_c, cy_c, th_c = float(corr_se2[0]), float(corr_se2[1]), float(corr_se2[2])
-            cos_c = math.cos(th_c)
-            sin_c = math.sin(th_c)
-
-        count = 0
-        for obj in objects:
-            if not isinstance(obj, dict):
-                continue
-            try:
-                ox = float(obj["x"])
-                oy = float(obj["y"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if apply_corr:
-                ox, oy = (
-                    cx_c + ox * cos_c - oy * sin_c,
-                    cy_c + ox * sin_c + oy * cos_c,
-                )
-            cls_name = str(obj.get("class_name", "obstacle"))
-            raw_ch = obj.get("channel", None)
-            ch = int(raw_ch) if raw_ch in (1, 2) else None
-            raw_r = obj.get("radius", None)
-            rad = float(raw_r) if raw_r is not None else None
-            conf = float(obj.get("conf", 1.0))
-            low_conf = bool(obj.get("low_confidence", False))
-            raw_mid = obj.get("marker_id", None)
-            mid = int(raw_mid) if isinstance(raw_mid, (int, float)) else None
-            self.upsert_object(
-                class_name=cls_name,
-                x=ox,
-                y=oy,
-                radius=rad,
-                channel=ch,
-                conf=conf,
-                low_confidence=low_conf,
-                marker_id=mid,
-            )
-            count += 1
-        return count
-
-    def record_local_gas_hazard(
-        self,
-        x: float,
-        y: float,
-        gas_level: float = 1.0,
-        radius: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        # Keep existing gas anchor fixed during 20 Hz updates (prevents dragging gas cloud with robot motion)
-        return self.upsert_object(
-            class_name="GAS_HAZARD",
-            x=float(x),
-            y=float(y),
-            radius=float(radius) if radius is not None else self.default_ch2_radius_m,
-            channel=2,
-            conf=min(1.0, max(0.5, float(gas_level))),
-            low_confidence=False,
-            update_position=False,
-            local_mq2=True,
-        )
-
-    def get_channel_tuples(
-        self,
-    ) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
-        """Return (ch1_obstacles, ch2_hazards) as lists of (x, y, radius) in odom frame."""
-        ch1: List[Tuple[float, float, float]] = []
-        ch2: List[Tuple[float, float, float]] = []
-        for entry in self._entries:
-            tup = (float(entry["x"]), float(entry["y"]), float(entry["radius"]))
-            if int(entry.get("channel", 1)) == 2:
-                ch2.append(tup)
-            else:
-                ch1.append(tup)
-        return ch1, ch2
-
-    def get_cbf_channel_tuples(
-        self,
-    ) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float, bool, bool]]]:
-        """
-        Return (ch1_obstacles, ch2_cbf_hazards) for DiscreteSoftCBFShield.
-        Each Ch2 item is (x, y, radius, allow_mq2_escape, is_local_mq2) where
-        allow_mq2_escape is True ONLY for GAS_HAZARD (False for person/AUDIO_DISTRESS).
-        """
-        ch1: List[Tuple[float, float, float]] = []
-        ch2: List[Tuple[float, float, float, bool, bool]] = []
-        for entry in self._entries:
-            if int(entry.get("channel", 1)) == 2:
-                is_gas = self.is_gas_hazard_class(entry.get("class_name", ""))
-                is_local = bool(entry.get("local_mq2", False)) and is_gas
-                ch2.append((float(entry["x"]), float(entry["y"]), float(entry["radius"]), is_gas, is_local))
-            else:
-                ch1.append((float(entry["x"]), float(entry["y"]), float(entry["radius"])))
-        return ch1, ch2
-
-
-def compute_rl_blend_weight(
-    front_min: float,
-    side_clearance: float,
-    used_tight_pass: bool,
-    max_alpha: float = 0.70,
-    min_side: Optional[float] = None,
-    has_nearby_semantic: bool = False,
-    semantic_proximity: Optional[float] = None,
-    valve_deadband: float = 0.0,
-    prev_alpha: float = 0.0,
-) -> float:
-    """Gate RL blend weight to 0 in narrow pinches/doorways while smoothly ramping authority near semantic hazards.
-
-    `valve_deadband` shifts the zero-gates by +/-deadband depending on whether the
-    blend valve was previously open (hysteresis against threshold chattering).
-    """
-    if semantic_proximity is None:
-        sem_prox = 1.0 if has_nearby_semantic else 0.0
-    else:
-        sem_prox = max(0.0, min(1.0, float(semantic_proximity)))
-    boost_cap = max(max_alpha, 0.82)
-    eff_max_alpha = max_alpha + (boost_cap - max_alpha) * sem_prox
-    off = float(valve_deadband) if prev_alpha <= 1e-6 else -float(valve_deadband)
-    if used_tight_pass or front_min < 0.28 + off or side_clearance < 0.62 + off:
-        return 0.0
-    if min_side is not None and min_side < 0.19 + off:
-        return 0.0
-    front_gate = min(1.0, max(0.0, (front_min - 0.28) / (0.45 - 0.28)))
-    side_gate = min(1.0, max(0.0, (side_clearance - 0.62) / (0.85 - 0.62)))
-    alpha = float(eff_max_alpha * min(front_gate, side_gate))
-    if min_side is not None and min_side < 0.32:
-        alpha *= max(0.0, (min_side - 0.19) / (0.32 - 0.19))
-    return float(alpha)
-
-
-def quaternion_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
-    """Extract Euler yaw angle from quaternion."""
-    siny_cosp = 2.0 * (qw * qz + qx * qy)
-    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
-    return math.atan2(siny_cosp, cosy_cosp)
-
-
-def icp_match_2d(
-    src_pts,
-    dst_pts,
-    initial_guess=(0.0, 0.0, 0.0),
-    max_iters=10,
-    inlier_thresh=0.35,
-    min_inliers=15,
-    max_points=120,
-    return_stats=False,
-    eval_inlier_thresh=None,
-):
-    """
-    Fast 2D Iterative Closest Point algorithm.
-    Finds rigid transformation (dx, dy, dtheta) that aligns src_pts onto dst_pts.
-    Both point clouds are uniformly stride-subsampled to at most `max_points`
-    points so the N x M correspondence search stays bounded in the control loop.
-    When `return_stats=True`, returns a 5-tuple `(dx, dy, theta, success, stats)`
-    containing `num_inliers`, `num_points`, `inlier_ratio`, and `mean_err`.
-    """
-    if src_pts is None or dst_pts is None:
-        empty_stats = {"num_inliers": 0, "num_points": 0, "inlier_ratio": 0.0, "mean_err": 99.0}
-        return (0.0, 0.0, 0.0, False, empty_stats) if return_stats else (0.0, 0.0, 0.0, False)
-    if len(src_pts) < min_inliers or len(dst_pts) < min_inliers:
-        empty_stats = {"num_inliers": 0, "num_points": int(len(src_pts)), "inlier_ratio": 0.0, "mean_err": 99.0}
-        return (0.0, 0.0, 0.0, False, empty_stats) if return_stats else (0.0, 0.0, 0.0, False)
-    if max_points > 0 and len(src_pts) > max_points:
-        src_pts = src_pts[:: max(1, len(src_pts) // max_points)][: max_points]
-    if max_points > 0 and len(dst_pts) > max_points:
-        dst_pts = dst_pts[:: max(1, len(dst_pts) // max_points)][: max_points]
-
-    dx0, dy0, dth0 = initial_guess
-    c0, s0 = math.cos(dth0), math.sin(dth0)
-    R = np.array([[c0, -s0], [s0, c0]], dtype=np.float32)
-    t = np.array([dx0, dy0], dtype=np.float32)
-    cur_pts = (src_pts @ R.T) + t
-
-    for _ in range(max_iters):
-        diff = cur_pts[:, np.newaxis, :] - dst_pts[np.newaxis, :, :]
-        dist_sq = np.sum(diff ** 2, axis=-1)
-        indices = np.argmin(dist_sq, axis=1)
-        min_dists = np.sqrt(dist_sq[np.arange(len(cur_pts)), indices])
-
-        inliers = min_dists < inlier_thresh
-        num_inliers = int(np.sum(inliers))
-        if num_inliers < min_inliers:
-            break
-
-        p_src = cur_pts[inliers]
-        p_dst = dst_pts[indices[inliers]]
-
-        c_src = np.mean(p_src, axis=0)
-        c_dst = np.mean(p_dst, axis=0)
-
-        H = (p_src - c_src).T @ (p_dst - c_dst)
-        U, S, Vt = np.linalg.svd(H)
-        R_step = Vt.T @ U.T
-        if np.linalg.det(R_step) < 0:
-            Vt[-1, :] *= -1
-            R_step = Vt.T @ U.T
-        t_step = c_dst - (c_src @ R_step.T)
-
-        cur_pts = (cur_pts @ R_step.T) + t_step
-        R = R_step @ R
-        t = (t @ R_step.T) + t_step
-
-        if np.linalg.norm(t_step) < 1e-4 and abs(np.arctan2(R_step[1, 0], R_step[0, 0])) < 1e-4:
-            break
-
-    theta = float(np.arctan2(R[1, 0], R[0, 0]))
-    diff = cur_pts[:, np.newaxis, :] - dst_pts[np.newaxis, :, :]
-    dist_sq = np.sum(diff ** 2, axis=-1)
-    min_dists = np.sqrt(np.min(dist_sq, axis=1))
-    eval_thresh = float(inlier_thresh if eval_inlier_thresh is None else eval_inlier_thresh)
-    inliers = min_dists < eval_thresh
-    num_inliers = int(np.sum(inliers))
-    num_points = int(len(cur_pts))
-    inlier_ratio = float(num_inliers) / float(max(1, num_points))
-    mean_err = float(np.mean(min_dists[inliers])) if num_inliers >= min_inliers else 99.0
-
-    success = (num_inliers >= min_inliers) and (mean_err < 0.15)
-    if return_stats:
-        stats = {
-            "num_inliers": num_inliers,
-            "num_points": num_points,
-            "inlier_ratio": inlier_ratio,
-            "mean_err": mean_err,
-        }
-        return float(t[0]), float(t[1]), theta, success, stats
-    return float(t[0]), float(t[1]), theta, success
-
-
-def estimate_scan_velocity_icp(
-    prev_pts: Optional[np.ndarray],
-    cur_pts: Optional[np.ndarray],
-    dt: float,
-    prev_vw: Tuple[float, float] = (0.0, 0.0),
-    eig_ratio_thresh: float = 0.04,
-) -> Tuple[float, float, bool]:
-    """
-    Stage 0.3 consecutive-scan 2D ICP velocity estimator with geometric degeneracy detection.
-    Returns (v_scan_mps, w_scan_rps, icp_degenerate).
-    Falls back to prev_vw with icp_degenerate=True in featureless corridors (lam_min / lam_max < thresh).
-    """
-    v_fb, w_fb = float(prev_vw[0]), float(prev_vw[1])
-    if prev_pts is None or cur_pts is None or dt < 0.03 or dt > 0.60:
-        return v_fb, w_fb, True
-    if len(prev_pts) < 20 or len(cur_pts) < 20:
-        return v_fb, w_fb, True
-
-    # Geometric conditioning check via 2D point-cloud covariance eigenvalue ratio
-    centered = cur_pts - np.mean(cur_pts, axis=0, keepdims=True)
-    cov = (centered.T @ centered) / float(max(1, len(cur_pts)))
-    tr = float(cov[0, 0] + cov[1, 1])
-    det = float(cov[0, 0] * cov[1, 1] - cov[0, 1] * cov[1, 0])
-    disc = math.sqrt(max(0.0, 0.25 * tr * tr - det))
-    lam_max = 0.5 * tr + disc
-    lam_min = max(0.0, 0.5 * tr - disc)
-    if lam_max < 1e-4 or (lam_min / lam_max) < float(eig_ratio_thresh):
-        return v_fb, w_fb, True
-
-    # Align cur_pts (t_k) onto prev_pts (t_{k-1}): transform gives robot motion (dx, dy, dth) in prev body frame
-    dx_g = v_fb * dt
-    dth_g = w_fb * dt
-    dx, dy, dth, ok = icp_match_2d(
-        cur_pts,
-        prev_pts,
-        initial_guess=(dx_g, 0.0, dth_g),
-        max_iters=8,
-        inlier_thresh=0.25,
-        min_inliers=15,
-    )
-    if not ok or math.hypot(dx, dy) > 0.45 * max(1.0, dt * 5.0) or abs(dth) > 0.8:
-        return v_fb, w_fb, True
-    v_est = float(np.clip(dx / dt, -0.35, 0.35))
-    w_est = float(np.clip(dth / dt, -1.50, 1.50))
-    return v_est, w_est, False
-
-
-@dataclass
-class CrossingDecision:
-    """Output of CrossingLaneScheduler for a single control tick."""
-
-    active: bool
-    mode: str  # "INACTIVE", "APPROACH_ALIGN", "HOLD", "DASH", "DASH_FALLBACK"
-    v_ref: float = 0.0
-    w_ref: float = 0.0
-    target_xy: Optional[Tuple[float, float]] = None
-    track_id: Optional[int] = None
-    lane_offset_m: float = 0.0
-    lane_candidates: Tuple[float, ...] = ()
-    t_launch_sec: float = float("inf")
-    min_clearance_m: float = 0.0
-    refresh_watchdog: bool = False
-
-
-class CrossingLaneScheduler:
-    """
-    Lightweight 2D (y_lane, t_launch) spatio-temporal crossing scheduler.
-
-    Activates ONLY when the local planned path crosses a confirmed dynamic track's
-    predicted sweep segment (`|d_path . u_hat| <= 0.55`). Purely sensor/grid/tracker
-    driven (zero hardcoded world coordinates, gate dimensions, or scenario names):
-      1. Measures static left/right wall clearances from local occupancy grids/LiDAR
-         to derive two lateral lane candidates satisfying wall clearance >= 0.17 m.
-      2. Rolls out IMM predictions over 30 steps at 0.15 s (4.5 s horizon) for both
-         lateral lanes simultaneously to pick the earliest safe (y_lane, t_launch)
-         satisfying center distance >= r_obs + 0.16 + sigma(tau).
-      3. Executes Approach Pre-Alignment -> Hold (v_ref=0, aligned heading, no reverse
-         rotation) -> uninterrupted Dash (v_ref=v_max), with a >= 1-period deadlock
-         timeout fallback launching at the widest-clearance phase under CBF-QP.
-    """
-
-    def __init__(
-        self,
-        cross_align_max: float = 0.55,
-        cross_align_hold_max: float = 0.80,
-        cross_macro_align_max: float = 0.60,
-        max_pinch_opening_width_m: float = 1.85,
-        rollout_dt: float = 0.15,
-        rollout_steps: int = 30,
-        min_wall_clearance_m: float = 0.17,
-        lane_wall_margin_m: float = 0.18,
-        clearance_extra_m: float = 0.16,
-        hold_standoff_m: float = 0.38,
-        exit_clearance_m: float = 0.22,
-        max_init_sigma_m: float = 0.22,
-        max_approach_dist_m: float = 2.00,
-        lane_switch_hysteresis_s: float = 0.60,
-        dash_max_duration_s: float = 8.0,
-        dash_coast_grace_s: float = 1.0,
-        hold_coast_grace_s: float = 1.0,
-        lateral_align_tol_m: float = 0.16,
-        lateral_shift_max_s: float = 5.0,
-        zone_hold_radius_m: float = 0.85,
-        zone_hold_decay_gap_s: float = 6.0,
-        max_zone_hold_s: float = 14.0,
-        zone_cooldown_s: float = 4.0,
-    ) -> None:
-        self.cross_align_max = float(cross_align_max)
-        self.cross_align_hold_max = max(float(cross_align_hold_max), self.cross_align_max)
-        self.cross_macro_align_max = float(cross_macro_align_max)
-        self.max_pinch_opening_width_m = float(max_pinch_opening_width_m)
-        self.rollout_dt = float(rollout_dt)
-        self.rollout_steps = int(rollout_steps)
-        self.launch_search_steps = max(self.rollout_steps, int(round(6.75 / max(1e-3, self.rollout_dt))))
-        self.min_wall_clearance_m = float(min_wall_clearance_m)
-        self.lane_wall_margin_m = max(float(lane_wall_margin_m), self.min_wall_clearance_m)
-        self.clearance_extra_m = float(clearance_extra_m)
-        self.hold_standoff_m = float(hold_standoff_m)
-        self.exit_clearance_m = float(exit_clearance_m)
-        self.max_init_sigma_m = float(max_init_sigma_m)
-        self.max_approach_dist_m = float(max_approach_dist_m)
-        self.lane_switch_hysteresis_s = float(lane_switch_hysteresis_s)
-        self.dash_max_duration_s = float(dash_max_duration_s)
-        self.dash_coast_grace_s = float(dash_coast_grace_s)
-        self.hold_coast_grace_s = float(hold_coast_grace_s)
-        self.lateral_align_tol_m = float(lateral_align_tol_m)
-        self.lateral_shift_max_s = float(lateral_shift_max_s)
-        self.zone_hold_radius_m = float(zone_hold_radius_m)
-        self.zone_hold_decay_gap_s = float(zone_hold_decay_gap_s)
-        self.max_zone_hold_s = float(max_zone_hold_s)
-        self.zone_cooldown_s = float(zone_cooldown_s)
-
-        k_cross = self.rollout_steps + 1
-        k_launch = self.launch_search_steps + 1
-        self._taus_full = (
-            np.arange(0, self.launch_search_steps + self.rollout_steps + 1, dtype=np.float64) * self.rollout_dt
-        )
-        self._s_grid = self._taus_full[:k_cross]
-        self._win_idx = (
-            np.arange(k_launch, dtype=np.int64)[:, None]
-            + np.arange(k_cross, dtype=np.int64)[None, :]
-        )
-
-        self._mode: str = "INACTIVE"
-        self._track_id: Optional[int] = None
-        self._latched_lane_y: Optional[float] = None
-        self._hold_start_time: Optional[float] = None
-        self._dash_start_time: Optional[float] = None
-        self._align_shift_start: Optional[float] = None
-        self._latched_frame: Optional[
-            Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float], float, float, float, float]
-        ] = None
-        self._latched_is_pinch: bool = False
-        self._zone_hold_anchor: Optional[Tuple[float, float]] = None
-        self._zone_hold_accum_s: float = 0.0
-        self._zone_hold_last_t: Optional[float] = None
-        self._zone_cooldown_until: float = -1e9
-        self.last_decision: CrossingDecision = CrossingDecision(active=False, mode="INACTIVE")
-
-    @property
-    def active(self) -> bool:
-        return self._mode != "INACTIVE"
-
-    @property
-    def is_dashing(self) -> bool:
-        return self._mode in ("DASH", "DASH_FALLBACK")
-
-    def _clear_latch(self) -> None:
-        """Clear active track latch without wiping cumulative spatial-zone HOLD budget."""
-        self._mode = "INACTIVE"
-        self._track_id = None
-        self._latched_lane_y = None
-        self._hold_start_time = None
-        self._dash_start_time = None
-        self._align_shift_start = None
-        self._latched_frame = None
-        self._latched_is_pinch = False
-        self.last_decision = CrossingDecision(active=False, mode="INACTIVE")
-
-    def reset(self, clear_zone_budget: bool = True) -> None:
-        self._clear_latch()
-        if clear_zone_budget:
-            self._zone_hold_anchor = None
-            self._zone_hold_accum_s = 0.0
-            self._zone_hold_last_t = None
-            self._zone_cooldown_until = -1e9
-
-    def _sync_zone_hold_budget(
-        self, rx: float, ry: float, now_sec: float, accumulate: bool
-    ) -> float:
-        """
-        Track cumulative HOLD time spent within `zone_hold_radius_m` of an anchor spot
-        across track ID flicker, coast resets, or `pc` jumps so HOLD/refresh_watchdog
-        cannot starve indefinitely.
-        """
-        if self._zone_hold_anchor is not None:
-            dist_z = math.hypot(rx - self._zone_hold_anchor[0], ry - self._zone_hold_anchor[1])
-            gap_z = (
-                (float(now_sec) - float(self._zone_hold_last_t))
-                if self._zone_hold_last_t is not None
-                else 0.0
-            )
-            if dist_z >= self.zone_hold_radius_m or gap_z > self.zone_hold_decay_gap_s:
-                self._zone_hold_anchor = None
-                self._zone_hold_accum_s = 0.0
-                self._zone_hold_last_t = None
-
-        if accumulate:
-            if self._zone_hold_anchor is None:
-                self._zone_hold_anchor = (float(rx), float(ry))
-                self._zone_hold_accum_s = 0.0
-                self._zone_hold_last_t = float(now_sec)
-            else:
-                dt_z = (
-                    max(0.0, min(0.5, float(now_sec) - float(self._zone_hold_last_t)))
-                    if self._zone_hold_last_t is not None
-                    else 0.0
-                )
-                self._zone_hold_accum_s += dt_z
-                self._zone_hold_last_t = float(now_sec)
-        return self._zone_hold_accum_s
-
-    def sync_icp_correction(
-        self,
-        old_corr: Tuple[float, float, float],
-        new_corr: Tuple[float, float, float],
-    ) -> None:
-        """Transform latched dash frame under SE(2) ICP correction delta_T = T_new * T_old^-1."""
-        if self._latched_frame is None:
-            return
-        ox, oy, oth = float(old_corr[0]), float(old_corr[1]), float(old_corr[2])
-        nx, ny, nth = float(new_corr[0]), float(new_corr[1]), float(new_corr[2])
-        d_th = normalize_angle(nth - oth)
-        c_d = math.cos(d_th)
-        s_d = math.sin(d_th)
-        d_tx = nx - (c_d * ox - s_d * oy)
-        d_ty = ny - (s_d * ox + c_d * oy)
-        pc, ef, el, r_obs, x_exit, y_star, t_seen = self._latched_frame
-        new_pc = (d_tx + c_d * pc[0] - s_d * pc[1], d_ty + s_d * pc[0] + c_d * pc[1])
-        new_ef = (c_d * ef[0] - s_d * ef[1], s_d * ef[0] + c_d * ef[1])
-        new_el = (c_d * el[0] - s_d * el[1], s_d * el[0] + c_d * el[1])
-        self._latched_frame = (new_pc, new_ef, new_el, r_obs, x_exit, y_star, t_seen)
-
-    @staticmethod
-    def _build_path_polyline(
-        rx: float,
-        ry: float,
-        path_world: Optional[Sequence[Tuple[float, float]]],
-        waypoint_stack: Optional[Sequence[Any]],
-        subgoal_xy: Optional[Tuple[float, float]],
-    ) -> List[Tuple[float, float]]:
-        pts: List[Tuple[float, float]] = []
-        if path_world and len(path_world) >= 2:
-            n_p = len(path_world)
-            step = max(1, n_p // 36)
-            pts = [(float(path_world[i][0]), float(path_world[i][1])) for i in range(0, n_p, step)]
-            last_pt = (float(path_world[-1][0]), float(path_world[-1][1]))
-            if pts[-1] != last_pt:
-                pts.append(last_pt)
-            return pts
-        pts.append((float(rx), float(ry)))
-        if subgoal_xy is not None:
-            pts.append((float(subgoal_xy[0]), float(subgoal_xy[1])))
-        if waypoint_stack:
-            wp_list = list(waypoint_stack)
-            for wp in reversed(wp_list[-8:]):
-                pts.append((float(wp.x), float(wp.y)))
-        return pts
-
-    def _detect_path_crossing(
-        self,
-        pts_path: Sequence[Tuple[float, float]],
-        rx: float,
-        ry: float,
-        rth: float,
-        pc: Tuple[float, float],
-        u_hat: Tuple[float, float],
-        amp: float,
-        r_obs: float,
-        align_max: Optional[float] = None,
-        macro_align_max: Optional[float] = None,
-        waypoint_stack: Optional[Sequence[Any]] = None,
-    ) -> Optional[Tuple[Tuple[float, float], Tuple[float, float], float, float]]:
-        """
-        Return (e_fwd, e_lat, x_r, y_r) if `pts_path` transversely crosses the obstacle sweep
-        segment (`|d_path . u_hat| <= align_max` and macro/downstream route is not parallel
-        to `u_hat`), else None.
-        """
-        if len(pts_path) < 2:
-            return None
-        pcx, pcy = pc
-        ux, uy = u_hat
-        # Normal to sweep axis
-        nx0, ny0 = -uy, ux
-
-        arr = np.asarray(pts_path, dtype=np.float64)
-        dx = arr[:, 0] - pcx
-        dy = arr[:, 1] - pcy
-        d_line = dx * nx0 + dy * ny0
-        s_line = dx * ux + dy * uy
-        sweep_reach = max(amp, 0.15) + r_obs + 0.30
-
-        cross_idx: Optional[int] = None
-        for i in range(len(pts_path) - 1):
-            d0, d1 = float(d_line[i]), float(d_line[i + 1])
-            if (d0 <= 0.0 <= d1) or (d1 <= 0.0 <= d0):
-                denom = abs(d0 - d1)
-                frac = abs(d0) / denom if denom > 1e-9 else 0.5
-                s_c = float(s_line[i] + frac * (s_line[i + 1] - s_line[i]))
-                if abs(s_c) <= sweep_reach:
-                    cross_idx = i
-                    break
-
-        if cross_idx is None:
-            # Check if path passes very close to sweep segment (e.g. inside crossing zone or clipped at grid edge)
-            abs_d = np.abs(d_line)
-            min_i = int(np.argmin(abs_d))
-            if float(abs_d[min_i]) <= (r_obs + 0.35) and abs(float(s_line[min_i])) <= sweep_reach:
-                cross_idx = min_i
-            else:
-                return None
-
-        # Compute local path direction averaged over +/-0.35 m around crossing index
-        i_lo = max(0, cross_idx - 2)
-        i_hi = min(len(pts_path) - 1, cross_idx + 2)
-        if i_lo == i_hi:
-            i_lo = max(0, cross_idx - 1)
-            i_hi = min(len(pts_path) - 1, cross_idx + 1)
-        dpx = float(arr[i_hi, 0] - arr[i_lo, 0])
-        dpy = float(arr[i_hi, 1] - arr[i_lo, 1])
-        dn = math.hypot(dpx, dpy)
-        if dn < 1e-4:
-            dpx = float(arr[-1, 0] - arr[0, 0])
-            dpy = float(arr[-1, 1] - arr[0, 1])
-            dn = math.hypot(dpx, dpy)
-        if dn < 1e-4:
-            dpx, dpy = math.cos(rth), math.sin(rth)
-        else:
-            dpx /= dn
-            dpy /= dn
-
-        align_lim = self.cross_align_max if align_max is None else float(align_max)
-        if abs(dpx * ux + dpy * uy) > align_lim:
-            return None
-
-        # Check macro path start->end direction against obstacle principal axis u_hat
-        # to block axial corridors where local A* detour jogs briefly bend perpendicular to u_hat.
-        mpx = float(arr[-1, 0] - arr[0, 0])
-        mpy = float(arr[-1, 1] - arr[0, 1])
-        mn = math.hypot(mpx, mpy)
-        macro_lim = self.cross_macro_align_max if macro_align_max is None else float(macro_align_max)
-        if mn >= 0.45:
-            if abs((mpx / mn) * ux + (mpy / mn) * uy) > macro_lim:
-                return None
-
-        # Build right-handed crossing frame: e_fwd perpendicular to u_hat aligned with travel
-        if (nx0 * dpx + ny0 * dpy) >= 0.0:
-            efx, efy = nx0, ny0
-        else:
-            efx, efy = -nx0, -ny0
-        elx, ely = -efy, efx  # 90 deg left of e_fwd (collinear with +/- u_hat)
-
-        x_r = (rx - pcx) * efx + (ry - pcy) * efy
-        y_r = (rx - pcx) * elx + (ry - pcy) * ely
-        x_exit = r_obs + self.exit_clearance_m
-        if x_r < -self.max_approach_dist_m or x_r > x_exit:
-            return None
-        if abs(y_r) > max(amp, 0.25) + r_obs + 0.90:
-            return None
-
-        # Downstream backtrack route check: reject L-corner turns where upcoming waypoints
-        # run parallel to u_hat instead of genuinely crossing past pc along e_fwd.
-        if waypoint_stack:
-            cx_p = float(arr[cross_idx, 0])
-            cy_p = float(arr[cross_idx, 1])
-            p_down = None
-            best_far = None
-            best_far_d = 0.0
-            for wp in reversed(waypoint_stack):
-                wx_i = float(wp.x)
-                wy_i = float(wp.y)
-                x_wp_f = (wx_i - pcx) * efx + (wy_i - pcy) * efy
-                if x_wp_f < -0.15:
-                    continue
-                d_from_c = math.hypot(wx_i - cx_p, wy_i - cy_p)
-                if d_from_c > best_far_d:
-                    best_far_d = d_from_c
-                    best_far = (wx_i, wy_i)
-                if d_from_c >= 1.50:
-                    p_down = (wx_i, wy_i)
-                    break
-            if p_down is None and best_far is not None and best_far_d >= 0.80:
-                p_down = best_far
-            if p_down is not None:
-                ddx = p_down[0] - cx_p
-                ddy = p_down[1] - cy_p
-                ddn = math.hypot(ddx, ddy)
-                if ddn >= 0.60:
-                    down_align = abs((ddx / ddn) * ux + (ddy / ddn) * uy)
-                    x_down_f = (p_down[0] - pcx) * efx + (p_down[1] - pcy) * efy
-                    if down_align > 0.65 and x_down_f < (x_exit + 0.45):
-                        return None
-
-        return (efx, efy), (elx, ely), float(x_r), float(y_r)
-
-    def _measure_lateral_lanes(
-        self,
-        pc: Tuple[float, float],
-        e_fwd: Tuple[float, float],
-        e_lat: Tuple[float, float],
-        x_hold: float,
-        amp: float,
-        r_obs: float,
-        confirmed_tracks: Sequence[Any],
-        local_grid: Optional[Any],
-        dynamic_tracker: Optional[Any],
-        scan_pts: Optional[np.ndarray],
-        rx: float,
-        ry: float,
-        rth: float,
-        return_opening: bool = False,
-    ) -> Any:
-        """
-        Directly measure static left/right gate pillar clearances from local occupancy
-        grids / LiDAR (excluding dynamic obstacle disks) to produce up to 2 lateral
-        lane offsets satisfying wall clearance >= min_wall_clearance_m (0.17 m).
-        When `return_opening=True`, returns `(lane_candidates, (y_wall_lo, y_wall_hi, hit_wall_lo, hit_wall_hi))`.
-        """
-        pcx, pcy = pc
-        efx, efy = e_fwd
-        elx, ely = e_lat
-
-        y_search = max(1.50, amp + r_obs + 0.65)
-        dy_step = 0.04
-        n_half = int(round(y_search / dy_step))
-        y_vals = np.arange(-n_half, n_half + 1, dtype=np.float64) * dy_step
-        x_lo_tube = min(x_hold - 0.12, -0.32)
-        x_hi_tube = max(0.24, r_obs + 0.06)
-        x_vals = np.arange(x_lo_tube, x_hi_tube + 1e-6, 0.04, dtype=np.float64)
-
-        wx = pcx + x_vals[:, None] * efx + y_vals[None, :] * elx
-        wy = pcy + x_vals[:, None] * efy + y_vals[None, :] * ely
-        occ_2d = np.zeros(wx.shape, dtype=bool)
-
-        # Build confirmed dynamic-obstacle footprint + observed-trail mask for local_grid.occ
-        # (moving cylinders decay slowly in local_grid.occ; masking observed physical obstacle
-        # footprints prevents moving trails from posing as fake static gate walls while never
-        # erasing real static pillars).
-        dyn_disk = np.zeros(wx.shape, dtype=bool)
-        for trk in confirmed_tracks:
-            tx = float(getattr(trk, "x", 0.0))
-            ty = float(getattr(trk, "y", 0.0))
-            r_base = max(0.10, float(getattr(trk, "radius", 0.15)))
-            trad = r_base + 0.04
-            dx_d = wx - tx
-            dy_d = wy - ty
-            dyn_disk |= (dx_d * dx_d + dy_d * dy_d) <= (trad * trad)
-            hist = getattr(trk, "pos_history", ())
-            if hist:
-                n_h = len(hist)
-                stride_h = max(1, n_h // 8)
-                trad_h2 = (r_base + 0.025) ** 2
-                for hi in range(0, n_h, stride_h):
-                    _, hx, hy = hist[hi]
-                    dyn_disk |= ((wx - float(hx)) ** 2 + (wy - float(hy)) ** 2) <= trad_h2
-
-        # Source 1: DynamicObstacleTracker static_occ (already dynamic-masked)
-        if dynamic_tracker is not None and getattr(dynamic_tracker, "grid_initialized", False):
-            s_res = float(dynamic_tracker.res)
-            s_n = int(dynamic_tracker.n)
-            six = np.floor(wx / s_res).astype(np.int32) - int(dynamic_tracker.origin_ix)
-            siy = np.floor(wy / s_res).astype(np.int32) - int(dynamic_tracker.origin_iy)
-            inb = (six >= 0) & (six < s_n) & (siy >= 0) & (siy < s_n)
-            six_c = np.clip(six, 0, s_n - 1)
-            siy_c = np.clip(siy, 0, s_n - 1)
-            occ_2d |= inb & (dynamic_tracker.static_occ[six_c, siy_c] >= 0.50)
-
-        # Source 2: Local occupancy grid (excluding dynamic obstacle disk & observed trail)
-        if local_grid is not None and getattr(local_grid, "initialized", False):
-            l_res = float(local_grid.res)
-            l_n = int(local_grid.n)
-            lix = np.floor(wx / l_res).astype(np.int32) - int(local_grid.origin_ix)
-            liy = np.floor(wy / l_res).astype(np.int32) - int(local_grid.origin_iy)
-            inb_l = (lix >= 0) & (lix < l_n) & (liy >= 0) & (liy < l_n)
-            lix_c = np.clip(lix, 0, l_n - 1)
-            liy_c = np.clip(liy, 0, l_n - 1)
-            occ_2d |= inb_l & (local_grid.occ[lix_c, liy_c] >= 0.45) & (~dyn_disk)
-
-        # Source 3: Current LiDAR scan points in crossing tube (excluding instantaneous dynamic disks)
-        if scan_pts is not None and len(scan_pts) > 0:
-            pts = np.asarray(scan_pts, dtype=np.float64)
-            c_r, s_r = math.cos(rth), math.sin(rth)
-            swx = rx + pts[:, 0] * c_r - pts[:, 1] * s_r
-            swy = ry + pts[:, 0] * s_r + pts[:, 1] * c_r
-            s_dyn = np.zeros(len(swx), dtype=bool)
-            for trk in confirmed_tracks:
-                tx = float(getattr(trk, "x", 0.0))
-                ty = float(getattr(trk, "y", 0.0))
-                trad = max(0.10, float(getattr(trk, "radius", 0.15))) + 0.06
-                s_dyn |= ((swx - tx) ** 2 + (swy - ty) ** 2) <= (trad * trad)
-            keep = ~s_dyn
-            if np.any(keep):
-                dx_s = swx[keep] - pcx
-                dy_s = swy[keep] - pcy
-                gx_s = dx_s * efx + dy_s * efy
-                gy_s = dx_s * elx + dy_s * ely
-                in_tube = (gx_s >= x_lo_tube) & (gx_s <= x_hi_tube) & (np.abs(gy_s) <= y_search)
-                if np.any(in_tube):
-                    y_bins = np.rint((gy_s[in_tube] + n_half * dy_step) / dy_step).astype(np.int32)
-                    y_bins = np.clip(y_bins, 0, len(y_vals) - 1)
-                    occ_2d[0, y_bins] = True
-
-        blocked_y = np.any(occ_2d, axis=0)
-        seed_idx = n_half  # y == 0.0
-        if blocked_y[seed_idx]:
-            free_idxs = np.flatnonzero(~blocked_y)
-            if len(free_idxs) == 0:
-                return ((0.0,), (0.0, 0.0, False, False)) if return_opening else (0.0,)
-            near_i = int(free_idxs[np.argmin(np.abs(free_idxs - seed_idx))])
-            if abs(float(y_vals[near_i])) > max(amp, 0.25) + 0.40:
-                return ((0.0,), (0.0, 0.0, False, False)) if return_opening else (0.0,)
-            seed_idx = near_i
-
-        i_lo = seed_idx
-        while i_lo > 0 and not blocked_y[i_lo - 1]:
-            i_lo -= 1
-        i_hi = seed_idx
-        while i_hi < (len(y_vals) - 1) and not blocked_y[i_hi + 1]:
-            i_hi += 1
-
-        # Wall face sits between the outermost free sample and first blocked sample
-        hit_wall_lo = bool(i_lo > 0)
-        hit_wall_hi = bool(i_hi < (len(y_vals) - 1))
-        y_wall_lo = float(y_vals[i_lo - 1] + 0.5 * dy_step) if hit_wall_lo else float(y_vals[0])
-        y_wall_hi = float(y_vals[i_hi + 1] - 0.5 * dy_step) if hit_wall_hi else float(y_vals[-1])
-        opening_info = (y_wall_lo, y_wall_hi, hit_wall_lo, hit_wall_hi)
-
-        y_min_safe = y_wall_lo + self.lane_wall_margin_m
-        y_max_safe = y_wall_hi - self.lane_wall_margin_m
-        if y_min_safe > y_max_safe:
-            y_min_safe = y_wall_lo + self.min_wall_clearance_m
-            y_max_safe = y_wall_hi - self.min_wall_clearance_m
-            if y_min_safe > y_max_safe:
-                cands = (0.5 * (y_wall_lo + y_wall_hi),)
-                return (cands, opening_info) if return_opening else cands
-
-        y_des_span = max(0.32, amp + r_obs + 0.22)
-        y_right = max(y_min_safe, -y_des_span)
-        y_left = min(y_max_safe, y_des_span)
-        if y_right > y_left:
-            cands = (0.5 * (y_min_safe + y_max_safe),)
-            return (cands, opening_info) if return_opening else cands
-        if (y_left - y_right) < 0.08:
-            cands = (0.5 * (y_right + y_left),)
-            return (cands, opening_info) if return_opening else cands
-        cands = (float(y_right), float(y_left))
-        return (cands, opening_info) if return_opening else cands
-
-    def _evaluate_lanes_2d(
-        self,
-        lane_candidates: Sequence[float],
-        trk: Any,
-        dynamic_tracker: Optional[Any],
-        pc: Tuple[float, float],
-        e_fwd: Tuple[float, float],
-        e_lat: Tuple[float, float],
-        x_r: float,
-        y_r: float,
-        x_hold: float,
-        x_exit: float,
-        r_obs: float,
-        v_dash: float,
-    ) -> Tuple[List[Dict[str, float]], np.ndarray]:
-        """
-        Evaluate 2D (y_lane, t_launch) over 30 steps at 0.15 s (4.5 s crossing rollout)
-        for each lateral lane candidate simultaneously, accounting for 2D approach time.
-        Returns (lane_eval_dicts, sigmas_cross_31).
-        """
-        pcx, pcy = pc
-        efx, efy = e_fwd
-        elx, ely = e_lat
-
-        k_steps = self.rollout_steps + 1
-        v_use = max(0.08, float(v_dash))
-        approaching = x_r < (x_hold - 0.08)
-        x_launch_start = x_hold if approaching else min(x_r, x_hold + 0.12)
-
-        # Compute base arrival offset so the 4.5 s launch-search window starts at arrival
-        if approaching:
-            min_dist_hold = min(
-                math.hypot(x_hold - x_r, float(yl) - y_r) for yl in lane_candidates
-            )
-            t_base = min(6.0, max(0.0, min_dist_hold / v_use))
-        else:
-            t_base = 0.0
-
-        # Single vectorized IMM rollout covering both immediate [0..4.5] and arrival search window
-        if t_base <= 1e-6:
-            pred_comb = (
-                dynamic_tracker.predict_trajectory(trk, self._taus_full)
-                if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_trajectory")
-                else predict_track_trajectory(trk, self._taus_full)
-            )
-            sig_cross = pred_comb.sigmas[:k_steps]
-            centers_now = pred_comb.centers[:k_steps]
-            centers_search = pred_comb.centers
-        else:
-            taus_comb = np.empty(k_steps + len(self._taus_full), dtype=np.float64)
-            taus_comb[:k_steps] = self._s_grid
-            taus_comb[k_steps:] = t_base + self._taus_full
-            pred_comb = (
-                dynamic_tracker.predict_trajectory(trk, taus_comb)
-                if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_trajectory")
-                else predict_track_trajectory(trk, taus_comb)
-            )
-            sig_cross = pred_comb.sigmas[:k_steps]
-            centers_now = pred_comb.centers[:k_steps]
-            centers_search = pred_comb.centers[k_steps:]
-
-        req_dist = (r_obs + self.clearance_extra_m) + sig_cross
-        dx_s = centers_search[:, 0] - pcx
-        dy_s = centers_search[:, 1] - pcy
-        ox_g = dx_s * efx + dy_s * efy
-        oy_g = dx_s * elx + dy_s * ely
-        ox_win = ox_g[self._win_idx]  # (K, K)
-        oy_win = oy_g[self._win_idx]
-
-        dx_n = centers_now[:, 0] - pcx
-        dy_n = centers_now[:, 1] - pcy
-        ox_now = dx_n * efx + dy_n * efy
-        oy_now = dx_n * elx + dy_n * ely
-
-        x_rob_s = x_launch_start + v_use * self._s_grid
-        active_s = x_rob_s <= (x_exit + 0.15)
-        active_s[0] = True
-
-        # Realistic differential-drive lateral convergence speed during an unaligned launch
-        max_lat_shift = (0.45 * v_use) * self._s_grid
-        dx2_win = (x_rob_s[None, :] - ox_win) ** 2
-        dx2_now_std = (x_rob_s - ox_now) ** 2
-
-        results: List[Dict[str, float]] = []
-        for y_lane in lane_candidates:
-            y_l = float(y_lane)
-            if approaching:
-                t_arr_lane = math.hypot(x_hold - x_r, y_l - y_r) / v_use
-                j_min = min(
-                    self.launch_search_steps,
-                    max(0, int(math.ceil((t_arr_lane - t_base) / self.rollout_dt))),
-                )
-            else:
-                j_min = 0
-
-            # Future launches (aligned to y_l)
-            dy_win = y_l - oy_win
-            dists_all = np.sqrt(dx2_win + dy_win * dy_win)
-            margins_all = np.where(active_s[None, :], dists_all - req_dist[None, :], np.inf)
-            raw_masked = np.where(active_s[None, :], dists_all, np.inf)
-
-            # Immediate launch (j=0) respects differential-drive lateral rate limit
-            dy_rem = y_l - y_r
-            if (not approaching) and abs(dy_rem) > 0.08:
-                y_rob_now = y_r + np.sign(dy_rem) * np.minimum(abs(dy_rem), max_lat_shift)
-                # Penalize forward progress slightly during steep diagonal transition
-                diag_scale = max(0.70, math.cos(math.atan2(min(abs(dy_rem), 0.30), 0.45)))
-                x_rob_now = x_launch_start + (v_use * diag_scale) * self._s_grid
-                act_now = x_rob_now <= (x_exit + 0.15)
-                act_now[0] = True
-                dx_n_c = x_rob_now - ox_now
-                dy_n_c = y_rob_now - oy_now
-                d_now = np.sqrt(dx_n_c * dx_n_c + dy_n_c * dy_n_c)
-                margin_now = float(np.where(act_now, d_now - req_dist, np.inf).min())
-                raw_now = float(np.where(act_now, d_now, np.inf).min())
-            else:
-                dy_n_s = y_l - oy_now
-                d_now = np.sqrt(dx2_now_std + dy_n_s * dy_n_s)
-                margin_now = float(np.where(active_s, d_now - req_dist, np.inf).min())
-                raw_now = float(np.where(active_s, d_now, np.inf).min())
-
-            min_margin_j = margins_all.min(axis=1)
-            min_raw_j = raw_masked.min(axis=1)
-            safe_js = np.flatnonzero(min_margin_j[j_min:] >= 0.0)
-            if len(safe_js) > 0:
-                j_best = int(safe_js[0]) + j_min
-                t_launch = float(t_base + j_best * self.rollout_dt)
-                best_margin = float(min_margin_j[j_best])
-            else:
-                t_launch = float("inf")
-                best_margin = float(min_margin_j[j_min:].max())
-
-            results.append(
-                {
-                    "y_lane": y_l,
-                    "t_launch": t_launch,
-                    "best_margin": best_margin,
-                    "margin_now": margin_now,
-                    "raw_now": raw_now,
-                    "best_raw": float(min_raw_j.max()),
-                }
-            )
-        return results, sig_cross
-
-    def _coast_latched_frame(
-        self,
-        rx: float,
-        ry: float,
-        rth: float,
-        v_max: float,
-        w_max: float,
-        now_sec: float,
-    ) -> Optional[CrossingDecision]:
-        """Gracefully coast on `_latched_frame` across brief occlusion/flicker without wiping timers."""
-        if self._latched_frame is None:
-            return None
-        pc, ef, el, r_obs, x_exit, y_star, t_seen = self._latched_frame
-        x_r = (rx - pc[0]) * ef[0] + (ry - pc[1]) * ef[1]
-        if self.is_dashing:
-            dash_elapsed = (
-                (now_sec - self._dash_start_time) if self._dash_start_time is not None else 0.0
-            )
-            if (
-                x_r <= x_exit
-                and (now_sec - t_seen) <= self.dash_coast_grace_s
-                and dash_elapsed <= self.dash_max_duration_s
-            ):
-                x_aim = min(x_exit + 0.45, max(x_r + 0.45, 0.15))
-                aim_x = pc[0] + x_aim * ef[0] + y_star * el[0]
-                aim_y = pc[1] + x_aim * ef[1] + y_star * el[1]
-                ang_d = normalize_angle(math.atan2(aim_y - ry, aim_x - rx) - rth)
-                v_ref = v_max if abs(ang_d) <= 0.25 else v_max * max(0.70, math.cos(ang_d))
-                w_ref = max(-w_max, min(w_max, 1.8 * ang_d))
-                self.last_decision = CrossingDecision(
-                    active=True,
-                    mode=self._mode,
-                    v_ref=float(v_ref),
-                    w_ref=float(w_ref),
-                    target_xy=(aim_x, aim_y),
-                    track_id=self._track_id,
-                    lane_offset_m=float(y_star),
-                    t_launch_sec=0.0,
-                    refresh_watchdog=(dash_elapsed < max(1.0, self.dash_max_duration_s - 1.0)),
-                )
-                return self.last_decision
-            return None
-
-        if (
-            self._mode in ("HOLD", "APPROACH_ALIGN")
-            and (now_sec - t_seen) <= self.hold_coast_grace_s
-            and (-self.max_approach_dist_m <= x_r <= x_exit)
-        ):
-            zone_accum = self._sync_zone_hold_budget(rx, ry, now_sec, accumulate=True)
-            hold_el = (
-                max(0.0, float(now_sec) - float(self._hold_start_time))
-                if self._hold_start_time is not None
-                else 0.0
-            )
-            eff_hold = max(hold_el, zone_accum)
-            if zone_accum >= self.max_zone_hold_s:
-                self._zone_cooldown_until = float(now_sec) + self.zone_cooldown_s
-                return None
-            theta_fwd = math.atan2(ef[1], ef[0])
-            e_th_fwd = normalize_angle(theta_fwd - rth)
-            w_cap = min(float(w_max), 0.45)
-            w_hold = max(-w_cap, min(w_cap, 1.2 * e_th_fwd)) if abs(e_th_fwd) > 0.06 else 0.0
-            x_hold = -(r_obs + self.hold_standoff_m)
-            hold_x = pc[0] + x_hold * ef[0] + y_star * el[0]
-            hold_y = pc[1] + x_hold * ef[1] + y_star * el[1]
-            self.last_decision = CrossingDecision(
-                active=True,
-                mode="HOLD",
-                v_ref=0.0,
-                w_ref=float(w_hold),
-                target_xy=(hold_x, hold_y),
-                track_id=self._track_id,
-                lane_offset_m=float(y_star),
-                refresh_watchdog=(eff_hold < 10.0),
-            )
-            return self.last_decision
-        return None
-
-    def step(
-        self,
-        rx: float,
-        ry: float,
-        rth: float,
-        v_max: float,
-        w_max: float,
-        now_sec: float,
-        confirmed_tracks: Sequence[Any],
-        path_world: Optional[Sequence[Tuple[float, float]]] = None,
-        waypoint_stack: Optional[Sequence[Any]] = None,
-        subgoal_xy: Optional[Tuple[float, float]] = None,
-        local_grid: Optional[Any] = None,
-        dynamic_tracker: Optional[Any] = None,
-        scan_pts: Optional[np.ndarray] = None,
-        scan_corrupted: bool = False,
-    ) -> CrossingDecision:
-        """Evaluate 2D lateral lane + IMM phase launch schedule for one control tick."""
-        if scan_corrupted:
-            self._clear_latch()
-            return self.last_decision
-
-        # Anti-starvation cooldown after exceeding max_zone_hold_s in the same spatial zone
-        if (
-            (not self.is_dashing)
-            and self._zone_hold_anchor is not None
-            and float(now_sec) < self._zone_cooldown_until
-        ):
-            if math.hypot(rx - self._zone_hold_anchor[0], ry - self._zone_hold_anchor[1]) < self.zone_hold_radius_m:
-                self._clear_latch()
-                return self.last_decision
-            self._zone_hold_anchor = None
-            self._zone_hold_accum_s = 0.0
-            self._zone_hold_last_t = None
-            self._zone_cooldown_until = -1e9
-
-        # Handle brief track coasting during active HOLD/APPROACH_ALIGN/DASH without wiping timers
-        if not confirmed_tracks:
-            coast = self._coast_latched_frame(rx, ry, rth, v_max, w_max, now_sec)
-            if coast is not None:
-                return coast
-            self._clear_latch()
-            return self.last_decision
-
-        pts_path = self._build_path_polyline(rx, ry, path_world, waypoint_stack, subgoal_xy)
-        latched_pc = self._latched_frame[0] if self._latched_frame is not None else None
-        has_static_sources = bool(
-            (local_grid is not None and getattr(local_grid, "initialized", False))
-            or (dynamic_tracker is not None and getattr(dynamic_tracker, "grid_initialized", False))
-            or (scan_pts is not None and len(scan_pts) > 0)
-        )
-
-        # Find nearest transversely crossing confirmed dynamic track inside a bounded pinch opening
-        # (hysteresis align 0.55->0.80 is only permitted when already latched to a verified pinch).
-        chosen = None
-        for trk in confirmed_tracks:
-            if not getattr(trk, "is_confirmed", False):
-                continue
-            pred = (
-                dynamic_tracker.predict_trajectory(trk, (0.0,))
-                if dynamic_tracker is not None and hasattr(dynamic_tracker, "predict_trajectory")
-                else predict_track_trajectory(trk, (0.0,))
-            )
-            r_obs = max(0.10, float(getattr(trk, "radius", 0.15)))
-            tid = getattr(trk, "track_id", None)
-            is_latched_id = (self._track_id is not None and tid == self._track_id)
-            near_latched_pc = bool(
-                self.active
-                and latched_pc is not None
-                and math.hypot(pred.p_c[0] - latched_pc[0], pred.p_c[1] - latched_pc[1]) <= 0.35
-            )
-            latched_pinch = bool(
-                self.active and self._latched_is_pinch and (is_latched_id or near_latched_pc)
-            )
-            align_lim = self.cross_align_hold_max if latched_pinch else self.cross_align_max
-            macro_lim = self.cross_align_hold_max if latched_pinch else self.cross_macro_align_max
-            geom = self._detect_path_crossing(
-                pts_path,
-                rx,
-                ry,
-                rth,
-                pred.p_c,
-                pred.u_hat,
-                pred.amplitude,
-                r_obs,
-                align_max=align_lim,
-                macro_align_max=macro_lim,
-                waypoint_stack=waypoint_stack,
-            )
-            if geom is None:
-                continue
-            ef, el, x_r, y_r = geom
-            lane_cands = None
-            if not (self.is_dashing and latched_pinch):
-                x_hold_cand = -(r_obs + self.hold_standoff_m)
-                lane_cands, open_info = self._measure_lateral_lanes(
-                    pc=pred.p_c,
-                    e_fwd=ef,
-                    e_lat=el,
-                    x_hold=x_hold_cand,
-                    amp=pred.amplitude,
-                    r_obs=r_obs,
-                    confirmed_tracks=confirmed_tracks,
-                    local_grid=local_grid,
-                    dynamic_tracker=dynamic_tracker,
-                    scan_pts=scan_pts,
-                    rx=rx,
-                    ry=ry,
-                    rth=rth,
-                    return_opening=True,
-                )
-                y_w_lo, y_w_hi, hit_w_lo, hit_w_hi = open_info
-                opening_width = y_w_hi - y_w_lo
-                is_pinch_opening = (
-                    (not has_static_sources)
-                    or (
-                        hit_w_lo
-                        and hit_w_hi
-                        and (opening_width < self.max_pinch_opening_width_m)
-                        and ((y_w_lo - 0.85) <= y_r <= (y_w_hi + 0.85))
-                    )
-                )
-                if not is_pinch_opening:
-                    continue
-            prio = 0 if is_latched_id else (1 if near_latched_pc else 2)
-            score = (prio, abs(x_r))
-            if chosen is None or score < chosen[0]:
-                chosen = (score, trk, pred, r_obs, ef, el, x_r, y_r, lane_cands)
-
-        if chosen is None:
-            if self._latched_is_pinch:
-                coast = self._coast_latched_frame(rx, ry, rth, v_max, w_max, now_sec)
-                if coast is not None:
-                    return coast
-            self._clear_latch()
-            return self.last_decision
-
-        _, trk, pred, r_obs, ef, el, x_r, y_r, lane_candidates = chosen
-        tid = getattr(trk, "track_id", None)
-        pc = pred.p_c
-        x_hold = -(r_obs + self.hold_standoff_m)
-        x_exit = r_obs + self.exit_clearance_m
-
-        if self._track_id != tid:
-            # Preserve state/timers if a re-ID'd track matches the same physical oscillating obstacle
-            same_physical = bool(
-                self.active
-                and latched_pc is not None
-                and math.hypot(pc[0] - latched_pc[0], pc[1] - latched_pc[1]) <= 0.35
-            )
-            if same_physical:
-                self._track_id = tid
-            elif (
-                self.active
-                and self._latched_is_pinch
-                and self._latched_frame is not None
-                and (now_sec - self._latched_frame[6]) <= self.hold_coast_grace_s
-            ):
-                # Do not let an unrelated transient track steal lock while latched track coasts briefly
-                coast = self._coast_latched_frame(rx, ry, rth, v_max, w_max, now_sec)
-                if coast is not None:
-                    return coast
-                self._track_id = tid
-                self._mode = "INACTIVE"
-                self._latched_lane_y = None
-                self._hold_start_time = None
-                self._dash_start_time = None
-                self._align_shift_start = None
-                self._latched_is_pinch = False
-            else:
-                self._track_id = tid
-                self._mode = "INACTIVE"
-                self._latched_lane_y = None
-                self._hold_start_time = None
-                self._dash_start_time = None
-                self._align_shift_start = None
-                self._latched_is_pinch = False
-        self._latched_is_pinch = True
-
-        # Continue committed DASH without interruption until exit boundary cleared
-        if self.is_dashing:
-            dash_elapsed = (
-                (now_sec - self._dash_start_time) if self._dash_start_time is not None else 0.0
-            )
-            if x_r > x_exit or dash_elapsed > self.dash_max_duration_s:
-                self.reset()
-                return self.last_decision
-            y_star = float(self._latched_lane_y) if self._latched_lane_y is not None else float(y_r)
-            self._latched_frame = (pc, ef, el, r_obs, x_exit, y_star, now_sec)
-            x_aim = min(x_exit + 0.45, max(x_r + 0.45, 0.15))
-            aim_x = pc[0] + x_aim * ef[0] + y_star * el[0]
-            aim_y = pc[1] + x_aim * ef[1] + y_star * el[1]
-            ang_d = normalize_angle(math.atan2(aim_y - ry, aim_x - rx) - rth)
-            v_ref = v_max if abs(ang_d) <= 0.25 else v_max * max(0.70, math.cos(ang_d))
-            w_ref = max(-w_max, min(w_max, 1.8 * ang_d))
-            self.last_decision = CrossingDecision(
-                active=True,
-                mode=self._mode,
-                v_ref=float(v_ref),
-                w_ref=float(w_ref),
-                target_xy=(aim_x, aim_y),
-                track_id=tid,
-                lane_offset_m=y_star,
-                t_launch_sec=0.0,
-                refresh_watchdog=(dash_elapsed < max(1.0, self.dash_max_duration_s - 1.0)),
-            )
-            return self.last_decision
-
-        # Reuse lateral lanes already measured during pinch verification
-        if lane_candidates is None:
-            lane_candidates = self._measure_lateral_lanes(
-                pc=pc,
-                e_fwd=ef,
-                e_lat=el,
-                x_hold=x_hold,
-                amp=pred.amplitude,
-                r_obs=r_obs,
-                confirmed_tracks=confirmed_tracks,
-                local_grid=local_grid,
-                dynamic_tracker=dynamic_tracker,
-                scan_pts=scan_pts,
-                rx=rx,
-                ry=ry,
-                rth=rth,
-            )
-
-        # Simultaneous 2D (y_lane, t_launch) evaluation across 0.15 s x 30 steps (4.5 s)
-        evals, sig_cross = self._evaluate_lanes_2d(
-            lane_candidates=lane_candidates,
-            trk=trk,
-            dynamic_tracker=dynamic_tracker,
-            pc=pc,
-            e_fwd=ef,
-            e_lat=el,
-            x_r=x_r,
-            y_r=y_r,
-            x_hold=x_hold,
-            x_exit=x_exit,
-            r_obs=r_obs,
-            v_dash=v_max,
-        )
-        best_eval = min(
-            evals,
-            key=lambda d: (
-                d["t_launch"],
-                -d["best_margin"],
-                abs(d["y_lane"] - y_r),
-            ),
-        )
-
-        # Lane commitment & hysteresis:
-        # 1) Never lock onto an infeasible lane (t_launch == inf) when another candidate lane
-        #    has a feasible safe crossing window (or >= 0.12 m better clearance margin).
-        # 2) Once committed to a feasible lane at/near Hold, stick to it to prevent flip-flop.
-        # 3) Farther upstream, require >= 0.60 s earlier launch time to switch between feasible lanes.
-        at_or_near_hold = x_r >= (x_hold - 0.45)
-        if at_or_near_hold and len(evals) >= 2:
-            if self._latched_lane_y is not None:
-                pref_eval = min(evals, key=lambda d: abs(d["y_lane"] - self._latched_lane_y))
-            else:
-                pref_eval = min(evals, key=lambda d: abs(d["y_lane"] - y_r))
-            pref_feasible = math.isfinite(pref_eval["t_launch"])
-            best_feasible = math.isfinite(best_eval["t_launch"])
-            margin_gain = best_eval["best_margin"] - pref_eval["best_margin"]
-            should_override_infeasible = (
-                (not pref_feasible) and best_feasible and (margin_gain > 0.08)
-            ) or (margin_gain > 0.15)
-            if not should_override_infeasible:
-                best_eval = pref_eval
-        elif self._latched_lane_y is not None and len(evals) >= 2:
-            prev_eval = min(evals, key=lambda d: abs(d["y_lane"] - self._latched_lane_y))
-            if prev_eval is not best_eval:
-                prev_t = prev_eval["t_launch"]
-                best_t = best_eval["t_launch"]
-                margin_gain = best_eval["best_margin"] - prev_eval["best_margin"]
-                if math.isfinite(prev_t):
-                    if not (best_t + self.lane_switch_hysteresis_s < prev_t):
-                        best_eval = prev_eval
-                elif math.isfinite(best_t):
-                    # Avoid 2 mm discretization flip-flop on symmetric lanes when approaching;
-                    # switch only when the other lane has a genuine clearance advantage.
-                    if margin_gain <= 0.08:
-                        best_eval = prev_eval
-                else:
-                    if (
-                        margin_gain <= 0.12
-                        and abs(prev_eval["y_lane"] - y_r) <= abs(best_eval["y_lane"] - y_r) + 0.10
-                    ):
-                        best_eval = prev_eval
-
-        y_star = float(best_eval["y_lane"])
-        self._latched_lane_y = y_star
-        self._latched_frame = (pc, ef, el, r_obs, x_exit, y_star, now_sec)
-
-        k_sig_chk = min(10, len(sig_cross) - 1)  # tau = 1.5 s
-        imm_uncertain = float(sig_cross[k_sig_chk]) > self.max_init_sigma_m
-        theta_fwd = math.atan2(ef[1], ef[0])
-        e_th_fwd = normalize_angle(theta_fwd - rth)
-        lat_err = abs(y_r - y_star)
-
-        # Phase 1: Approach Pre-Alignment (upstream of Hold Point)
-        if x_r < (x_hold - 0.08):
-            self._mode = "APPROACH_ALIGN"
-            # Hysteresis: only clear hold timer if robot backed well upstream of Hold Point
-            if x_r < (x_hold - 0.25):
-                self._hold_start_time = None
-                self._align_shift_start = None
-            dist_to_hold = max(0.0, x_hold - x_r)
-            # Converge laterally onto y_star BEFORE reaching x_hold so the robot arrives
-            # already straightened along e_fwd for an immediate straight-line Dash.
-            if lat_err > 0.06 and dist_to_hold > 0.18:
-                x_aim = min(x_hold - 0.12, x_r + 0.35)
-            else:
-                x_aim = min(x_hold + 0.25, x_r + 0.50)
-            aim_x = pc[0] + x_aim * ef[0] + y_star * el[0]
-            aim_y = pc[1] + x_aim * ef[1] + y_star * el[1]
-            ang_err = normalize_angle(math.atan2(aim_y - ry, aim_x - rx) - rth)
-            if abs(ang_err) > 1.15:
-                v_ref = 0.0
-                w_ref = max(-w_max, min(w_max, 1.5 * ang_err))
-            else:
-                v_ref = v_max * max(0.25, math.cos(ang_err))
-                window_ready_ahead = (
-                    (not imm_uncertain)
-                    and best_eval["margin_now"] >= 0.0
-                    and lat_err <= 0.12
-                )
-                if dist_to_hold < 0.26 and not window_ready_ahead:
-                    v_ref = min(v_ref, max(0.06, 0.55 * dist_to_hold))
-                w_ref = max(-w_max, min(w_max, 1.75 * ang_err))
-            self.last_decision = CrossingDecision(
-                active=True,
-                mode="APPROACH_ALIGN",
-                v_ref=float(v_ref),
-                w_ref=float(w_ref),
-                target_xy=(aim_x, aim_y),
-                track_id=tid,
-                lane_offset_m=y_star,
-                lane_candidates=tuple(lane_candidates),
-                t_launch_sec=float(best_eval["t_launch"]),
-                min_clearance_m=float(best_eval["raw_now"]),
-                refresh_watchdog=(lat_err > self.lateral_align_tol_m),
-            )
-            return self.last_decision
-
-        # Phase 1b: Lateral Re-Alignment at Entry Boundary
-        # If robot reached Hold Point laterally misaligned from the feasible side lane y_star
-        # (and still safely upstream of obstacle sweep), shift laterally upstream of the gate
-        # before locking HOLD (v_ref=0), capped at lateral_shift_max_s for deadlock safety.
-        need_lateral_shift = (
-            lat_err > self.lateral_align_tol_m
-            and x_r < -(r_obs + 0.16)
-            and (best_eval["margin_now"] < 0.0 or imm_uncertain)
-            and math.isfinite(best_eval["t_launch"])
-        )
-        if need_lateral_shift:
-            if self._align_shift_start is None:
-                self._align_shift_start = now_sec
-            shift_elapsed = max(0.0, now_sec - self._align_shift_start)
-            if shift_elapsed < self.lateral_shift_max_s:
-                self._mode = "APPROACH_ALIGN"
-                x_shift = min(x_hold - 0.08, x_r - 0.02)
-                aim_x = pc[0] + x_shift * ef[0] + y_star * el[0]
-                aim_y = pc[1] + x_shift * ef[1] + y_star * el[1]
-                dist_aim = math.hypot(aim_x - rx, aim_y - ry)
-                ang_err = normalize_angle(math.atan2(aim_y - ry, aim_x - rx) - rth)
-                if abs(ang_err) > 1.05:
-                    v_ref = 0.0
-                    w_ref = max(-w_max, min(w_max, 1.5 * ang_err))
-                else:
-                    v_ref = v_max * max(0.35, math.cos(ang_err))
-                    v_ref = min(v_ref, max(0.07, 0.70 * dist_aim))
-                    w_ref = max(-w_max, min(w_max, 1.75 * ang_err))
-                self.last_decision = CrossingDecision(
-                    active=True,
-                    mode="APPROACH_ALIGN",
-                    v_ref=float(v_ref),
-                    w_ref=float(w_ref),
-                    target_xy=(aim_x, aim_y),
-                    track_id=tid,
-                    lane_offset_m=y_star,
-                    lane_candidates=tuple(lane_candidates),
-                    t_launch_sec=float(best_eval["t_launch"]),
-                    min_clearance_m=float(best_eval["raw_now"]),
-                    refresh_watchdog=True,
-                )
-                return self.last_decision
-        else:
-            self._align_shift_start = None
-
-        # Phase 2 / 3: At Entry Boundary -> HOLD or LAUNCH DASH (+ deadlock timeout fallback)
-        if self._hold_start_time is None:
-            self._hold_start_time = now_sec
-        hold_elapsed = max(0.0, now_sec - self._hold_start_time)
-        zone_accum_pre = self._sync_zone_hold_budget(rx, ry, now_sec, accumulate=False)
-        eff_hold_elapsed = max(hold_elapsed, zone_accum_pre)
-
-        t_period = (
-            (2.0 * math.pi / pred.omega)
-            if (pred.is_harmonic and pred.omega > 0.20)
-            else 6.0
-        )
-        t_period = max(4.0, min(10.0, t_period))
-        hold_timeout = max(5.5, min(10.0, 1.15 * t_period))
-
-        window_open_now = (
-            (not imm_uncertain)
-            and (best_eval["margin_now"] >= 0.0)
-            and (abs(e_th_fwd) <= 0.30)
-        )
-        timeout_launch = (
-            (eff_hold_elapsed >= hold_timeout)
-            and (abs(e_th_fwd) <= 0.35)
-            and (
-                best_eval["raw_now"] >= 0.85 * best_eval["best_raw"]
-                or eff_hold_elapsed >= (hold_timeout + 0.5 * t_period)
-            )
-        )
-
-        if window_open_now or timeout_launch:
-            self._mode = "DASH" if window_open_now else "DASH_FALLBACK"
-            self._dash_start_time = now_sec
-            self._latched_frame = (pc, ef, el, r_obs, x_exit, y_star, now_sec)
-            x_aim = min(x_exit + 0.45, max(x_r + 0.45, 0.15))
-            aim_x = pc[0] + x_aim * ef[0] + y_star * el[0]
-            aim_y = pc[1] + x_aim * ef[1] + y_star * el[1]
-            ang_d = normalize_angle(math.atan2(aim_y - ry, aim_x - rx) - rth)
-            v_ref = v_max if abs(ang_d) <= 0.25 else v_max * max(0.70, math.cos(ang_d))
-            w_ref = max(-w_max, min(w_max, 1.8 * ang_d))
-            self.last_decision = CrossingDecision(
-                active=True,
-                mode=self._mode,
-                v_ref=float(v_ref),
-                w_ref=float(w_ref),
-                target_xy=(aim_x, aim_y),
-                track_id=tid,
-                lane_offset_m=y_star,
-                lane_candidates=tuple(lane_candidates),
-                t_launch_sec=0.0,
-                min_clearance_m=float(best_eval["raw_now"]),
-                refresh_watchdog=True,
-            )
-            return self.last_decision
-
-        # HOLD: v_ref = 0, maintain lateral-lane forward heading alignment without reverse rotation
-        zone_accum = self._sync_zone_hold_budget(rx, ry, now_sec, accumulate=True)
-        eff_hold_elapsed = max(hold_elapsed, zone_accum)
-        if zone_accum >= self.max_zone_hold_s:
-            self._zone_cooldown_until = float(now_sec) + self.zone_cooldown_s
-            self._clear_latch()
-            return self.last_decision
-        self._mode = "HOLD"
-        w_cap_hold = min(float(w_max), 0.45)
-        if abs(e_th_fwd) > 0.06:
-            w_hold = max(-w_cap_hold, min(w_cap_hold, 1.2 * e_th_fwd))
-        else:
-            w_hold = 0.0
-        hold_x = pc[0] + x_hold * ef[0] + y_star * el[0]
-        hold_y = pc[1] + x_hold * ef[1] + y_star * el[1]
-        self.last_decision = CrossingDecision(
-            active=True,
-            mode="HOLD",
-            v_ref=0.0,
-            w_ref=float(w_hold),
-            target_xy=(hold_x, hold_y),
-            track_id=tid,
-            lane_offset_m=y_star,
-            lane_candidates=tuple(lane_candidates),
-            t_launch_sec=float(best_eval["t_launch"]),
-            min_clearance_m=float(best_eval["raw_now"]),
-            refresh_watchdog=(eff_hold_elapsed < hold_timeout + 2.0),
-        )
-        return self.last_decision
+from disaster_recovery.dynamic_tracker import DynamicObstacleTracker
+from disaster_recovery.robust_cbf_output import PERIOD_MS, RobustCbfOutput, obstacle_view
+from disaster_recovery.variable_robust_cbf import ObstacleView
+from disaster_recovery.cbf_safety_shield import DEFAULT_LIDAR_OFFSET_X, DiscreteSoftCBFShield
+from disaster_recovery.recovery_types import SystemState, _POSE_ABS_LIMIT_M, Waypoint
+from disaster_recovery.stop_signals import STOP_DELIVERY_S, STOP_SIGNALS, run_until_stop_signal
+from disaster_recovery.recovery_math import (
+    FAST_PATHS,
+    normalize_angle,
+    normalize_angles,
+    apply_motor_deadzone,
+    compute_rl_blend_weight,
+    quaternion_to_yaw,
+    scan_angles_finite_f32,
+    scan_range_limits,
+)
+from disaster_recovery.asset_paths import resolve_config_asset, resolve_semantic_rl_asset
+from disaster_recovery.semantic_object_cache import SemanticObjectCache
+from disaster_recovery.route_localizer import LOOK_FIRST_S, LOST_AFTER, SCAN_STALE_TIMEOUT_S, RouteLocalizer
+from disaster_recovery.scan_matching import (
+    KeyframeScanOdometryCorrector,
+    estimate_scan_velocity_icp,
+    icp_match_2d,
+    pl_icp_se2_map,
+)
+from disaster_recovery.crossing_lane_scheduler import CrossingDecision, CrossingLaneScheduler
+from disaster_recovery.safe_interval_planner import HALF_TRACK_M, SafeIntervalDriver, on_known_wall
+
+# Other code imports these from here (pinned by test_recovery_controller_api.py), wherever they are defined.
+__all__ = [
+    "SystemState", "Waypoint", "SemanticObjectCache", "CrossingDecision", "CrossingLaneScheduler",
+    "RecoveryController", "normalize_angle", "apply_motor_deadzone", "quaternion_to_yaw",
+    "compute_rl_blend_weight", "resolve_config_asset", "resolve_semantic_rl_asset", "icp_match_2d",
+    "estimate_scan_velocity_icp", "main",
+]
+
+# Spatio-temporal despike guards (2026-12-08 field incident): a persistent thin/soft obstacle (chair leg ~4 cm,
+# backpack) returns 1-2 rays that the spatial-only continuity filter classified as smoke. A previous-scan return
+# inside the same +/-3 deg window within DESPIKE_TEMPORAL_SUPPORT_TOL_M marks a persistent obstacle, protected
+# below DESPIKE_PROTECT_RANGE_M; transient backscatter keeps no support and is still despiked.
+DESPIKE_PROTECT_RANGE_M = 1.20
+DESPIKE_TEMPORAL_SUPPORT_TOL_M = 0.12
+DESPIKE_MAX_SCAN_DT_S = 0.5
+
+# The same for /odom: the longest gap in two drives of the real robot was 0.16 s (#145).
+ODOM_STALE_TIMEOUT_S = 0.5
+# H-2: cruise refreshes /cmd_vel_remote every 0.10 s. With cruise off, key release sends zero after 0.50 s.
+TELEOP_DEADMAN_TIMEOUT_S = 1.0
 
 
 class RecoveryController(Node):
     def __init__(self):
         super().__init__('recovery_controller')
+        self._declare_parameters()
+        self._read_parameters()
+        self._init_control_state()
+        self._create_recovery_layers()
+        self._init_runtime_state()
+        self._create_ros_interfaces()
 
-        # -------------------------------------------------------------------------
-        # ROS 2 Parameters Configuration
-        # -------------------------------------------------------------------------
+    def _declare_parameters(self):
         self.declare_parameter('heartbeat_timeout_sec', 3.0)
         self.declare_parameter('gas_threshold', 0.40)
         self.declare_parameter('gas_stale_timeout_sec', 2.0)
@@ -1895,6 +143,29 @@ class RecoveryController(Node):
         self.declare_parameter('lidar_fov_half_deg', 20.0)
         self.declare_parameter('docking_start_distance_m', 0.50)
         self.declare_parameter('enable_scan_matching', True)
+        self.declare_parameter('enable_pre_disconnect_scan_matching', False)
+        self.declare_parameter('enable_return_keyframe_scan_matching', False)
+        self.declare_parameter('apply_lidar_offset_to_return_pipeline', False)
+        # Phase 5: place and heading against the scans of the way out, see route_localizer.py. Replaces the three above.
+        self.declare_parameter('enable_route_localizer', False)
+        # Where the LiDAR sits in base_link: this x (#109), y and yaw. The defaults are the simulated robot; on ours it
+        # is 2.5 cm in front of the axle, see recovery_params_real.yaml (#140)
+        self.declare_parameter('pre_disconnect_scan_offset_x_m', DEFAULT_LIDAR_OFFSET_X)
+        self.declare_parameter('lidar_offset_y_m', 0.0)
+        self.declare_parameter('lidar_yaw_deg', 0.0)
+        # Beam times as the LDS-01 driver sends them; switch off for a LiDAR with another driver (#140)
+        self.declare_parameter('enable_lds01_scan_deskew', True)
+        # Forward speed limit (m/s) of the return while not one beam comes back: a hall wider than the LiDAR sees and a
+        # broken LiDAR look the same (#143)
+        self.declare_parameter('empty_scan_speed_max', 0.15)
+        # What a wheel can do, 0 for no limit. Those of the Burger reach 0.21 m/s (61 rpm, #148)
+        self.declare_parameter('wheel_speed_max', 0.0)
+        # Past moving obstacles with safe interval path planning (#150); false: the lane scheduler before it
+        self.declare_parameter('enable_safe_interval_planner', True)
+        # A plan is made for this long (s) from now. The robot makes it in a thread beside the control loop, a simulator
+        # that waits for the controller at once. Both use it only then, so that both drive the same way
+        self.declare_parameter('safe_interval_planning_s', 0.4)
+        self.declare_parameter('safe_interval_plan_in_thread', False)
         self.declare_parameter('scan_match_weight', 0.40)
         self.declare_parameter('scan_match_max_dist_m', 0.40)
         self.declare_parameter('use_aruco_docking', True)
@@ -1948,8 +219,13 @@ class RecoveryController(Node):
         self.declare_parameter('alpha_max_step_sem_gain', 0.10)
         self.declare_parameter('alpha_valve_deadband', 0.02)
         self.declare_parameter('enable_spatiotemporal_dynamic_control', True)
+        self.declare_parameter('astar_deterministic_budget', False)
+        self.declare_parameter('astar_max_expansions_total', 24000)
+        self.declare_parameter('astar_max_expansions_per_tick', 0)  # deterministic mode only, 0 = no cap
+        self.declare_parameter('enable_variable_robust_cbf', False)  # last filter of recovery commands (#111)
+        self.declare_parameter('variable_robust_cbf_directional', False)  # per-obstacle directional bound
 
-        # Retrieve parameters
+    def _read_parameters(self):
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
         self.gas_threshold = self.get_parameter('gas_threshold').value
         self.gas_stale_timeout = self.get_parameter('gas_stale_timeout_sec').value
@@ -1967,6 +243,22 @@ class RecoveryController(Node):
         self.lidar_fov = math.radians(self.get_parameter('lidar_fov_half_deg').value)
         self.docking_dist_th = self.get_parameter('docking_start_distance_m').value
         self.enable_scan_matching = self.get_parameter('enable_scan_matching').value
+        self.enable_pre_disconnect_scan_matching = bool(
+            self.get_parameter('enable_pre_disconnect_scan_matching').value
+        )
+        self.enable_return_keyframe_scan_matching = bool(
+            self.get_parameter('enable_return_keyframe_scan_matching').value
+        )
+        self.apply_lidar_offset_to_return_pipeline = bool(
+            self.get_parameter('apply_lidar_offset_to_return_pipeline').value
+        )
+        self.pre_disconnect_scan_offset_x_m = float(self.get_parameter('pre_disconnect_scan_offset_x_m').value)
+        self.lidar_offset_y_m = float(self.get_parameter('lidar_offset_y_m').value)
+        self.lidar_yaw_rad = math.radians(float(self.get_parameter('lidar_yaw_deg').value))
+        self.enable_lds01_scan_deskew = bool(self.get_parameter('enable_lds01_scan_deskew').value)
+        self.empty_scan_speed_max = float(self.get_parameter('empty_scan_speed_max').value)
+        self.wheel_speed_max = float(self.get_parameter('wheel_speed_max').value)
+        self.enable_safe_interval_planner = bool(self.get_parameter('enable_safe_interval_planner').value)
         self.scan_match_weight = self.get_parameter('scan_match_weight').value
         self.scan_match_max_dist = self.get_parameter('scan_match_max_dist_m').value
         self.use_aruco_docking = self.get_parameter('use_aruco_docking').value
@@ -2002,7 +294,14 @@ class RecoveryController(Node):
         self.enable_spatiotemporal_dynamic_control = bool(
             self.get_parameter('enable_spatiotemporal_dynamic_control').value
         )
+        self.astar_deterministic_budget = bool(self.get_parameter('astar_deterministic_budget').value)
+        self.astar_max_expansions_total = int(self.get_parameter('astar_max_expansions_total').value)
+        self.astar_max_expansions_per_tick = int(self.get_parameter('astar_max_expansions_per_tick').value)
         self.enable_cbf_safety_shield = bool(self.get_parameter('enable_cbf_safety_shield').value)
+        self.enable_variable_robust_cbf = bool(self.get_parameter('enable_variable_robust_cbf').value)
+        self.variable_robust_cbf_directional = bool(
+            self.get_parameter('variable_robust_cbf_directional').value
+        )
         self.cbf_inner_loop_hz = float(self.get_parameter('cbf_inner_loop_hz').value)
         self.cbf_front_offset_m = float(self.get_parameter('cbf_front_offset_m').value)
         self.cbf_rear_offset_m = float(self.get_parameter('cbf_rear_offset_m').value)
@@ -2024,6 +323,7 @@ class RecoveryController(Node):
         self.is_phase2b = (self.recovery_strategy == 'proposed_rl') and self.enable_phase2b_envelope
         self.semantic_cache = SemanticObjectCache()
         self._scan_tick_seq = 0
+        self._prev_despike_scan: Optional[Tuple[np.ndarray, Optional[float]]] = None
         self._prev_escape_count = 0
         self._rl_cooldown_until = 0.0
         self._rl_lockout_anchor = None
@@ -2042,6 +342,8 @@ class RecoveryController(Node):
         self._icp_section_last_log = 0.0
         self._icp_run_count = 0
         self._icp_skip_count = 0
+        self._last_planner_mode = "NORMAL"
+        self._last_planner_diag_log_sec = 0.0
         self.icp_degenerate = False
         self.scan_vel_v = 0.0
         self.scan_vel_w = 0.0
@@ -2049,9 +351,7 @@ class RecoveryController(Node):
             self.recovery_strategy in ('proposed', 'proposed_rl')
         )
 
-        # -------------------------------------------------------------------------
-        # Internal State Variables
-        # -------------------------------------------------------------------------
+    def _init_control_state(self):
         self.state = SystemState.INIT
         self.previous_state = SystemState.INIT
 
@@ -2064,6 +364,16 @@ class RecoveryController(Node):
         self.td3_avoid_step = 0
         self.recovery_step_count = 0
 
+    def _create_recovery_layers(self):
+        self.cbf_output: Optional[RobustCbfOutput] = None
+        if self.enable_variable_robust_cbf:
+            if round(1000.0 / self.cbf_inner_loop_hz) != PERIOD_MS:
+                raise ValueError(f"enable_variable_robust_cbf needs cbf_inner_loop_hz 10, not {self.cbf_inner_loop_hz}")
+            if (self.cbf_front_offset_m, self.cbf_rear_offset_m, self.pre_disconnect_scan_offset_x_m,
+                    self.lidar_offset_y_m, self.lidar_yaw_rad, self.cbf_circle_radius_m) != (
+                        0.020, 0.060, DEFAULT_LIDAR_OFFSET_X, 0.0, 0.0, 0.098):
+                raise ValueError("enable_variable_robust_cbf is proven for the simulated body only (#144)")
+            self.cbf_output = RobustCbfOutput(directional=self.variable_robust_cbf_directional)
         # Initialize TD3 Local Avoidance Policy (Layer 2) — skipped for proposed / proposed_rl
         if self.enable_td3_avoidance and self.recovery_strategy not in ('proposed', 'proposed_rl'):
             model_path = self.td3_model_path
@@ -2089,10 +399,11 @@ class RecoveryController(Node):
                         model_path = c
                         break
             # recovery_td3.onnx/.pth is trained with normalization constants (max_v=0.15, max_w=0.60);
-            # keep policy scale fixed to model constants and apply runtime limits (self.v_max, self.w_max) on output clipping.
+            # keep policy scale fixed to model constants and apply runtime limits (self.v_max, self.w_max) on output
+            # clipping.
             self.td3_norm_max_v = 0.15
             self.td3_norm_max_w = 0.60
-            self.td3_policy = TD3LocalAvoidancePolicy(
+            self.td3_policy: Optional[TD3LocalAvoidancePolicy] = TD3LocalAvoidancePolicy(
                 model_path=model_path,
                 max_v=self.td3_norm_max_v,
                 min_v=0.03,
@@ -2106,7 +417,7 @@ class RecoveryController(Node):
 
         self.context_rl_policy = None
         if self.recovery_strategy in ('proposed', 'proposed_rl'):
-            self.local_planner = ProposedRecoveryPlanner(
+            self.local_planner: Optional[ProposedRecoveryPlanner] = ProposedRecoveryPlanner(
                 size_m=self.local_grid_size_m,
                 resolution_m=self.local_grid_res_m,
                 inflation_radius_m=self.local_grid_inflation_m,
@@ -2117,6 +428,12 @@ class RecoveryController(Node):
                 phase2b_mode=self.is_phase2b,
                 enable_spatiotemporal_dynamic_control=self.enable_spatiotemporal_dynamic_control,
             )
+            if self.astar_deterministic_budget:
+                self.local_planner.configure_deterministic_astar_budget(
+                    enabled=True,
+                    max_expansions_total=self.astar_max_expansions_total,
+                    max_expansions_per_tick=self.astar_max_expansions_per_tick or None,
+                )
             if self.recovery_strategy == 'proposed_rl':
                 phase4_active = self.enable_cbf_safety_shield or self.enable_dynamic_tracker
                 if self.use_semantic_rl_policy:
@@ -2141,7 +458,8 @@ class RecoveryController(Node):
                         )
                         if not is_sem and rl_path:
                             self.get_logger().warn(
-                                f"[PROPOSED_RL] Semantic ONNX not found; falling back gracefully to 1ch {os.path.basename(rl_path)}"
+                                "[PROPOSED_RL] Semantic ONNX not found; falling back gracefully to 1ch "
+                                f"{os.path.basename(rl_path)}"
                             )
                 else:
                     rl_path = resolve_config_asset(self.context_rl_onnx_path, "sim_policy_student.onnx")
@@ -2161,18 +479,21 @@ class RecoveryController(Node):
                                 f"[PROPOSED_RL SAFETY WARNING] Loaded 4-Ch Phase 4 ONNX ({os.path.basename(rl_path)}) "
                                 f"with enable_cbf_safety_shield={self.enable_cbf_safety_shield}, "
                                 f"enable_dynamic_tracker={self.enable_dynamic_tracker}! "
-                                "Phase 4 4-Ch models omit internal SemanticCorridorSafetyHead and require CBF + DynamicTracker."
+                                "Phase 4 4-Ch models omit internal SemanticCorridorSafetyHead and require CBF + "
+                                "DynamicTracker."
                             )
                         self.get_logger().info(
                             f"[PROPOSED_RL] Context-RL ONNX active: {os.path.basename(rl_path)} "
-                            f"(channels={self.context_rl_policy.patch_channels}, v_min={self.cbf_v_min:+.2f}, semantic={self.use_semantic_rl_policy})"
+                            f"(channels={self.context_rl_policy.patch_channels}, v_min={self.cbf_v_min:+.2f}, "
+                            f"semantic={self.use_semantic_rl_policy})"
                         )
                     except Exception as exc:
                         self.get_logger().warn(f"[PROPOSED_RL] ONNX load failed ({exc}), falling back to A*")
                 else:
                     target_name = (
                         self.semantic_rl_onnx_path.strip()
-                        or (self.phase4_rl_onnx_path.strip() if phase4_active else "sim_policy_student_semantic_v3.onnx")
+                        or (self.phase4_rl_onnx_path.strip() if phase4_active
+                            else "sim_policy_student_semantic_v3.onnx")
                         if self.use_semantic_rl_policy
                         else self.context_rl_onnx_path.strip() or "sim_policy_student.onnx"
                     )
@@ -2186,10 +507,11 @@ class RecoveryController(Node):
 
         self.dynamic_tracker = (
             DynamicObstacleTracker(
+                imm_history_window_sec=16.0,  # one whole swing of the slowest obstacle, 14 s (#149)
                 grid_size_m=self.local_grid_size_m,
                 grid_res_m=self.local_grid_res_m,
                 lidar_min_range_m=self.lidar_min_dist,
-                lidar_offset_x_m=-0.032,
+                lidar_offset_x_m=self.pre_disconnect_scan_offset_x_m,
                 enable_spatiotemporal_dynamic_control=self.enable_spatiotemporal_dynamic_control,
             )
             if self.enable_dynamic_tracker
@@ -2200,6 +522,8 @@ class RecoveryController(Node):
                 l_f=self.cbf_front_offset_m,
                 l_r=self.cbf_rear_offset_m,
                 r_circle=self.cbf_circle_radius_m,
+                lidar_offset_x=self.pre_disconnect_scan_offset_x_m,
+                lidar_offset_y=self.lidar_offset_y_m,
                 v_min=self.cbf_v_min,
                 v_max=self.v_max,
                 w_max=self.w_max,
@@ -2224,7 +548,9 @@ class RecoveryController(Node):
             self.get_logger().info(
                 f"[STAGE2 CBF] 2-Circle Soft-CBF-QP Shield active "
                 f"(l_f={self.cbf_front_offset_m:.3f}, l_r={self.cbf_rear_offset_m:.3f}, "
-                f"r={self.cbf_circle_radius_m:.3f}, v_min={self.cbf_v_min:.2f}, "
+                f"r={self.cbf_circle_radius_m:.3f}, LiDAR at {self.pre_disconnect_scan_offset_x_m:.3f}, "
+                f"{self.lidar_offset_y_m:.3f} m, {math.degrees(self.lidar_yaw_rad):.1f} deg, "
+                f"v_min={self.cbf_v_min:.2f}, "
                 f"Q=diag({self.cbf_w_v:.2f},{self.cbf_w_w:.3f}))"
             )
         self.latest_scan_stamp_sec = None
@@ -2233,10 +559,23 @@ class RecoveryController(Node):
         self.latest_scan_angle_increment = None
         self.latest_dynamic_tracks = []
         self.latest_dynamic_ch3 = None
-        self.crossing_scheduler = (
-            CrossingLaneScheduler() if self.enable_spatiotemporal_dynamic_control else None
-        )
+        self.crossing_scheduler: Any = None
+        if self.enable_spatiotemporal_dynamic_control:
+            self.crossing_scheduler = (
+                SafeIntervalDriver(
+                    self.wheel_speed_max,
+                    (self.cbf_front_offset_m, self.cbf_rear_offset_m),
+                    planning_s=float(self.get_parameter('safe_interval_planning_s').value),
+                    in_thread=bool(self.get_parameter('safe_interval_plan_in_thread').value),
+                    back_max=min(0.10, abs(self.cbf_v_min)),
+                )
+                if self.enable_safe_interval_planner
+                else CrossingLaneScheduler()
+            )
+            if isinstance(self.crossing_scheduler, SafeIntervalDriver):
+                self.crossing_scheduler.prepare(self.v_max, self.w_max)
 
+    def _init_runtime_state(self):
         # Robot Odometry State
         self.current_x = 0.0
         self.current_y = 0.0
@@ -2253,13 +592,33 @@ class RecoveryController(Node):
 
         # LiDAR Scan Matching State
         self.latest_scan_pts = None
+        self._latest_scan_pts_sensor = None
+        self._latest_match_pts = None
+        self._latest_map_pts = None
+        self._latest_rays = None
+        self._latest_beam_s = 0.0
+        self._sparse_scan_pts = None
+        self._scan_is_empty = False
+        self._odom_history: Deque[Tuple[float, float, float, float]] = collections.deque(maxlen=64)  # stamp, raw pose
         self.latest_scan_spike_ratio = 0.0
+        self.latest_scan_time_s = 0.0
         self.start_scan_pts = None
         self.scan_match_count = 0
         self.aruco_start_time = None
+        self._pre_disconnect_corrector = KeyframeScanOdometryCorrector()
+        self._route_localizer: Optional[RouteLocalizer] = None
+        if bool(self.get_parameter('enable_route_localizer').value):
+            self._route_localizer = RouteLocalizer((
+                float(self.get_parameter('pre_disconnect_scan_offset_x_m').value),
+                float(self.get_parameter('lidar_offset_y_m').value),
+            ))
+        self._home_best, self._home_back, self._home_still = math.inf, 0, 0
+        self._look_until: Optional[float] = None
+        self._dock_timed_out = False
+        self._doubtful_from: Optional[int] = None
 
         # Waypoint Logging Stack (LIFO: Last-In, First-Out)
-        self.waypoint_stack = collections.deque()
+        self.waypoint_stack: Deque[Waypoint] = collections.deque()
         self.last_logged_x = 0.0
         self.last_logged_y = 0.0
         self.last_logged_theta = 0.0
@@ -2274,11 +633,21 @@ class RecoveryController(Node):
 
         # Sensor & Obstacle Flags
         self.obstacle_detected = False
+        self._cmd_lock = threading.Lock()
+        self._tick_start_ns = 0
+        self._odom_rx_ns = 0
+        self._odom_seen_ns = 0      # when the last /odom came, 0 before the first
+        self._cmd_inhibit_event = threading.Event()
+        self._cmd_inhibit_reason = ""
         self.td3_obstacle_detected = False
         self.active_target_wp = None
         self.aruco_docking_complete = False
 
-        # QoS Profiles
+        # Teleop dead-man tracking (H-2): last finite /cmd_vel_remote reception and whether it was non-zero
+        self._last_teleop_rx_sec: Optional[float] = None
+        self._last_teleop_nonzero: bool = False
+
+    def _create_ros_interfaces(self):
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
@@ -2290,9 +659,6 @@ class RecoveryController(Node):
             depth=10
         )
 
-        # -------------------------------------------------------------------------
-        # Subscribers
-        # -------------------------------------------------------------------------
         self.sub_odom = self.create_subscription(
             Odometry, '/odom', self.cb_odometry, sensor_qos
         )
@@ -2318,18 +684,16 @@ class RecoveryController(Node):
             String, '/semantic_map/cached_objects', self.cb_semantic_cached_objects, reliable_qos
         )
 
-        # -------------------------------------------------------------------------
-        # Publishers
-        # -------------------------------------------------------------------------
         self.pub_cmd_vel = self.create_publisher(Twist, '/cmd_vel', 10)
         self.pub_blackbox_trigger = self.create_publisher(Bool, '/blackbox/trigger', 10)
         self.pub_dock_trigger = self.create_publisher(Bool, '/aruco/dock_trigger', 10)
         self.pub_system_status = self.create_publisher(String, '/recovery/status', 10)
 
-        # Main Control Loop Timer synchronized with cbf_inner_loop_hz
         control_period_s = 1.0 / max(1.0, float(self.cbf_inner_loop_hz))
         self.timer = self.create_timer(control_period_s, self.control_loop)
 
+        if FAST_PATHS is None:
+            self.get_logger().warn("No usable compiled search and scan matching, using the slow Python versions (#117)")
         self.get_logger().info("Recovery Controller Node Initialized. Awaiting sensors and heartbeat...")
 
     # -----------------------------------------------------------------------------
@@ -2355,7 +719,8 @@ class RecoveryController(Node):
         return self.semantic_cache.get_channel_tuples()
 
     def _get_rl_actual_velocity(self) -> Tuple[float, float]:
-        """Return ICP scan-based velocity when enable_lidar_slip_residual is active and non-degenerate, else wheel odom."""
+        """Return ICP scan-based velocity when enable_lidar_slip_residual is active and non-degenerate, else wheel
+        odom."""
         if self.enable_lidar_slip_residual and (not self.icp_degenerate) and self._prev_slip_scan_pts is not None:
             return float(self.scan_vel_v), float(self.scan_vel_w)
         return float(self.actual_v), float(self.actual_w)
@@ -2379,17 +744,18 @@ class RecoveryController(Node):
         still transition smoothly via `compute_homotopy_blend` when Ch1/Ch2/Ch3 are active under CBF.
         Uses cached `context_rl_policy.last_ch123_peak` to avoid duplicate semantic projections.
         """
+        policy = cast(ContextRLStudentPolicy, self.context_rl_policy)  # the caller checks it is loaded
         act_v_rl, act_w_rl = self._get_rl_actual_velocity()
-        homotopy_enabled = bool(self.enable_cbf_safety_shield) and (self.context_rl_policy.patch_channels >= 3)
+        homotopy_enabled = bool(self.enable_cbf_safety_shield) and (policy.patch_channels >= 3)
         has_ch3 = (
-            self.context_rl_policy.patch_channels >= 4
+            policy.patch_channels >= 4
             and self.latest_dynamic_ch3 is not None
             and float(np.max(np.abs(self.latest_dynamic_ch3))) > 1e-4
         )
         has_sem_or_dyn = bool(sem_obs) or bool(sem_haz) or has_ch3
 
         if alpha_rl > 0.0 or (homotopy_enabled and has_sem_or_dyn):
-            v_rl, w_rl = self.context_rl_policy.predict(
+            v_rl, w_rl = policy.predict(
                 scan_ranges=self.latest_raw_ranges,
                 rx=self.current_x,
                 ry=self.current_y,
@@ -2408,7 +774,7 @@ class RecoveryController(Node):
                 angle_increment=self.latest_scan_angle_increment,
             )
             if self.enable_cbf_safety_shield:
-                ch123_peak = float(self.context_rl_policy.last_ch123_peak) if homotopy_enabled else 0.0
+                ch123_peak = float(policy.last_ch123_peak) if homotopy_enabled else 0.0
                 return compute_homotopy_blend(
                     v_base=v_base,
                     w_base=w_base,
@@ -2436,7 +802,7 @@ class RecoveryController(Node):
                 return v_out, w_out, 0.0
             return v_blend, w_blend, 0.0
 
-        self.context_rl_policy.observe(
+        policy.observe(
             scan_ranges=self.latest_raw_ranges,
             rx=self.current_x,
             ry=self.current_y,
@@ -2483,12 +849,14 @@ class RecoveryController(Node):
             rx=srx,
             ry=sry,
             rth=srth,
-            raw_ranges=self.latest_raw_ranges,
+            raw_ranges=self._free_space_ranges(),
             scan_stamp_sec=stamp_sec,
             now_sec=now_sec,
             omega=self.actual_w,
             angle_min=self.latest_scan_angle_min,
             angle_increment=self.latest_scan_angle_increment,
+            rays=self._tracker_rays(),
+            beam_s=getattr(self, "_latest_beam_s", 0.0),
             external_observed_free=ext_free,
             ext_origin_ix=ext_ox,
             ext_origin_iy=ext_oy,
@@ -2501,6 +869,19 @@ class RecoveryController(Node):
             rth=self.current_theta,
             now_sec=now_sec,
         )
+
+    def _without_movers(self, pts: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        """The scan points (robot frame) without those on a confirmed moving obstacle, unless a wall is known there."""
+        movers = [t for t in self.latest_dynamic_tracks if getattr(t, "is_confirmed", False)]
+        if pts is None or not len(pts) or not movers or self.dynamic_tracker is None:
+            return pts
+        c, s = math.cos(self.current_theta), math.sin(self.current_theta)
+        wx = self.current_x + c * pts[:, 0] - s * pts[:, 1]
+        wy = self.current_y + s * pts[:, 0] + c * pts[:, 1]
+        on = np.zeros(len(pts), dtype=bool)
+        for t in movers:
+            on |= (wx - t.x) ** 2 + (wy - t.y) ** 2 <= (t.radius + 0.08) ** 2
+        return pts[~on | on_known_wall(self.dynamic_tracker, wx, wy)] if on.any() else pts
 
     def _dynamic_approach_active(self) -> bool:
         """True when a confirmed dynamic track is near the robot and closing on it."""
@@ -2519,7 +900,7 @@ class RecoveryController(Node):
 
     def _headon_dynamic_closing_active(
         self,
-        confirmed_tracks: Sequence[object],
+        confirmed_tracks: Sequence[Any],
         v_ref: float = 0.0,
         max_dist_m: float = 0.85,
         min_closing_mps: float = 0.25,
@@ -2571,10 +952,29 @@ class RecoveryController(Node):
         suppress_tangential_steer: bool = False,
     ) -> Tuple[float, float]:
         """Filter nominal control (v_nom, w_nom) through Stage 2 2-Circle Soft-CBF-QP."""
+        wheel_max = float(getattr(self, "wheel_speed_max", 0.0))
+        if wheel_max > 0.0:
+            # Asked for more than the outer wheel can do, the robot turns less than it was told. It goes slower instead.
+            room = max(0.0, wheel_max - HALF_TRACK_M * abs(float(w_nom)))
+            v_nom = max(-room, min(room, float(v_nom)))
         if self.cbf_shield is None or not self.odom_initialized:
             return float(v_nom), float(w_nom)
-        ch1_obs, ch2_haz = self.semantic_cache.get_cbf_channel_tuples()
         dt_step = 1.0 / max(1.0, self.cbf_inner_loop_hz)
+        if not (self._pose_usable() and self._scan_angles_finite()):
+            # Out-of-range finite pose (> _POSE_ABS_LIMIT_M) or overflowing scan bearings: reuse the
+            # shield's _fail_safe_stop path instead of running an ordinary QP (#58).
+            res = self.cbf_shield.filter(
+                v_nom=float(v_nom),
+                w_nom=float(w_nom),
+                rx=math.nan,
+                ry=math.nan,
+                rth=math.nan,
+                dt=dt_step,
+                now_sec=now_sec,
+            )
+            self.latest_cbf_result = res
+            return res.v, res.w
+        ch1_obs, ch2_haz = self.semantic_cache.get_cbf_channel_tuples()
         has_ranges = bool(self.latest_raw_ranges)
         res = self.cbf_shield.filter(
             v_nom=float(v_nom),
@@ -2586,14 +986,16 @@ class RecoveryController(Node):
             scan_ranges=(self.latest_raw_ranges if has_ranges else None),
             angle_min=self.latest_scan_angle_min,
             angle_increment=self.latest_scan_angle_increment,
-            scan_pts_sensor=(None if has_ranges else self.latest_scan_pts),
+            scan_pts_sensor=(None if has_ranges else getattr(self, "_latest_scan_pts_sensor", self.latest_scan_pts)),
             scan_pose=self.latest_scan_pose,
+            rays=(self._tracker_rays() if has_ranges else None),
             dynamic_obstacles=(self.latest_dynamic_tracks if self.latest_dynamic_tracks else None),
             ch1_obstacles=(ch1_obs if ch1_obs else None),
             ch2_hazards=(ch2_haz if ch2_haz else None),
             lifo_waypoints=self.waypoint_stack,
             prefer_no_reverse=prefer_no_reverse,
             suppress_tangential_steer=suppress_tangential_steer,
+            now_sec=now_sec,
         )
         self.latest_cbf_result = res
         return res.v, res.w
@@ -2675,6 +1077,7 @@ class RecoveryController(Node):
         await_fresh_odom: bool = False,
     ) -> None:
         """Unified inter-trial / link-restore runtime state reset helper."""
+        self.cancel_aruco_docking()
         self.stop_robot()
         get_clock_fn = getattr(self, "get_clock", None)
         if callable(get_clock_fn):
@@ -2685,9 +1088,13 @@ class RecoveryController(Node):
 
         if await_fresh_odom:
             self.odom_initialized = False
+            getattr(self, "_odom_history", collections.deque()).clear()
 
         effective_reset_corr = bool(reset_corr) and bool(clear_stack)
         if effective_reset_corr:
+            scan_pose = getattr(self, "latest_scan_pose", None)
+            if scan_pose is not None:
+                self.latest_scan_pose = self._odometry_pose(*scan_pose)     # as if it had never been corrected (#139)
             self.corr_x = 0.0
             self.corr_y = 0.0
             self.corr_th = 0.0
@@ -2695,6 +1102,14 @@ class RecoveryController(Node):
             self.current_x = self.raw_odom_x
             self.current_y = self.raw_odom_y
             self.current_theta = self.raw_odom_theta
+            pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+            if pre_corr is not None:
+                pre_corr.reset()
+        route = getattr(self, "_route_localizer", None)
+        if route is not None and clear_stack:       # another mission, another way
+            route.reset()
+        self._home_best, self._home_back, self._home_still = math.inf, 0, 0
+        self._doubtful_from = None
 
         if clear_sensors:
             self.current_gas_level = 0.0
@@ -2703,26 +1118,32 @@ class RecoveryController(Node):
             self.td3_obstacle_detected = False
             self.latest_raw_ranges = []
             self.latest_scan_pts = None
+            self._latest_scan_pts_sensor = None
+            self._latest_match_pts = None
+            self._latest_map_pts = None
+            self._latest_rays = None
+            self._sparse_scan_pts = None
             self.latest_scan_spike_ratio = 0.0
 
         if clear_stack:
             self.waypoint_stack.clear()
-            if self.odom_initialized:
-                pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
-                self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, pts_copy)
-                self.start_scan_pts = pts_copy
-                self.waypoint_stack.append(self.start_pose)
+            if self.odom_initialized and self._pose_usable():
+                self._register_start_pose()
             else:
+                # No usable pose to anchor the return on. A link restored while /odom was NaN anchored start_pose at
+                # (nan, y): on the next emergency Method A HYBRID published (0.2, 0.65) toward it every tick and
+                # proposed_rl crashed in local_planner.step(), and a NaN last_logged_x stopped every later breadcrumb
+                # (#50 review 4). Wait for the next usable /odom: cb_odometry() then registers the anchor and the
+                # breadcrumb origin. An emergency before that finds the stack empty and hands over to ArUco docking.
+                self.odom_initialized = False
                 self.start_pose = None
                 self.start_scan_pts = None
-            self.last_logged_x = self.current_x
-            self.last_logged_y = self.current_y
-            self.last_logged_theta = self.current_theta
 
         self.previous_state = SystemState.INIT
         self.active_target_wp = None
         self.aruco_docking_complete = False
         self.aruco_start_time = None
+        self._dock_timed_out = False
         self.td3_avoid_step = 0
         self.fault_reason = "NONE"
         self._link_restored_timer = None
@@ -2742,6 +1163,9 @@ class RecoveryController(Node):
         self._dynamic_hold_cooldown_until = 0.0
         self._prev_slip_scan_pts = None
         self._prev_slip_scan_stamp = None
+        self._prev_despike_scan = None
+        self._last_teleop_rx_sec = None
+        self._last_teleop_nonzero = False
         self._icp_done_scan_stamp = None
         self._icp_section_ms_total = 0.0
         self._icp_section_ms_max = 0.0
@@ -2749,8 +1173,10 @@ class RecoveryController(Node):
         self._icp_section_last_log = 0.0
         self._icp_run_count = 0
         self._icp_skip_count = 0
+        self._last_planner_mode = "NORMAL"
+        self._last_planner_diag_log_sec = 0.0
         self._start_icp_diag_count = 0
-        self.last_icp_stats = None
+        self.last_icp_stats: Optional[Dict[str, float]] = None
         self.icp_degenerate = False
         self.scan_vel_v = 0.0
         self.scan_vel_w = 0.0
@@ -2769,9 +1195,65 @@ class RecoveryController(Node):
             cross_sched.reset()
         self.latest_cbf_result = None
         self.latest_scan_stamp_sec = None
-        self.latest_scan_pose = None
+        if getattr(self, "latest_scan_pts", None) is None:
+            self.latest_scan_pose = None        # kept with its points: the next waypoint may still store them
         self.latest_dynamic_tracks = []
         self.latest_dynamic_ch3 = None
+
+    def _free_space_ranges(self) -> Any:
+        """
+        The latest ranges for the tracker: +inf within nine or more silent beams (0.0) side by side.
+
+        Gazebo sends +inf where nothing comes back and the LDS-01 sends 0.0, half of all its beams in our rooms. Read
+        as a dropout, it never told the tracker that a place was free: an obstacle that swung to and fro before open
+        space was taken for a wall, the robot drove into its way and was dragged along (#151). Nine, because six beams
+        are lost with one packet of the LDS-01. Nobody else gets these ranges: the map of the A* planner forgot posts
+        and walls that did not answer, and the robot drove into them.
+        """
+        ranges = np.array(self.latest_raw_ranges, dtype=np.float32)
+        silent = ranges == 0.0
+        # Fewer than five answers: stray returns from a LiDAR that may be dead
+        if len(ranges) < 36 or not silent.any() or np.count_nonzero(ranges > 0.0) < 5:
+            return self.latest_raw_ranges
+        answers = np.flatnonzero(~silent)
+        n = len(ranges)
+        # The two beams at either end stay 0.0, and all of them beside something nearer than 0.20 m: what stands
+        # closer than the LiDAR can measure is silent too
+        after = np.append(answers[1:], answers[0] + n)
+        far = ranges >= 0.20            # nor NaN: that is no answer either
+        clear = (after - answers > 9) & far[answers] & far[after % n]           # nine silent ones lie between them
+        for a, b in zip(answers[clear], after[clear]):
+            ranges[np.arange(a + 3, b - 2) % n] = np.inf
+        return ranges
+
+    def _tracker_rays(self) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """Beams for the tracker and the CBF, or None when they all start on the x axis: both know that offset."""
+        rays = getattr(self, "_latest_rays", None)
+        if rays is None or not (isinstance(rays[1], np.ndarray) or rays[2] or getattr(self, "lidar_yaw_rad", 0.0)):
+            return None
+        angle, x, y = (np.broadcast_to(np.asarray(q, dtype=np.float64), rays[0].shape) for q in rays)
+        return angle, x, y
+
+    def _known_scan_pose(self) -> Optional[Tuple[float, float, float]]:
+        """Pose of base_link at the latest scan. None when the pose was not usable when that scan came."""
+        pose = getattr(self, "latest_scan_pose", None)
+        if pose is None or not math.isfinite(pose[2]):
+            return None
+        return pose if all(abs(q) <= _POSE_ABS_LIMIT_M for q in pose[:2]) else None
+
+    def _register_start_pose(self) -> None:
+        """Anchor the return at the current pose: start_pose, with a copy of the latest scan, goes onto the waypoint
+        stack, and the breadcrumbs start from it. Both callers run it on an empty stack, so start_pose is its bottom."""
+        pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
+        self.start_pose = Waypoint(
+            self.current_x, self.current_y, self.current_theta, pts_copy,
+            match_pts=getattr(self, "_latest_match_pts", None), scan_pose=self._known_scan_pose(),
+        )
+        self.start_scan_pts = pts_copy
+        self.waypoint_stack.append(self.start_pose)
+        self.last_logged_x = self.current_x
+        self.last_logged_y = self.current_y
+        self.last_logged_theta = self.current_theta
 
     def cb_reset_episode(self, msg: Bool):
         """Reset inter-trial odometry correction, waypoint stack, and local planner cleanly."""
@@ -2791,13 +1273,29 @@ class RecoveryController(Node):
         self.get_logger().info(">>> Episode state reset via /recovery/reset_episode. <<<")
 
     def cb_odometry(self, msg: Odometry):
+        if hasattr(self, "_odom_seen_ns"):
+            self._odom_seen_ns = self.get_clock().now().nanoseconds
         pos = msg.pose.pose.position
         ori = msg.pose.pose.orientation
-        self.actual_v = float(msg.twist.twist.linear.x)
-        self.actual_w = float(msg.twist.twist.angular.z)
+        # A NaN/inf twist component reads 0.0. It came with a finite pose, so it passed every pose guard and reached
+        # the RL history (one NaN frame made the policy output NaN until it left the 16-frame window) and the ICP
+        # velocity prior (#50 review 3). 0.0, not the last finite value: the other readers (tracker turn-rate gate,
+        # dynamic-hold and legacy alpha gates, head-on closing speed) treated NaN like 0, and a held turn rate kept
+        # them switched while the twist stayed NaN (#50 review 4).
+        v_meas = float(msg.twist.twist.linear.x)
+        w_meas = float(msg.twist.twist.angular.z)
+        self.actual_v = v_meas if math.isfinite(v_meas) else 0.0
+        self.actual_w = w_meas if math.isfinite(w_meas) else 0.0
+        if getattr(self, "cbf_output", None) is not None and math.isfinite(v_meas) and math.isfinite(w_meas):
+            self._odom_rx_ns = self.get_clock().now().nanoseconds
         self.raw_odom_x = pos.x
         self.raw_odom_y = pos.y
         self.raw_odom_theta = quaternion_to_yaw(ori.x, ori.y, ori.z, ori.w)
+        history = getattr(self, "_odom_history", None)
+        last = history[-1] if history else None
+        self._remember_odometry(msg)
+        if getattr(self, "_route_localizer", None) is not None and last is not None and history:
+            self._follow_a_jump(last, history[-1])
 
         # Apply persistent SE(2) scan matching correction transform
         c_c = math.cos(self.corr_th)
@@ -2807,33 +1305,167 @@ class RecoveryController(Node):
         self.current_theta = normalize_angle(self.raw_odom_theta + self.corr_th)
 
         if not self.odom_initialized:
-            pts_copy = self.latest_scan_pts.copy() if self.latest_scan_pts is not None else None
-            self.start_pose = Waypoint(self.current_x, self.current_y, self.current_theta, scan_pts=pts_copy)
-            self.start_scan_pts = pts_copy
-            self.last_logged_x = self.current_x
-            self.last_logged_y = self.current_y
-            self.last_logged_theta = self.current_theta
+            if not self._pose_usable():
+                self.get_logger().warn("Ignoring non-finite or out-of-range initial odometry message.")
+                return
+            self._register_start_pose()
             self.odom_initialized = True
-            # Always ensure initial start pose is at the bottom of the stack
-            self.waypoint_stack.append(self.start_pose)
             self.get_logger().info(f"Start Pose Anchor Registered at ({self.current_x:.3f}, {self.current_y:.3f})")
 
-        # In NORMAL_TELEOP state, log waypoints according to delta thresholds
-        if self.state == SystemState.NORMAL_TELEOP:
+        # In NORMAL_TELEOP state, log waypoints according to delta thresholds. Never an unusable pose: inf passed the
+        # distance test (hypot = inf) and left an (inf, nan) breadcrumb on the LIFO stack for good (#50 review 2).
+        if self.state == SystemState.NORMAL_TELEOP and self._pose_usable():
             delta_dist = math.hypot(self.current_x - self.last_logged_x, self.current_y - self.last_logged_y)
             delta_angle = abs(normalize_angle(self.current_theta - self.last_logged_theta))
+            min_angle_log_dist = min(0.12, 0.5 * float(self.log_dist_th))
 
-            if delta_dist >= self.log_dist_th or delta_angle >= self.log_angle_th:
-                wp = Waypoint(self.current_x, self.current_y, self.current_theta, scan_pts=self.latest_scan_pts)
-                self.waypoint_stack.append(wp)
-                self.last_logged_x = self.current_x
-                self.last_logged_y = self.current_y
+            if delta_dist >= self.log_dist_th or (
+                delta_angle >= self.log_angle_th and delta_dist >= min_angle_log_dist
+            ):
+                # Keep the last safe anchor during short contact maneuvers. Bound the
+                # gap so sustained travel along a wall still records the route.
+                scan_pose = getattr(self, "latest_scan_pose", None)
+                if (scan_pose is not None and self.latest_scan_pts is not None and len(self.latest_scan_pts)
+                        and delta_dist <= 1.5 * self.log_dist_th
+                        and math.hypot(self.current_x - scan_pose[0], self.current_y - scan_pose[1]) < 0.05
+                        and abs(normalize_angle(self.current_theta - scan_pose[2])) < 0.25
+                        and np.min(np.hypot(self.latest_scan_pts[:, 0], self.latest_scan_pts[:, 1])) < 0.15
+                        and self._is_record_los_clear(self.last_logged_x, self.last_logged_y)):
+                    return
+                # Conservative record-time loop-closure pruning: preserve waypoint_stack[0] (start_pose)
+                # and never prune across walls/obstacles.
+                pruned_to_idx = self._prune_teleop_loop_closure(self.current_x, self.current_y)
+                if pruned_to_idx is not None:
+                    self.last_logged_x = self.waypoint_stack[-1].x
+                    self.last_logged_y = self.waypoint_stack[-1].y
+                    self.last_logged_theta = self.current_theta
+                    self.get_logger().info(
+                        f"[ODOM LOGGER] Loop-closure pruned stack to #{len(self.waypoint_stack)} "
+                        f"(idx={pruned_to_idx}) at ({self.current_x:.2f}, {self.current_y:.2f})"
+                    )
+                else:
+                    wp = Waypoint(
+                        self.current_x, self.current_y, self.current_theta, scan_pts=self.latest_scan_pts,
+                        match_pts=getattr(self, "_latest_match_pts", None), scan_pose=self._known_scan_pose(),
+                    )
+                    self.waypoint_stack.append(wp)
+                    self.last_logged_x = self.current_x
+                    self.last_logged_y = self.current_y
+                    self.last_logged_theta = self.current_theta
+                    self.get_logger().info(
+                        f"[ODOM LOGGER] Recorded Waypoint #{len(self.waypoint_stack)}: "
+                        f"x={self.current_x:.2f}, y={self.current_y:.2f}, th={math.degrees(self.current_theta):.1f}° "
+                        f"(Scan Points: {len(self.latest_scan_pts) if self.latest_scan_pts is not None else 0})"
+                    )
+            elif delta_angle >= self.log_angle_th:
+                # Pure in-place rotation: advance last_logged_theta only so waypoint_stack[-1].theta
+                # remains consistent with its captured scan_pts for ICP scan matching.
                 self.last_logged_theta = self.current_theta
-                self.get_logger().info(
-                    f"[ODOM LOGGER] Recorded Waypoint #{len(self.waypoint_stack)}: "
-                    f"x={self.current_x:.2f}, y={self.current_y:.2f}, th={math.degrees(self.current_theta):.1f}° "
-                    f"(Scan Points: {len(self.latest_scan_pts) if self.latest_scan_pts is not None else 0})"
+
+    def _is_record_los_clear(self, target_x: float, target_y: float) -> bool:
+        """Fail-closed line-of-sight check to a candidate loop-closure waypoint using grid and/or LiDAR."""
+        dx = float(target_x) - float(self.current_x)
+        dy = float(target_y) - float(self.current_y)
+        dist = math.hypot(dx, dy)
+
+        lp = getattr(self, "local_planner", None)
+        has_grid = lp is not None and getattr(lp.grid, "initialized", False)
+        scan_pts = getattr(self, "latest_scan_pts", None)
+        has_scan = scan_pts is not None and len(scan_pts) > 0
+        scan_pose = getattr(self, "latest_scan_pose", None)
+        if has_scan and scan_pose is not None:
+            if math.hypot(
+                float(scan_pose[0]) - float(self.current_x), float(scan_pose[1]) - float(self.current_y)
+            ) > 0.15:
+                has_scan = False
+            elif len(scan_pose) >= 3 and abs(normalize_angle(float(scan_pose[2]) - float(self.current_theta))) > 0.25:
+                has_scan = False
+
+        # Fail-closed when neither occupancy grid nor LiDAR scan evidence is available
+        if not has_grid and not has_scan:
+            return False
+
+        # 1. Local occupancy grid check: reject if segment exits bounds or any cell/8-neighbor has occ >= 0.35
+        grid_observed = has_grid
+        if has_grid and lp is not None:
+            grid = lp.grid
+            steps = max(3, int(math.ceil(dist / max(0.02, 0.5 * grid.res))))
+            for s in range(1, steps + 1):
+                t = s / float(steps)
+                ix, iy = grid.world_to_grid(self.current_x + t * dx, self.current_y + t * dy)
+                if not grid.in_bounds(ix, iy):
+                    return False
+                grid_observed = grid_observed and grid.observed_free[ix, iy] > 0.25
+                for di in (-1, 0, 1):
+                    for dj in (-1, 0, 1):
+                        nx, ny = ix + di, iy + dj
+                        if not grid.in_bounds(nx, ny):
+                            return False
+                        if float(grid.occ[nx, ny]) >= 0.35:
+                            return False
+
+        # 2. Current LiDAR scan check in robot frame along bearing to target
+        if has_scan:
+            pts = np.asarray(scan_pts, dtype=np.float32)
+            bearing = normalize_angle(math.atan2(dy, dx) - float(self.current_theta))
+            angs = np.arctan2(pts[:, 1], pts[:, 0])
+            ang_diff = np.abs(normalize_angles(angs - bearing))
+            in_cone = ang_diff <= math.radians(12.0)
+            if np.any(in_cone):
+                r_cone = np.hypot(pts[in_cone, 0], pts[in_cone, 1])
+                if float(np.min(r_cone)) < (dist - 0.02):
+                    return False
+            elif not grid_observed:
+                # Neither mapped free space nor a hit in the cone: require an open raw ray.
+                raw_ranges = getattr(self, "latest_raw_ranges", None)
+                if raw_ranges is None or len(raw_ranges) == 0:
+                    return False
+                n_r = len(raw_ranges)
+                a_min = float(getattr(self, "latest_scan_angle_min", 0.0))
+                a_inc_raw = getattr(self, "latest_scan_angle_increment", None)
+                a_inc = (
+                    float(a_inc_raw) if a_inc_raw is not None and float(a_inc_raw) != 0.0
+                    else 2.0 * math.pi / float(max(1, n_r))
                 )
+                r_arr = np.asarray(raw_ranges, dtype=np.float32)
+                r_angs = a_min + np.arange(n_r, dtype=np.float32) * a_inc
+                cone_raw = np.abs(normalize_angles(r_angs - bearing)) <= math.radians(12.0)
+                if not np.any(cone_raw):
+                    return False
+                rc_vals = r_arr[cone_raw]
+                # Require at least one confirmed open/far ray (inf or > dist) and no close obstacle return
+                close_hit = np.isfinite(rc_vals) & (rc_vals > 0.0) & (rc_vals < (dist - 0.02))
+                open_ray = np.isposinf(rc_vals) | (np.isfinite(rc_vals) & (rc_vals >= dist))
+                if np.any(close_hit) or not np.any(open_ray):
+                    return False
+
+        return bool(has_scan or grid_observed)
+
+    def _prune_teleop_loop_closure(
+        self,
+        rx: float,
+        ry: float,
+        loop_radius_m: float = 0.35,
+        min_loop_len: int = 3,
+    ) -> Optional[int]:
+        """Prune tangled teleop loops when returning near an earlier visible waypoint; never pops index 0."""
+        n_stack = len(self.waypoint_stack)
+        # An immediate out-and-back may have only one intervening breadcrumb.
+        if n_stack >= 2:
+            previous = self.waypoint_stack[-2]
+            if previous.distance_to(rx, ry) < 0.10 and self._is_record_los_clear(previous.x, previous.y):
+                self.waypoint_stack.pop()
+                return n_stack - 2
+        if n_stack <= min_loop_len:
+            return None
+        search_end = n_stack - min_loop_len
+        for idx in range(search_end):
+            wp = self.waypoint_stack[idx]
+            if wp.distance_to(rx, ry) <= loop_radius_m and self._is_record_los_clear(wp.x, wp.y):
+                while len(self.waypoint_stack) - 1 > idx:
+                    self.waypoint_stack.pop()
+                return idx
+        return None
 
     def cb_heartbeat(self, msg: Header):
         self.last_heartbeat_time = self.get_clock().now()
@@ -2844,7 +1476,7 @@ class RecoveryController(Node):
     def cb_gas(self, msg: Float32):
         self.current_gas_level = float(msg.data)
         self.last_gas_time = self.get_clock().now()
-        if self.current_gas_level >= self.gas_threshold and self.odom_initialized:
+        if self.current_gas_level >= self.gas_threshold and self.odom_initialized and self._pose_usable():
             self.semantic_cache.record_local_gas_hazard(
                 x=self.current_x,
                 y=self.current_y,
@@ -2852,12 +1484,22 @@ class RecoveryController(Node):
             )
 
     @staticmethod
-    def _despike_lidar_ranges(ranges: np.ndarray) -> np.ndarray:
+    def _despike_lidar_ranges(
+        ranges: np.ndarray,
+        prev_ranges: Optional[np.ndarray] = None,
+        dt_s: Optional[float] = None,
+    ) -> np.ndarray:
         """
         Phase 2-B Layer-0 Spatio-Temporal Angular-Cluster Continuity Filter:
         Removes isolated 1-2 ray airborne smoke/dust backscatter spikes (< 2.2m)
         that lack spatial support (< 3 agreeing rays within +/-3 deg window),
         while preserving solid obstacles and ultra-close positive returns (0 < r < 0.10 -> 0.12).
+
+        With a previous raw scan (prev_ranges) and a valid dt_s in (0, DESPIKE_MAX_SCAN_DT_S], a candidate spike
+        below DESPIKE_PROTECT_RANGE_M whose +/-3 deg window holds a previous-scan return within
+        DESPIKE_TEMPORAL_SUPPORT_TOL_M is preserved: a thin obstacle seen on consecutive scans (chair leg,
+        backpack) survives, while a single-frame spike without previous support is still replaced by the
+        background percentile. Without prev_ranges the output is bit-identical to the spatial-only filter.
         """
         n = len(ranges)
         if n < 7:
@@ -2869,15 +1511,149 @@ class RecoveryController(Node):
             np.where(pos_close, 0.12, 3.5),
         ).astype(np.float32)
         # Build 7-ray circular neighborhood matrix (7, N)
-        neighbors = np.stack([np.roll(clean, shift) for shift in range(-3, 4)], axis=0)
+        # Row k is np.roll(clean, k - 3), sliced from a copy padded with the 3 rays from the other end on each side:
+        # np.roll took about half of this filter's time.
+        padded = np.concatenate((clean[-3:], clean, clean[:3]))
+        neighbors = np.stack([padded[3 - shift:3 - shift + n] for shift in range(-3, 4)], axis=0)
         close_count = np.sum(np.abs(neighbors - clean[None, :]) < 0.24, axis=0)
         spike_mask = (clean < 2.20) & (close_count < 3) & (~pos_close) & np.isfinite(ranges) & (ranges > 0.0)
+        if (
+            prev_ranges is not None
+            and len(prev_ranges) == n
+            and dt_s is not None
+            and 0.0 < dt_s <= DESPIKE_MAX_SCAN_DT_S
+        ):
+            # Temporal support: the same ray's previous-scan return inside the wrapped +/-3 ray window.
+            prev_pos = np.isfinite(prev_ranges) & (prev_ranges > 0.0)
+            prev_filled = np.where(prev_pos, prev_ranges, np.inf).astype(np.float32)
+            ppadded = np.concatenate((prev_filled[-3:], prev_filled, prev_filled[:3]))
+            prev_win = np.stack([ppadded[3 - shift:3 - shift + n] for shift in range(-3, 4)], axis=0)
+            temporal_support = np.min(np.abs(prev_win - ranges[None, :]), axis=0) <= DESPIKE_TEMPORAL_SUPPORT_TOL_M
+            temporal_keep = (
+                temporal_support
+                & (ranges < DESPIKE_PROTECT_RANGE_M)
+                & np.isfinite(ranges)
+                & (ranges > 0.0)
+            )
+            spike_mask &= ~temporal_keep
         if np.any(spike_mask):
             bg_val = np.percentile(neighbors, 75, axis=0).astype(np.float32)
             out = ranges.copy()
             out[spike_mask] = bg_val[spike_mask]
             return out
         return ranges
+
+    def _scan_stamp_seconds(self, msg: LaserScan) -> Optional[float]:
+        """Scan stamp in seconds: header stamp first, wall clock fallback, None when neither is available."""
+        stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
+        if stamp is not None and (int(getattr(stamp, 'sec', 0)) != 0 or int(getattr(stamp, 'nanosec', 0)) != 0):
+            return float(stamp.sec) + float(stamp.nanosec) * 1e-9
+        try:
+            return self.get_clock().now().nanoseconds * 1e-9
+        except Exception:
+            return None
+
+    def _follow_a_jump(self, last: Tuple[float, float, float, float], now: Tuple[float, float, float, float]) -> None:
+        """An odometry node that started again counts from zero, and an encoder can jump by metres. The robot is where
+        it was: the correction takes the jump, before a waypoint or a command can use the pose."""
+        loc = self._route_localizer
+        assert loc is not None
+        if not loc.jumped(last[1:], now[1:], max(now[0] - last[0], 0.0)):
+            return
+        c, s = math.cos(self.corr_th), math.sin(self.corr_th)
+        x, y = self.corr_x + last[1] * c - last[2] * s, self.corr_y + last[1] * s + last[2] * c
+        th = normalize_angle(last[3] + self.corr_th)
+        self.corr_th = normalize_angle(th - now[3])
+        c, s = math.cos(self.corr_th), math.sin(self.corr_th)
+        self.corr_x, self.corr_y = x - (now[1] * c - now[2] * s), y - (now[1] * s + now[2] * c)
+        if self.state == SystemState.INIT:
+            # A heartbeat can enable teleop before the next scan gets to clear this pre-mission jump.
+            loc.start_from(now[1:], (x, y, th), now[0])
+        else:
+            loc.rebase(last[1:], now[1:])
+        self._odom_history.clear()      # nothing may be interpolated across the jump
+        self._odom_history.append(now)
+        self.get_logger().warn(
+            f"[ROUTE] The odometry jumped from ({last[1]:.2f}, {last[2]:.2f}, {math.degrees(last[3]):.0f} deg) to "
+            f"({now[1]:.2f}, {now[2]:.2f}, {math.degrees(now[3]):.0f} deg); the robot stays where it was."
+        )
+
+    def _remember_odometry(self, msg: Odometry) -> None:
+        """Keep the last odometry poses with their stamps, for _beam_rays()."""
+        history = getattr(self, "_odom_history", None)
+        stamp = getattr(getattr(msg, "header", None), "stamp", None)
+        pose = (self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta)
+        if history is None or stamp is None or not all(math.isfinite(q) for q in pose):
+            return
+        t = float(stamp.sec) + float(stamp.nanosec) * 1e-9
+        if history and t < history[-1][0]:      # a clock that started again: another drive, maybe another origin
+            history.clear()
+        elif history and t == history[-1][0]:
+            history.pop()
+        history.append((t, *pose))
+
+    def _beam_rays(self, angles: np.ndarray, stamp_s: Optional[float], beam_s: float) -> Tuple[Any, Any, Any]:
+        """Direction and origin (angle, x, y) of every beam, in base_link at the last odometry, as latest_scan_pose.
+
+        The LDS-01 takes 0.2 s for a turn, 6 deg of the robot's own turning at 0.55 rad/s. Its driver reads the whole
+        turn, stamps it after that, and fills ranges from the last element to the first: beam k was taken
+        k * time_increment BEFORE the stamp, the reverse of the definition of LaserScan. On the real robot this order
+        brought the heading of a match from 2.4 to 0.6 deg rms while turning; the defined order made it 4.2 (#140).
+        Simulated scans are taken at once (time_increment 0): their beams start at one point, given as two numbers. The
+        same goes for a scan that the odometry does not cover.
+        """
+        x0 = float(getattr(self, "pre_disconnect_scan_offset_x_m", DEFAULT_LIDAR_OFFSET_X))
+        y0 = float(getattr(self, "lidar_offset_y_m", 0.0))
+        yaw = float(getattr(self, "lidar_yaw_rad", 0.0))
+        fixed = (angles + np.float32(yaw) if yaw else angles, x0, y0)
+        history = getattr(self, "_odom_history", None)
+        if not getattr(self, "enable_lds01_scan_deskew", False) or not history or stamp_s is None:
+            return fixed
+        if not (0.0 < beam_s <= 0.01):
+            return fixed
+        when = stamp_s - np.arange(len(angles)) * beam_s
+        rows = np.array(history)
+        t = rows[max(0, int(np.searchsorted(rows[:, 0], when.min(), side="right")) - 1):, 0]
+        x, y, th = rows[-len(t):, 1:].T
+        if len(t) < 2 or t[0] > when.min() or when.max() - t[-1] > 0.15 or np.diff(t).max() > 0.15:
+            return fixed
+        th, dt = np.unwrap(th), np.diff(t)
+        if (np.hypot(np.diff(x), np.diff(y)) > 1.0 * dt).any() or (np.abs(np.diff(th)) > 5.0 * dt).any():
+            return fixed        # faster than this robot can be: the odometry was set anew or is wrong
+        ahead = np.maximum(0.0, when - t[-1]) / dt[-1]      # beams after the last odometry: same motion on
+        bx, by, bth = (np.interp(when, t, q) + ahead * (q[-1] - q[-2]) for q in (x, y, th))
+        dx = bx + np.cos(bth) * x0 - np.sin(bth) * y0 - x[-1]
+        dy = by + np.sin(bth) * x0 + np.cos(bth) * y0 - y[-1]
+        c, s = math.cos(th[-1]), math.sin(th[-1])
+        return angles + yaw + bth - th[-1], c * dx + s * dy, -s * dx + c * dy
+
+    @staticmethod
+    def _ray_points(ranges: np.ndarray, rays: Tuple[Any, Any, Any], beams: np.ndarray) -> np.ndarray:
+        """Where the given beams ended, in the frame of rays."""
+        angle, x, y = rays[0][beams], *(q[beams] if isinstance(q, np.ndarray) else q for q in rays[1:])
+        return np.column_stack((ranges[beams] * np.cos(angle) + x, ranges[beams] * np.sin(angle) + y))
+
+    def _map_scan(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Tuple[float, float]]:
+        """The latest scan for the grid map, in base_link as it stands now: points, directions of all beams, the LiDAR.
+
+        The map is drawn at every tick and a scan is up to 0.2 s old then. Put at the pose of the tick as if it had just
+        been taken, every third wall point was more than two cells off while the real robot turned (#141).
+        """
+        pts, rays = getattr(self, "_latest_map_pts", None), getattr(self, "_latest_rays", None)
+        pose = self._known_scan_pose()
+        if rays is None:
+            return self.latest_scan_pts, None, (0.0, 0.0)
+        if pose is None:
+            return None, None, (0.0, 0.0)
+        turned = normalize_angle(pose[2] - self.current_theta)
+        dx, dy = pose[0] - self.current_x, pose[1] - self.current_y
+        c0, s0, c, s = math.cos(self.current_theta), math.sin(self.current_theta), math.cos(turned), math.sin(turned)
+        mx, my = c0 * dx + s0 * dy, -s0 * dx + c0 * dy
+        x0, y0 = float(np.mean(rays[1])), float(np.mean(rays[2]))       # it moves by 4 cm at the most during a turn
+        lidar = (mx + c * x0 - s * y0, my + s * x0 + c * y0)
+        if pts is not None:
+            pts = np.column_stack((mx + c * pts[:, 0] - s * pts[:, 1], my + s * pts[:, 0] + c * pts[:, 1]))
+        return pts, rays[0] + turned, lidar
 
     def cb_scan(self, msg: LaserScan):
         """
@@ -2888,7 +1664,24 @@ class RecoveryController(Node):
             return
 
         ranges = np.array(msg.ranges, dtype=np.float32)
+        # REP 117 (#57): a finite return beyond range_max is out of range, the same as no return within range, which
+        # Gazebo sends as +inf. The LDS-01 driver passes such readings unclamped (up to 65.535 m). 0.0 (the LDS-01's no
+        # return) and returns below range_min stay: the masks below and the policies keep them as a dropout and as an
+        # ultra-close obstacle on purpose. Only the tracker reads them otherwise (_free_space_ranges). The
+        # smoke model below lands on the same rays with the same values either way.
+        limits = scan_range_limits(msg)
+        if limits is not None:
+            ranges[ranges > np.float32(limits[1])] = np.inf
         self._scan_tick_seq += 1
+
+        # Spatio-temporal despike support: snapshot the pre-smoke raw scan plus the stamp for the next cb_scan.
+        # The smoke simulation below fabricates transient single-tick spikes; a pre-smoke snapshot leaves them
+        # temporally unsupported, so they are still despiked exactly as before this filter gained temporal support.
+        stamp_s = self._scan_stamp_seconds(msg)
+        prev_despike_scan = None
+        if self.enable_lidar_despike:
+            prev_despike_scan = self._prev_despike_scan
+            self._prev_despike_scan = (ranges.copy(), stamp_s)
 
         # Simulate fire-smoke / airborne dust LiDAR backscatter & dropout during emergency return
         if (
@@ -2911,7 +1704,13 @@ class RecoveryController(Node):
 
         if self.enable_lidar_despike:
             raw_pre_despike = ranges
-            ranges = self._despike_lidar_ranges(ranges)
+            prev_ranges = None
+            dt_s = None
+            if prev_despike_scan is not None and stamp_s is not None:
+                prev_ranges, prev_stamp_s = prev_despike_scan
+                if prev_stamp_s is not None:
+                    dt_s = stamp_s - prev_stamp_s
+            ranges = self._despike_lidar_ranges(ranges, prev_ranges=prev_ranges, dt_s=dt_s)
             diff_mask = np.isfinite(raw_pre_despike) & (raw_pre_despike > 0.0) & (
                 (~np.isfinite(ranges)) | (np.abs(ranges - raw_pre_despike) > 1e-3)
             )
@@ -2920,19 +1719,37 @@ class RecoveryController(Node):
             self.latest_scan_spike_ratio = 0.0
 
         self.latest_raw_ranges = list(ranges)
-        if self.odom_initialized:
-            self.latest_scan_pose = (self.current_x, self.current_y, self.current_theta)
-        stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
-        if stamp is not None and (int(getattr(stamp, 'sec', 0)) != 0 or int(getattr(stamp, 'nanosec', 0)) != 0):
-            self.latest_scan_stamp_sec = float(stamp.sec) + float(stamp.nanosec) * 1e-9
-        else:
-            try:
-                self.latest_scan_stamp_sec = self.get_clock().now().nanoseconds * 1e-9
-            except Exception:
-                self.latest_scan_stamp_sec = None
+        beam_s = float(getattr(msg, "time_increment", 0.0))
+        in_turn = getattr(self, "enable_lds01_scan_deskew", False) and 0.0 < beam_s <= 0.01
+        self._latest_beam_s = beam_s if in_turn else 0.0
+        # Never the pose of an earlier scan. While the odometry is out the scan is from nowhere: NaN, which the tracker
+        # counts as a missed scan (#50) and _known_scan_pose() refuses.
+        self.latest_scan_pose = (
+            None if not self.odom_initialized
+            else (math.nan, math.nan, math.nan) if self._odometry_is_old()
+            else (self.current_x, self.current_y, self.current_theta)
+        )
+        self.latest_scan_stamp_sec = stamp_s
+        self.latest_scan_time_s = float(getattr(msg, 'scan_time', 0.0))
         self.latest_scan_angle_min = float(getattr(msg, 'angle_min', 0.0))
         ang_inc = float(getattr(msg, 'angle_increment', 0.0))
-        self.latest_scan_angle_increment = ang_inc if ang_inc != 0.0 else None
+        if len(ranges) >= 2 and ang_inc == 0.0:
+            self.latest_scan_angle_increment = 0.0
+        else:
+            self.latest_scan_angle_increment = ang_inc if ang_inc != 0.0 else None
+        if not self._scan_angles_finite():
+            # Keep the unusable angle metadata: the CBF fails safe to (0, 0), and control_loop() stops every
+            # backtracking path and skips the RL warm-up (_scan_angles_finite) until the next valid scan. The flags
+            # keep any other reader conservative (#50, #58).
+            self.latest_scan_pts = None
+            self._latest_scan_pts_sensor = None
+            self._latest_match_pts = None
+            self._latest_map_pts = None
+            self._latest_rays = None
+            self._sparse_scan_pts = None
+            self.obstacle_detected = True
+            self.td3_obstacle_detected = True
+            return
         angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment
 
         # Preserve positive ultra-close returns (0 < r < lidar_min_dist -> lidar_min_dist) while excluding 0.0 dropouts
@@ -2943,15 +1760,15 @@ class RecoveryController(Node):
         )
 
         # 1. Forward obstacle check
-        norm_angles = np.array([normalize_angle(a) for a in angles], dtype=np.float32)
-        fwd_mask = (np.abs(norm_angles) <= self.lidar_fov) & \
-                   (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.lidar_danger_dist) & \
-                   np.isfinite(eff_ranges)
+        norm_angles = normalize_angles(angles).astype(np.float32)
+        fwd_mask = ((np.abs(norm_angles) <= self.lidar_fov) &
+                    (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.lidar_danger_dist) &
+                    np.isfinite(eff_ranges))
         self.obstacle_detected = bool(np.any(fwd_mask))
 
-        td3_mask = (np.abs(norm_angles) <= self.lidar_fov) & \
-                   (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.td3_clearance_dist) & \
-                   np.isfinite(eff_ranges)
+        td3_mask = ((np.abs(norm_angles) <= self.lidar_fov) &
+                    (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= self.td3_clearance_dist) &
+                    np.isfinite(eff_ranges))
         self.td3_obstacle_detected = bool(np.any(td3_mask))
 
         # 2. Extract 2D Cartesian scan points (downsample step=2 for fast ~180 points)
@@ -2959,11 +1776,40 @@ class RecoveryController(Node):
         sub_angles = norm_angles[::2]
         valid_mask = (sub_ranges >= self.lidar_min_dist) & (sub_ranges <= 3.5) & np.isfinite(sub_ranges)
 
-        if np.sum(valid_mask) >= 20:
+        # Where the beams end, for the map and the tracker. Fewer than 20 points are no scan to match or to log, but
+        # one of them may be a chair leg right in front of the robot: every beam counts as an obstacle (#143).
+        full_mask = (eff_ranges >= self.lidar_min_dist) & (eff_ranges <= 3.5) & np.isfinite(eff_ranges)
+        self._scan_is_empty = not np.any(full_mask)
+        dense = int(np.sum(valid_mask)) >= 20
+        seen = 2 * np.flatnonzero(valid_mask) if dense else np.flatnonzero(full_mask)
+        rays = self._beam_rays(norm_angles, stamp_s, float(getattr(msg, "time_increment", 0.0)))
+        self._latest_rays = rays
+        self._latest_map_pts = self._ray_points(eff_ranges, rays, seen) if len(seen) else None
+        self._sparse_scan_pts = (
+            None if dense or not len(seen)
+            else self._ray_points(eff_ranges, (norm_angles, 0.0, 0.0), seen).astype(np.float32)
+        )
+
+        route = getattr(self, "_route_localizer", None)
+        if route is not None and stamp_s is not None:
+            if self.odom_initialized and self._pose_usable() and not self._odometry_is_old():
+                own = np.flatnonzero(full_mask & (ranges >= self.lidar_min_dist))     # not those moved out to it
+                self._localize_on_route(self._ray_points(ranges, rays, own), stamp_s)
+
+        if dense:
             r_valid = sub_ranges[valid_mask]
             a_valid = sub_angles[valid_mask]
-            cur_pts = np.column_stack((r_valid * np.cos(a_valid), r_valid * np.sin(a_valid))).astype(np.float32)
-            if self.enable_lidar_slip_residual and self._prev_slip_scan_pts is not None and self._prev_slip_scan_stamp is not None and self.latest_scan_stamp_sec is not None:
+            cur_pts_sensor = np.column_stack(
+                (r_valid * np.cos(a_valid), r_valid * np.sin(a_valid))
+            ).astype(np.float32)
+            self._latest_scan_pts_sensor = cur_pts_sensor
+            if getattr(self, "apply_lidar_offset_to_return_pipeline", False):
+                cur_pts = cur_pts_sensor.copy()
+                cur_pts[:, 0] += float(getattr(self, "pre_disconnect_scan_offset_x_m", DEFAULT_LIDAR_OFFSET_X))
+            else:
+                cur_pts = cur_pts_sensor
+            if (self.enable_lidar_slip_residual and self._prev_slip_scan_pts is not None
+                    and self._prev_slip_scan_stamp is not None and self.latest_scan_stamp_sec is not None):
                 dt_scan = self.latest_scan_stamp_sec - self._prev_slip_scan_stamp
                 v_s, w_s, is_deg = estimate_scan_velocity_icp(
                     self._prev_slip_scan_pts,
@@ -2977,37 +1823,387 @@ class RecoveryController(Node):
             self._prev_slip_scan_pts = cur_pts.copy()
             self._prev_slip_scan_stamp = self.latest_scan_stamp_sec
             self.latest_scan_pts = cur_pts
+            # Every beam, not the [::2] subset: at half density distant walls lose their surface normals. The corrected
+            # pose is base_link's, so the points must be too: matched in the sensor frame, turning on the spot shifts
+            # the pose by up to twice the offset (#109, #139).
+            full_pts = self._ray_points(eff_ranges, rays, np.flatnonzero(full_mask))
+            self._latest_match_pts = full_pts
 
-            if self.start_scan_pts is None and self.odom_initialized:
+            run_keyframe_icp = (
+                (
+                    self.state == SystemState.NORMAL_TELEOP
+                    and getattr(self, "enable_pre_disconnect_scan_matching", False)
+                )
+                or (
+                    self.state in (
+                        SystemState.BACKTRACKING_ROTATE,
+                        SystemState.BACKTRACKING_TRANSLATE,
+                        SystemState.BACKTRACKING_HYBRID,
+                        SystemState.LOCAL_TD3_AVOIDANCE,
+                        SystemState.OBSTACLE_HOLD,
+                    )
+                    and getattr(self, "enable_return_keyframe_scan_matching", False)
+                )
+            )
+            if (
+                route is None
+                and run_keyframe_icp
+                and self.odom_initialized
+                and self._pose_usable()
+            ):
+                pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+                if pre_corr is None:
+                    pre_corr = KeyframeScanOdometryCorrector()
+                    self._pre_disconnect_corrector = pre_corr
+                old_corr = (self.corr_x, self.corr_y, self.corr_th)
+                if self.state != SystemState.NORMAL_TELEOP and getattr(self, "latest_dynamic_tracks", None):
+                    c_th = math.cos(self.current_theta)
+                    s_th = math.sin(self.current_theta)
+                    static_keep = np.ones(len(full_pts), dtype=bool)
+                    for trk in self.latest_dynamic_tracks:
+                        if getattr(trk, "is_confirmed", False):
+                            tdx = trk.x - self.current_x
+                            tdy = trk.y - self.current_y
+                            tx_r = c_th * tdx + s_th * tdy
+                            ty_r = -s_th * tdx + c_th * tdy
+                            r_mask = float(getattr(trk, "radius", 0.2)) + 0.20
+                            dist_sq = (full_pts[:, 0] - tx_r) ** 2 + (full_pts[:, 1] - ty_r) ** 2
+                            static_keep &= dist_sq > (r_mask * r_mask)
+                    full_pts = full_pts[static_keep]        # too few left: update() leaves the pose alone
+                ex, ey, eth, updated = pre_corr.update(
+                    self.raw_odom_x,
+                    self.raw_odom_y,
+                    self.raw_odom_theta,
+                    full_pts,
+                    spike_ratio=float(getattr(self, "latest_scan_spike_ratio", 0.0)),
+                )
+                if updated:
+                    self.corr_x = pre_corr.corr_x
+                    self.corr_y = pre_corr.corr_y
+                    self.corr_th = pre_corr.corr_th
+                    self.current_x = ex
+                    self.current_y = ey
+                    self.current_theta = eth
+                    self.latest_scan_pose = (ex, ey, eth)
+                    new_corr = (self.corr_x, self.corr_y, self.corr_th)
+                    tracker = getattr(self, "dynamic_tracker", None)
+                    if tracker is not None:
+                        tracker.sync_icp_correction(old_corr, new_corr)
+                    shield = getattr(self, "cbf_shield", None)
+                    if shield is not None:
+                        shield.sync_icp_correction(old_corr, new_corr)
+                    sem_cache = getattr(self, "semantic_cache", None)
+                    if sem_cache is not None:
+                        sem_cache.sync_icp_correction(old_corr, new_corr)
+                    lp = getattr(self, "local_planner", None)
+                    if lp is not None and hasattr(lp, "sync_icp_correction"):
+                        lp.sync_icp_correction(old_corr, new_corr)
+                    cross_sched = getattr(self, "crossing_scheduler", None)
+                    if cross_sched is not None and hasattr(cross_sched, "sync_icp_correction"):
+                        cross_sched.sync_icp_correction(old_corr, new_corr)
+                    self.scan_match_count = getattr(self, "scan_match_count", 0) + 1
+
+            # The start is matched against the first scan with a known pose. One that came before the first odometry has
+            # none, and may even show the place the robot was put away from: it only fills in until the next scan.
+            start, seen_from = getattr(self, "start_pose", None), self._known_scan_pose()
+            if self.odom_initialized and (
+                self.start_scan_pts is None
+                or (start is not None and start.scan_pose is None and seen_from is not None)
+            ):
                 self.start_scan_pts = self.latest_scan_pts.copy()
-                if self.start_pose is not None and self.start_pose.scan_pts is None:
-                    self.start_pose.scan_pts = self.start_scan_pts
+                if start is not None and (start.scan_pts is None or start.scan_pose is None):
+                    start.scan_pts = self.start_scan_pts
+                    start.match_pts = self._latest_match_pts
+                    start.scan_pose = seen_from
         else:
             # Invalidate stale scan points so old scans never stamp ghost obstacles at a new pose
             self.latest_scan_pts = None
+            self._latest_scan_pts_sensor = None
+            self._latest_match_pts = None
+
+    def _localize_on_route(self, pts: np.ndarray, stamp_s: float) -> None:
+        """Phase 5: this scan against those of the way out. The pose then follows the odometry until the next scan."""
+        loc = self._route_localizer
+        assert loc is not None
+        raw = (self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta)
+        before = (self.current_x, self.current_y, self.current_theta)
+        if loc.raw is None or self.state == SystemState.INIT:       # the way begins when the robot may be driven
+            loc.start_from(raw, before, stamp_s)
+            if self.state == SystemState.INIT:
+                return
+        # What moves is no landmark
+        c, s = math.cos(before[2]), math.sin(before[2])
+        for trk in getattr(self, "latest_dynamic_tracks", None) or ():
+            if getattr(trk, "is_confirmed", False):
+                dx, dy = trk.x - before[0], trk.y - before[1]
+                off = np.hypot(pts[:, 0] - (c * dx + s * dy), pts[:, 1] - (-s * dx + c * dy))
+                pts = pts[off > float(getattr(trk, "radius", 0.2)) + 0.20]
+        old_corr = (self.corr_x, self.corr_y, self.corr_th)
+        doubtful = loc.doubtful
+        used = loc.update(stamp_s, raw, pts, self.state == SystemState.NORMAL_TELEOP)
+        x, y, th = loc.pose
+        self.corr_th = normalize_angle(th - raw[2])
+        c, s = math.cos(self.corr_th), math.sin(self.corr_th)
+        self.corr_x, self.corr_y = x - (raw[0] * c - raw[1] * s), y - (raw[0] * s + raw[1] * c)
+        self.current_x, self.current_y, self.current_theta = x, y, th
+        self.latest_scan_pose = (x, y, th)
+        self._forget_doubtful_waypoints(doubtful)
+        # Tracks, and what the shield remembers in its blind spots, are where the robot saw them, so they move with its
+        # pose, however little. Objects of the semantic map were put on the route when they were seen, and stay there.
+        # The map follows only when the robot turns out to be somewhere else, by half a cell or more anywhere in view:
+        # what it holds was put where it belongs as long as the pose was right.
+        new_corr = (self.corr_x, self.corr_y, self.corr_th)
+        moved = math.hypot(x - before[0], y - before[1]) + 3.5 * abs(normalize_angle(th - before[2]))
+        parts = ["dynamic_tracker", "cbf_shield", "crossing_scheduler"]
+        if moved >= 0.5 * float(getattr(self, "local_grid_res_m", 0.05)):
+            parts.append("local_planner")
+        for part in parts:
+            obj = getattr(self, part, None)
+            if obj is not None and hasattr(obj, "sync_icp_correction"):
+                obj.sync_icp_correction(old_corr, new_corr)
+        self.scan_match_count += int(used)
+        if loc.misses == 3 or self.scan_match_count % 50 == 1:
+            m = loc.last
+            self.get_logger().info(
+                f"[ROUTE] pose=({x:.2f}, {y:.2f}, {math.degrees(th):.1f} deg) anchors={len(loc.anchors)} "
+                + (f"share={m.share:.2f} rms={m.rms * 1000:.0f} mm " if m is not None else f"{loc.reason} ")
+                + f"misses={loc.misses} gyro={loc.x[3] * 100:+.2f} % wheels={loc.x[4] * 100:+.2f} %"
+            )
+
+    def _forget_doubtful_waypoints(self, before: Optional[int]) -> None:
+        """Breadcrumbs of wheels that spun on the spot lead nowhere: they go together with the anchors taken there."""
+        loc = self._route_localizer
+        assert loc is not None
+        if before is None and loc.doubtful is not None:
+            self._doubtful_from = len(self.waypoint_stack)
+        elif before is not None and loc.doubtful is None:
+            if self._doubtful_from is not None and len(loc.anchors) <= before:
+                while len(self.waypoint_stack) > max(1, self._doubtful_from):
+                    self.waypoint_stack.pop()
+                if self.waypoint_stack:
+                    top = self.waypoint_stack[-1]
+                    self.last_logged_x, self.last_logged_y, self.last_logged_theta = top.x, top.y, top.theta
+            self._doubtful_from = None
+
+    def _home_unconfirmed(self) -> bool:
+        loc = getattr(self, "_route_localizer", None)
+        return loc is not None and not loc.sure_of_home and self.start_pose is not None and (
+            self.start_pose.distance_to(self.current_x, self.current_y) <= self.wp_reach_radius
+        )
+
+    def _home_reached(self, dist: float) -> bool:
+        """At the start? Anywhere within the arrival radius, or with the route localizer as near as the robot gets: at
+        2 cm, or within 10 cm when it moves away again or has come no nearer for 1.5 s."""
+        route = getattr(self, "_route_localizer", None)
+        if route is None or dist > self.wp_reach_radius:
+            if dist > 2.0 * self.wp_reach_radius:
+                self._home_best, self._home_back, self._home_still = math.inf, 0, 0
+            return dist <= self.wp_reach_radius
+        if not route.sure_of_home:      # by guesswork at the start is not at the start
+            return False
+        if dist <= 0.02:
+            return True
+        self._home_back = self._home_back + 1 if dist > self._home_best + 0.015 else 0
+        self._home_still = 0 if dist < self._home_best - 0.005 else self._home_still + 1
+        self._home_best = min(self._home_best, dist)
+        near = min(self.wp_reach_radius, 0.10)
+        return (self._home_best <= near and self._home_back >= 2) or (dist <= near and self._home_still >= 15)
 
     def cb_remote_teleop(self, msg: Twist):
         # Forward remote teleop to robot motors ONLY in normal teleop mode
         if self.state == SystemState.NORMAL_TELEOP:
-            self.last_cmd_v = float(msg.linear.x)
-            self.last_cmd_w = float(msg.angular.z)
-            self.pub_cmd_vel.publish(msg)
+            v = float(msg.linear.x)
+            w = float(msg.angular.z)
+            other_finite = (
+                math.isfinite(float(getattr(msg.linear, 'y', 0.0)))
+                and math.isfinite(float(getattr(msg.linear, 'z', 0.0)))
+                and math.isfinite(float(getattr(msg.angular, 'x', 0.0)))
+                and math.isfinite(float(getattr(msg.angular, 'y', 0.0)))
+            )
+            if not (math.isfinite(v) and math.isfinite(w) and other_finite):
+                self.last_cmd_v = 0.0
+                self.last_cmd_w = 0.0
+                self.pub_cmd_vel.publish(Twist())
+                return
+            self.last_cmd_v = v
+            self.last_cmd_w = w
+            try:
+                rx_sec = self.get_clock().now().nanoseconds * 1e-9
+            except Exception:
+                rx_sec = None
+            if rx_sec is not None:
+                self._last_teleop_rx_sec = rx_sec
+                self._last_teleop_nonzero = (abs(v) > 1e-4 or abs(w) > 1e-4)
+            self.publish_cmd_vel_safe(msg)
 
     def cb_dock_complete(self, msg: Bool):
-        if msg.data:
-            self.aruco_docking_complete = True
-            self.state = SystemState.MISSION_COMPLETE
-            self.stop_robot()
-            self.get_logger().info(">>> ArUco Precision Docking Verified Complete! Mission Success. <<<")
+        if not msg.data:
+            return
+        if self.state not in (SystemState.ARUCO_DOCKING, SystemState.HANDOVER_TO_ARUCO):
+            self.get_logger().info(
+                f"Ignoring stale /aruco/dock_complete while in state {self.state}."
+            )
+            return
+        loc = getattr(self, "_route_localizer", None)
+        if loc is not None:
+            # aruco_docking publishes True both on convergence and when its marker search expires.
+            # The handover perimeter is wider than the arrival radius, so True alone cannot finish the return.
+            now = self.get_clock().now().nanoseconds * 1e-9
+            if (self.state != SystemState.ARUCO_DOCKING or not loc.sure_of_home or not self._pose_usable()
+                    or loc.time is None or now - loc.time > SCAN_STALE_TIMEOUT_S or self.start_pose is None
+                    or self.start_pose.distance_to(self.current_x, self.current_y) > self.wp_reach_radius):
+                self.stop_robot()
+                return
+        self.aruco_docking_complete = True
+        self.state = SystemState.MISSION_COMPLETE
+        self.stop_robot()
+        self.get_logger().info(">>> Mission complete after docking signal. <<<" if loc is not None else
+                               ">>> ArUco Precision Docking Verified Complete! Mission Success. <<<")
 
     # -----------------------------------------------------------------------------
     # State Machine and Control Logic
     # -----------------------------------------------------------------------------
+    def _pose_usable(self) -> bool:
+        """False while the pose is NaN/inf or farther than _POSE_ABS_LIMIT_M from the odometry origin (abs() of NaN or
+        inf fails the bound too), or no /odom has come for ODOM_STALE_TIMEOUT_S: nothing may act on it or record it
+        until /odom is sane again. On an old pose the robot drove on for as long as the scans came (#145)."""
+        return (
+            not self._odometry_is_old()
+            and abs(float(self.current_x)) <= _POSE_ABS_LIMIT_M
+            and abs(float(self.current_y)) <= _POSE_ABS_LIMIT_M
+            and math.isfinite(float(self.current_theta))
+        )
+
+    def _odometry_is_old(self) -> bool:
+        """True, with a warning, once /odom has stopped coming. The clock is the node's own, not the stamps."""
+        seen_ns = getattr(self, "_odom_seen_ns", 0)
+        if not seen_ns:
+            return False
+        age_s = (self.get_clock().now().nanoseconds - seen_ns) * 1e-9
+        if age_s <= ODOM_STALE_TIMEOUT_S:
+            return False
+        self.get_logger().warn(
+            f"ODOM_STALE: no /odom for {age_s:.2f}s (> {ODOM_STALE_TIMEOUT_S}s); stopped using the pose.",
+            throttle_duration_sec=1.0,
+        )
+        return True
+
+    def _scan_angles_finite(self) -> bool:
+        """False while the latest /scan has non-finite, float32-overflowing, or zero-increment multi-ray angle
+        metadata. cb_scan() keeps that metadata so the CBF fails safe, but the scan's ranges then have no bearings,
+        and nothing may place them until the next valid scan (#50, #58, #63)."""
+        a_min = float(self.latest_scan_angle_min)
+        inc = self.latest_scan_angle_increment
+        if not math.isfinite(a_min):
+            return False
+        raw_ranges = getattr(self, "latest_raw_ranges", None)
+        n_rays = len(raw_ranges) if raw_ranges else 0
+        if inc is None:
+            return scan_angles_finite_f32(max(1, n_rays), a_min, None)
+        inc_f = float(inc)
+        if not math.isfinite(inc_f):
+            return False
+        if n_rays > 1:
+            span = float(n_rays - 1) * inc_f
+            if not (math.isfinite(span) and math.isfinite(a_min + span)):
+                return False
+        return scan_angles_finite_f32(n_rays, a_min, inc_f)
+
+    def _route_hold(self, now_sec: float) -> str:
+        """Check before releasing the last tick's command. The localizer handles jumps during the return."""
+        loc = getattr(self, "_route_localizer", None)
+        if loc is not None and self.state == SystemState.ARUCO_DOCKING and not loc.sure_of_home:
+            return 'HOME_UNCONFIRMED'
+        if loc is None or self.state not in (
+            SystemState.EMERGENCY_STOP, SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
+            SystemState.BACKTRACKING_HYBRID, SystemState.LOCAL_TD3_AVOIDANCE, SystemState.OBSTACLE_HOLD,
+            SystemState.HANDOVER_TO_ARUCO,
+        ):
+            return ''
+        if self._look_until is None:
+            self._look_until = now_sec + LOOK_FIRST_S
+        # One empty scan may be a dropout. Count consecutive scans, never the faster control ticks.
+        if not loc.lost or loc.sparse_scans >= LOST_AFTER:
+            self._look_until = now_sec
+        if self.start_pose is None or self._home_unconfirmed():
+            return 'HOME_UNCONFIRMED'
+        if loc.broke and loc.jump_since is None:
+            loc.jump_since = now_sec
+        if loc.hold_at(now_sec):
+            return 'LOST_HOLD'
+        if self.state == SystemState.HANDOVER_TO_ARUCO and (self._dock_timed_out or not loc.sure_of_home):
+            return 'HOME_UNCONFIRMED'
+        return 'LOST_SEARCH' if now_sec < self._look_until else ''
+
     def control_loop(self):
+        """Timer callback. The sections run in this order within one tick, so a state that one section sets is
+        handled by the sections after it in the same tick; a section that returns True ends the tick."""
         now = self.get_clock().now()
+        loc = getattr(self, "_route_localizer", None)
+        hold = self._route_hold(now.nanoseconds * 1e-9) if loc is not None else ''
+        if hold and loc is not None:
+            self.stop_robot()  # cancel even a command accepted for this tick
+            if self.state == SystemState.ARUCO_DOCKING:
+                self.cancel_aruco_docking()
+                self.state = SystemState.HANDOVER_TO_ARUCO
+            if self.dynamic_tracker is not None and self._pose_usable() and self._scan_angles_finite():
+                self._update_dynamic_tracker(now.nanoseconds * 1e-9)
+            self._planner_waits()
+            self.get_logger().warn(
+                f"[ROUTE] {hold}: strayed={loc.strayed:.2f} m jump={loc.broke}. "
+                "Waiting for localization or operator control.", throttle_duration_sec=5.0,
+            )
+        self._release_accepted_command(now.nanoseconds)
         dt_heartbeat = (now - self.last_heartbeat_time).nanoseconds / 1e9
 
         # Publish Diagnostic Status String with ICP Corrected Pose
+        self._publish_status(hold)
+
+        # 0. Global Link Restoration Check
+        self._tick_link_restoration(now, dt_heartbeat, hold)
+        if hold:
+            return
+
+        # 1. State: INIT
+        if self._tick_init():
+            return
+
+        # 2. Watchdog Fault Detection (Active in NORMAL_TELEOP)
+        if self._tick_teleop_watchdog(now, dt_heartbeat):
+            return
+
+        # 3. State: EMERGENCY_STOP
+        if self._tick_emergency_stop():
+            return
+
+        # 3b. Proposed / Proposed_RL Strategy: Rolling 2D Grid A* + Topological Shortcut (+ Context RL ONNX)
+        if self._tick_proposed_recovery(now):
+            return
+
+        # 3c. Method A has the same need (#50 review 2): with a NaN pose every comparison is false, so ROTATE took the
+        # heading as aligned, TRANSLATE the waypoint as reached, and HYBRID's min/max clamps of NaN published
+        # (v_max, w_max); a scan with no bearings armed td3_obstacle_detected and sent ROTATE/TRANSLATE into TD3
+        # avoidance, which drives at v >= 0.03 m/s without the CBF; an out-of-range pose crashed the tracker in
+        # section 5 (#50 review 3). Stop until the inputs are usable again.
+        if self._tick_method_a_input_guard():
+            return
+
+        # 4. Obstacle Hold / TD3 Bypass Check during Backtracking
+        if self._tick_obstacle_check():
+            return
+
+        # State: OBSTACLE_HOLD (Baseline C)
+        if self._tick_obstacle_hold():
+            return
+
+        # State: LOCAL_TD3_AVOIDANCE (Next-Gen Layer 2)
+        if self._tick_td3_avoidance():
+            return
+
+        # 5. Method A Backtracking Logic: Rotate-then-Translate or Continuous Hybrid
+        self._tick_backtracking_and_docking(now)
+
+    def _publish_status(self, route_hold: str = '') -> None:
         status_msg = String()
         status_data = (
             f"STATE:{self.state}|FAULTS:{self.fault_reason}|STACK:{len(self.waypoint_stack)}"
@@ -3041,67 +2237,94 @@ class RecoveryController(Node):
                     )
                 )
         status_data += f"|DYN:{n_conf_dyn}|CROSS:{cross_mode}"
+        if route_hold:
+            status_data += f"|ROUTE:{route_hold}"
         status_msg.data = status_data
         self.pub_system_status.publish(status_msg)
 
-        # 0. Global Link Restoration Check
-        # Exclude active GAS_-triggered recovery from auto-cancellation until MISSION_COMPLETE or explicit reset.
+    def _tick_link_restoration(self, now: Any, dt_heartbeat: float, route_hold: str = '') -> None:
+        # Exclude active GAS_-triggered recovery from auto-cancellation until MISSION_COMPLETE or explicit reset, or
+        # until it stands still because it does not know where it is: then only the operator can help.
         if self.state not in [SystemState.NORMAL_TELEOP, SystemState.INIT]:
             is_active_gas_recovery = (
                 str(self.fault_reason).startswith("GAS_")
                 and self.state != SystemState.MISSION_COMPLETE
+                and route_hold not in ('LOST_HOLD', 'HOME_UNCONFIRMED')
             )
             if (not is_active_gas_recovery) and dt_heartbeat < 0.5 and self.current_gas_level < self.gas_threshold:
                 if not hasattr(self, '_link_restored_timer') or self._link_restored_timer is None:
                     self._link_restored_timer = now
                 elif (now - self._link_restored_timer).nanoseconds / 1e9 > 1.2:
                     dist_home_now = (
-                        math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                        self.start_pose.distance_to(self.current_x, self.current_y)
                         if self.start_pose is not None
                         else 0.0
                     )
                     should_clear_stack = (
                         self.state == SystemState.MISSION_COMPLETE
                         or self.clear_stack_on_link_restore
-                        or dist_home_now <= self.docking_dist_th
-                    )
+                        or (getattr(self, "_route_localizer", None) is None and dist_home_now <= self.docking_dist_th)
+                    )       # with the route localizer the start stays where it is until the robot has reached it
+                    was_aruco = self.state in (SystemState.ARUCO_DOCKING, SystemState.HANDOVER_TO_ARUCO)
                     self.state = SystemState.NORMAL_TELEOP
                     self._reset_trial_runtime_state(
                         clear_stack=should_clear_stack,
                         clear_sensors=False,
                         reset_corr=bool(self.reset_corr_on_episode) and should_clear_stack,
                     )
+                    aruco_note = " | cancelled active ArUco docking" if was_aruco else ""
                     self.get_logger().info(
-                        f">>> Heartbeat link restored! Controller reset to NORMAL_TELEOP mode (clear_stack={should_clear_stack}). <<<"
+                        f">>> Heartbeat link restored! Controller reset to NORMAL_TELEOP mode "
+                        f"(clear_stack={should_clear_stack}{aruco_note}). <<<"
                     )
             else:
                 self._link_restored_timer = None
 
-        # 1. State: INIT
+    def _tick_init(self) -> bool:
         if self.state == SystemState.INIT:
             if self.odom_initialized and self.heartbeat_received_once:
                 self.state = SystemState.NORMAL_TELEOP
                 self.get_logger().info("System ready. Transitioned to NORMAL_TELEOP mode.")
-            return
+            return True
+        return False
 
-        # 2. Watchdog Fault Detection (Active in NORMAL_TELEOP)
+    def _tick_teleop_watchdog(self, now: Any, dt_heartbeat: float) -> bool:
         if self.state == SystemState.NORMAL_TELEOP:
-            if self.dynamic_tracker is not None and self.odom_initialized and self.latest_raw_ranges:
+            # H-2 dead-man: a non-zero teleop that stopped arriving (teleop process died or froze while driving)
+            # must halt the robot; the base holds the last cmd_vel until a new one arrives.
+            now_sec = now.nanoseconds / 1e9
+            last_rx = getattr(self, "_last_teleop_rx_sec", None)
+            if getattr(self, "_last_teleop_nonzero", False) and last_rx is not None:
+                dead_dt = now_sec - last_rx
+                if dead_dt > TELEOP_DEADMAN_TIMEOUT_S:
+                    self.get_logger().warn(
+                        f"TELEOP_DEADMAN: no /cmd_vel_remote for {dead_dt:.2f}s "
+                        f"(> {TELEOP_DEADMAN_TIMEOUT_S}s) after a non-zero command; halting.",
+                        throttle_duration_sec=1.0,
+                    )
+                    self.stop_robot()
+                    self._last_teleop_nonzero = False
+                    return True
+            pose_usable = self._pose_usable()
+            if pose_usable and self.dynamic_tracker is not None and self.odom_initialized and self.latest_raw_ranges:
                 self._update_dynamic_tracker(now.nanoseconds / 1e9)
             if (
-                self.recovery_strategy in ('proposed', 'proposed_rl')
+                pose_usable
+                and self.recovery_strategy in ('proposed', 'proposed_rl')
                 and self.local_planner is not None
                 and self.odom_initialized
                 and self.latest_scan_pts is not None
             ):
-                self.local_planner.observe(
-                    self.current_x, self.current_y, self.current_theta, self.latest_scan_pts
-                )
+                map_pts, _, lidar = self._map_scan()
+                self.local_planner.observe(self.current_x, self.current_y, self.current_theta, map_pts, lidar)
             if (
-                self.enable_teleop_rl_warmup
+                pose_usable
+                and self.enable_teleop_rl_warmup
                 and self.context_rl_policy is not None
                 and self.odom_initialized
                 and self.latest_raw_ranges
+                # a scan with no bearings collapsed every ray into one bin (#50 review 2)
+                and self._scan_angles_finite()
             ):
                 sem_obs_w, sem_haz_w = self._get_active_semantic_channels()
                 tx_w = self.start_pose.x if self.start_pose is not None else self.current_x
@@ -3146,39 +2369,69 @@ class RecoveryController(Node):
             if fault_triggered:
                 self.get_logger().error(f"[FAIL-SAFE TRIGGERED] {self.fault_reason}. Halting and beginning recovery!")
                 self.trigger_emergency_transition()
-                return
+                return True
+        return False
 
-        # 3. State: EMERGENCY_STOP
+    def _tick_emergency_stop(self) -> bool:
         if self.state == SystemState.EMERGENCY_STOP:
             self.stop_robot()
             # Discard any waypoints in the stack that are already within reach radius of current position
-            while len(self.waypoint_stack) > 1 and self.waypoint_stack[-1].distance_to(self.current_x, self.current_y) <= self.wp_reach_radius:
+            while (len(self.waypoint_stack) > 1
+                   and self.waypoint_stack[-1].distance_to(self.current_x, self.current_y) <= self.wp_reach_radius):
                 discarded = self.waypoint_stack.pop()
                 self.get_logger().info(f"Skipping already-reached WP ({discarded.x:.2f}, {discarded.y:.2f})")
 
             # Verify and select immediate backtrack waypoint
+            if not self.waypoint_stack and self._route_localizer is not None and self.start_pose is not None:
+                # Link restoration may interrupt a return after the last waypoint was popped.
+                self.waypoint_stack.append(self.start_pose)
             if not self.waypoint_stack:
                 self.get_logger().warn("Waypoint stack is empty at emergency stop! Directly requesting ArUco docking.")
                 self.state = SystemState.HANDOVER_TO_ARUCO
             else:
+                if not self._pose_usable():
+                    # A NaN pose made heading_diff NaN and the test below false, so the robot skipped ROTATE into
+                    # HYBRID/TRANSLATE whatever its heading (#50 review 3). Stay stopped here until the pose is usable.
+                    self.get_logger().warn(
+                        "EMERGENCY_STOP: pose is non-finite, out of range or too old; holding until /odom recovers.",
+                        throttle_duration_sec=2.0,
+                    )
+                    return True
                 self.active_target_wp = self.waypoint_stack[-1]
-                dx = self.active_target_wp.x - self.current_x
-                dy = self.active_target_wp.y - self.current_y
-                target_heading = math.atan2(dy, dx)
-                heading_diff = abs(normalize_angle(target_heading - self.current_theta))
-
-                if heading_diff > self.heading_tol:
-                    self.state = SystemState.BACKTRACKING_ROTATE
-                else:
-                    self.state = SystemState.BACKTRACKING_HYBRID if self.enable_hybrid else SystemState.BACKTRACKING_TRANSLATE
+                self._choose_backtracking_state(self.active_target_wp)
 
                 self.get_logger().info(
                     f"Selected initial backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
                     f"Remaining in stack: {len(self.waypoint_stack)} | Initial state: {self.state}"
                 )
-            return
+            return True
+        return False
 
-        # 3b. Proposed / Proposed_RL Strategy: Rolling 2D Grid A* + Topological Shortcut (+ Context RL ONNX)
+    def _halt_without_fresh_scan(self, now_sec: float) -> bool:
+        """
+        H-1: stop, and return True, while the last /scan is too old or none has come at all.
+
+        The planner would carve frozen ranges into the rolling grid and drive on them. A LiDAR that never sent a scan
+        left the robot to return blind at up to 0.15 m/s (#119). The return goes on with the next scan.
+        """
+        scan_stamp = self.latest_scan_stamp_sec
+        if scan_stamp is None:
+            problem = "no /scan has arrived yet; halting backtracking without a LiDAR."
+        elif math.isfinite(scan_stamp) and now_sec - scan_stamp > SCAN_STALE_TIMEOUT_S:
+            problem = (f"/scan is {now_sec - scan_stamp:.2f}s old (> {SCAN_STALE_TIMEOUT_S}s); "
+                       "halting backtracking on frozen ranges.")
+        else:
+            return False
+        self.get_logger().warn(f"SCAN_STALE: {problem}", throttle_duration_sec=1.0)
+        self.stop_robot()
+        return True
+
+    def _planner_waits(self) -> None:
+        restart = getattr(self.local_planner, "restart_stuck_timers", None)
+        if restart is not None:
+            restart()
+
+    def _tick_proposed_recovery(self, now: Any) -> bool:
         if (
             self.recovery_strategy in ('proposed', 'proposed_rl')
             and self.local_planner is not None
@@ -3191,6 +2444,26 @@ class RecoveryController(Node):
             ]
         ):
             now_sec = now.nanoseconds / 1e9
+            if not (self._pose_usable() and self._scan_angles_finite()):
+                # Guard before local_planner.step(): a non-finite pose crashed it without publishing (0, 0) (#50), and
+                # a scan with no bearings had its raw ranges carved into the rolling grid as if they started at 0 rad
+                # (#50 review 2); an out-of-range pose crashed the tracker (#50 review 3). Stop, and still record the
+                # fail-safe tick on cbf_shield.
+                if self.cbf_shield is not None:
+                    self._apply_cbf_safety_shield(0.0, 0.0, now_sec)
+                self.stop_robot()
+                self._planner_waits()
+                return True
+            if self._halt_without_fresh_scan(now_sec):
+                self._planner_waits()
+                return True
+            if getattr(self, "_latest_rays", None) is not None and self._known_scan_pose() is None:
+                # The odometry is back, but the last scan came without it: wait for the next one (#145)
+                if self.dynamic_tracker is not None:
+                    self._update_dynamic_tracker(now_sec)       # for it a missed scan (#50)
+                self.stop_robot()
+                self._planner_waits()
+                return True
             if self.active_target_wp is None:
                 self.active_target_wp = (
                     self.waypoint_stack[-1] if len(self.waypoint_stack) > 0 else self.start_pose
@@ -3218,13 +2491,24 @@ class RecoveryController(Node):
                     if (spatiotemporal_enabled and confirmed_dyn_tracks)
                     else None
                 )
+            prev_cbf = getattr(self, "latest_cbf_result", None)
+            map_scan = self._map_scan()
+            timed = isinstance(getattr(self, "crossing_scheduler", None), SafeIntervalDriver) and spatiotemporal_enabled
+            if timed:
+                # The way is planned past what stands still; when to go past what moves is up to the timed plan. With
+                # the cost of it on the map the A* path went to and fro between two ways, and the robot with it (#150)
+                astar_dyn_tracks = None
+                map_scan = (self._without_movers(map_scan[0]), *map_scan[1:])
+            near_pts = self.latest_scan_pts if self.latest_scan_pts is not None else getattr(
+                self, "_sparse_scan_pts", None
+            )
             status_tag, v_cmd, w_cmd, subgoal_xy = self.local_planner.step(
                 rx=self.current_x,
                 ry=self.current_y,
                 rth=self.current_theta,
                 waypoint_stack=self.waypoint_stack,
                 start_pose=self.start_pose,
-                scan_pts=self.latest_scan_pts,
+                scan_pts=near_pts,
                 v_max=self.v_max,
                 w_max=self.w_max,
                 now_sec=now_sec,
@@ -3234,6 +2518,16 @@ class RecoveryController(Node):
                 semantic_obstacles=astar_sem_obs,
                 semantic_hazards=astar_sem_haz,
                 dynamic_obstacles=astar_dyn_tracks,
+                cbf_intervened=bool(prev_cbf.intervened) if prev_cbf is not None else False,
+                cbf_max_slack=float(prev_cbf.max_slack) if prev_cbf is not None else 0.0,
+                cbf_singularity=(
+                    float(getattr(prev_cbf, "lateral_singularity", 0.0))
+                    if prev_cbf is not None
+                    else 0.0
+                ),
+                applied_v=float(self.last_cmd_v),
+                applied_w=float(self.last_cmd_w),
+                map_scan=map_scan,
             )
             _sec_ms = (time.perf_counter() - _sec_t0) * 1e3
             self._icp_section_ms_total += _sec_ms
@@ -3248,27 +2542,35 @@ class RecoveryController(Node):
                     f"over {self._icp_section_count} loops, max={self._icp_section_ms_max:.1f} ms, "
                     f"icp run={self._icp_run_count} skip={self._icp_skip_count})"
                 )
+            if status_tag == "ARRIVED" and self._home_unconfirmed():
+                # Where the start should be, but no scan fits: stand still while the localizer goes on looking
+                self.stop_robot()
+                self.get_logger().warn(
+                    "[ROUTE] The start should be here, but the scan does not fit it. Standing still, looking for it.",
+                    throttle_duration_sec=5.0,
+                )
+                return True
             if status_tag == "ARRIVED":
                 cross_sched = getattr(self, "crossing_scheduler", None)
                 if cross_sched is not None and cross_sched.active:
                     cross_sched.reset()
                 dist_to_origin = (
-                    math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                    self.start_pose.distance_to(self.current_x, self.current_y)
                     if self.start_pose is not None
                     else 0.0
                 )
-                if self.start_pose is None or dist_to_origin <= self.wp_reach_radius:
+                if self.start_pose is None or self._home_reached(dist_to_origin):
                     self.waypoint_stack.clear()
                     self.active_target_wp = None
                     self.stop_robot()
                     self.state = SystemState.MISSION_COMPLETE
-                    return
+                    return True
                 if self.use_aruco_docking and dist_to_origin <= self.docking_dist_th:
                     self.waypoint_stack.clear()
                     self.active_target_wp = None
                     self.stop_robot()
                     self.state = SystemState.HANDOVER_TO_ARUCO
-                    return
+                    return True
                 # Final precision approach to start_pose wrapped by CBF shield (never falls through to unshielded TD3)
                 dx_a = self.start_pose.x - self.current_x
                 dy_a = self.start_pose.y - self.current_y
@@ -3282,6 +2584,7 @@ class RecoveryController(Node):
                 v_pre_cbf, w_pre_cbf = float(v_cmd), float(w_cmd)
                 if self.cbf_shield is not None:
                     v_cmd, w_cmd = self._apply_cbf_safety_shield(v_cmd, w_cmd, now_sec)
+                v_cbf, w_cbf = float(v_cmd), float(w_cmd)
                 cbf_int = bool(
                     self.cbf_shield is not None
                     and self.latest_cbf_result is not None
@@ -3298,13 +2601,17 @@ class RecoveryController(Node):
                     suppress_v_boost=(cbf_int and abs(v_cmd) < abs(v_pre_cbf) - 1e-4),
                     suppress_w_boost=(cbf_int and abs(w_cmd) < abs(w_pre_cbf) - 1e-4),
                 )
+                if self.cbf_shield is not None and hasattr(self.cbf_shield, "enforce_post_deadzone_safety"):
+                    v_cmd, w_cmd = self.cbf_shield.enforce_post_deadzone_safety(
+                        v_cmd, w_cmd, v_cbf, w_cbf
+                    )
                 cmd = Twist()
                 cmd.linear.x = float(v_cmd)
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
-                return
+                self.publish_cmd_vel_safe(cmd)
+                return True
             else:
                 cross_sched = (
                     getattr(self, "crossing_scheduler", None)
@@ -3312,7 +2619,31 @@ class RecoveryController(Node):
                     else None
                 )
                 cross_dec = None
-                if cross_sched is not None:
+                if isinstance(cross_sched, SafeIntervalDriver):
+                    cross_dec = cross_sched.step(
+                        rx=self.current_x,
+                        ry=self.current_y,
+                        rth=self.current_theta,
+                        v_max=self.v_max,
+                        w_max=self.w_max,
+                        now_sec=now_sec,
+                        # One bad scan does not make a moving obstacle go away
+                        confirmed_tracks=[t for t in self.latest_dynamic_tracks if getattr(t, "is_confirmed", False)],
+                        path_world=(
+                            self.local_planner.get_last_path_world()
+                            if status_tag in ("ASTAR_TRACK", "ROTATE_ALIGN") else None
+                        ),
+                        waypoint_stack=self.waypoint_stack,
+                        subgoal_xy=subgoal_xy,
+                        local_grid=self.local_planner.grid,
+                        dynamic_tracker=self.dynamic_tracker,
+                        scan_pts=map_scan[0],
+                        semantic_obstacles=astar_sem_obs,
+                        applied_v=self.last_cmd_v,
+                    )
+                    if cross_dec.active:
+                        self._planner_waits()       # standing still for an obstacle is not being stuck
+                elif cross_sched is not None:
                     if (
                         (not scan_corrupted)
                         and status_tag in ("ASTAR_TRACK", "ROTATE_ALIGN")
@@ -3349,6 +2680,7 @@ class RecoveryController(Node):
                         self.local_planner._anchor_time = now_sec
                         self.local_planner._anchor_x = self.current_x
                         self.local_planner._anchor_y = self.current_y
+                        self.local_planner._anchor_th = self.current_theta
                     if self.recovery_strategy == 'proposed_rl' and self.context_rl_policy is not None:
                         self.recovery_step_count += 1
                         step_norm = min(1.0, self.recovery_step_count / 320.0)
@@ -3554,11 +2886,22 @@ class RecoveryController(Node):
                                     )
                                 ):
                                     v_cmd = min(v_cmd, min(0.85 * v_astar_ref, 0.09))
-                            elif front_min > 0.42:
+                            elif front_min >= 0.40:
                                 if v_cmd < 0.0 and v_astar_ref > 0.05:
                                     v_cmd = 0.55 * v_astar_ref
                                 if (w_cmd * w_astar_ref < -0.06) and (abs(w_cmd - w_astar_ref) > 0.55):
                                     w_cmd = 0.5 * (w_cmd + w_astar_ref)
+                                # Prevent open-corner RL/A* steering cancellation when no semantic/dynamic hazard is
+                                # present
+                                if abs(w_astar_ref) >= 0.35:
+                                    w_dir = 1.0 if w_astar_ref > 0.0 else -1.0
+                                    if (w_cmd * w_dir) < 0.55 * abs(w_astar_ref):
+                                        w_cmd = w_dir * max(
+                                            abs(0.5 * (w_cmd + w_astar_ref)),
+                                            0.60 * abs(w_astar_ref),
+                                        )
+                                        if v_astar_ref > 0.0:
+                                            v_cmd = min(v_cmd, max(v_astar_ref * 1.15, 0.04))
                     else:
                         self._prev_alpha_rl = 0.0
                         self.context_rl_policy.observe(
@@ -3589,16 +2932,17 @@ class RecoveryController(Node):
                 cross_protect_cbf = bool(
                     cross_dec is not None
                     and cross_dec.active
-                    and cross_dec.mode in ("HOLD", "DASH", "DASH_FALLBACK")
+                    and cross_dec.mode in ("HOLD", "DASH", "DASH_FALLBACK", "WAIT", "GO")
                 )
                 if self.cbf_shield is not None:
                     v_cmd, w_cmd = self._apply_cbf_safety_shield(
                         v_cmd,
                         w_cmd,
                         now_sec,
-                        prefer_no_reverse=cross_protect_cbf,
+                        prefer_no_reverse=cross_protect_cbf and v_cmd >= 0.0,
                         suppress_tangential_steer=cross_protect_cbf,
                     )
+                v_cbf, w_cbf = float(v_cmd), float(w_cmd)
                 cbf_int = bool(
                     self.cbf_shield is not None
                     and self.latest_cbf_result is not None
@@ -3615,15 +2959,68 @@ class RecoveryController(Node):
                     suppress_v_boost=(cbf_int and abs(v_cmd) < abs(v_pre_cbf) - 1e-4),
                     suppress_w_boost=(cbf_int and abs(w_cmd) < abs(w_pre_cbf) - 1e-4),
                 )
+                if self.cbf_shield is not None and hasattr(self.cbf_shield, "enforce_post_deadzone_safety"):
+                    v_cmd, w_cmd = self.cbf_shield.enforce_post_deadzone_safety(
+                        v_cmd, w_cmd, v_cbf, w_cbf
+                    )
                 cmd = Twist()
                 cmd.linear.x = float(v_cmd)
                 cmd.angular.z = float(w_cmd)
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
-                return
+                self.publish_cmd_vel_safe(cmd)
 
-        # 4. Obstacle Hold / TD3 Bypass Check during Backtracking
+                # Structured planner/CBF blackbox diagnostic log (immediate on NORMAL/STUCK/ESCAPE transition,
+                # throttled 1 Hz during STUCK/ESCAPE/CBF-slack and 5 Hz-equivalent -> 5 s in normal cruising)
+                cur_mode = str(getattr(self.local_planner, "planner_mode", "NORMAL"))
+                prev_mode = str(getattr(self, "_last_planner_mode", "NORMAL"))
+                last_diag_sec = float(getattr(self, "_last_planner_diag_log_sec", 0.0))
+                cbf_res = self.latest_cbf_result
+                cbf_slack = float(cbf_res.max_slack) if cbf_res is not None else 0.0
+                cbf_sing = float(getattr(cbf_res, "lateral_singularity", 0.0)) if cbf_res is not None else 0.0
+                mode_changed = cur_mode != prev_mode
+                diag_period = (
+                    1.0
+                    if (cur_mode in ("STUCK", "ESCAPE") or (cbf_int and (cbf_slack > 1e-4 or cbf_sing > 0.1)))
+                    else 5.0
+                )
+                if mode_changed or (now_sec - last_diag_sec) >= diag_period:
+                    min_lidar = float(getattr(self.local_planner, "last_min_lidar_dist", 3.5))
+                    stuck_reason = str(getattr(self.local_planner, "last_stuck_reason", "NONE"))
+                    esc_cnt = int(getattr(self.local_planner, "escape_count", 0))
+                    rep_cnt = int(getattr(self.local_planner, "_repeat_escape_count", 0))
+                    esc_lvl = int(getattr(self.local_planner, "_escape_escalation_level", 0))
+                    diag_msg = (
+                        f"[PLANNER_DIAG] mode={prev_mode}->{cur_mode} tag={status_tag} reason={stuck_reason} "
+                        f"esc={esc_cnt}(rep={rep_cnt},lvl={esc_lvl}) cbf_int={int(cbf_int)} "
+                        f"slack={cbf_slack:.4f} sing={cbf_sing:.2f} min_lidar={min_lidar:.3f}m "
+                        f"cmd=({cmd.linear.x:+.3f},{cmd.angular.z:+.3f})"
+                    )
+                    if cur_mode in ("STUCK", "ESCAPE") or cbf_slack > 1e-3:
+                        self.get_logger().warn(diag_msg)
+                    else:
+                        self.get_logger().info(diag_msg)
+                    self._last_planner_diag_log_sec = now_sec
+                self._last_planner_mode = cur_mode
+                return True
+        return False
+
+    def _tick_method_a_input_guard(self) -> bool:
+        if self.state in (
+            SystemState.BACKTRACKING_ROTATE,
+            SystemState.BACKTRACKING_TRANSLATE,
+            SystemState.BACKTRACKING_HYBRID,
+            SystemState.LOCAL_TD3_AVOIDANCE,
+            SystemState.OBSTACLE_HOLD,
+        ):
+            if not (self._pose_usable() and self._scan_angles_finite()):
+                self.stop_robot()
+                return True
+            if self._halt_without_fresh_scan(self.get_clock().now().nanoseconds * 1e-9):
+                return True
+        return False
+
+    def _tick_obstacle_check(self) -> bool:
         if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE]:
             if self.enable_td3_avoidance and self.td3_policy is not None and self.td3_obstacle_detected:
                 self.previous_state = self.state
@@ -3638,30 +3035,34 @@ class RecoveryController(Node):
                 ):
                     self.active_target_wp = self.waypoint_stack.pop()
 
+                # ROTATE/TRANSLATE are only entered with a target, and the loop above only swaps in popped waypoints.
                 self.get_logger().warn(
                     f"[HIERARCHICAL RECOVERY] Obstacle detected within {self.td3_clearance_dist}m! "
                     f"Engaging Layer 2: TD3 Local Reactive Avoidance -> Target WP: "
-                    f"({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f})"
+                    f"({cast(Waypoint, self.active_target_wp).x:.2f}, {cast(Waypoint, self.active_target_wp).y:.2f})"
                 )
-                return
+                return True
             elif self.obstacle_detected:
                 self.stop_robot()
                 self.previous_state = self.state
                 self.state = SystemState.OBSTACLE_HOLD
                 self.get_logger().warn(
-                    f"[LIDAR SAFETY] Obstacle detected within {self.lidar_danger_dist}m! Pausing backtracking (Baseline C)."
+                    f"[LIDAR SAFETY] Obstacle detected within {self.lidar_danger_dist}m! "
+                    "Pausing backtracking (Baseline C)."
                 )
-                return
+                return True
+        return False
 
-        # State: OBSTACLE_HOLD (Baseline C)
+    def _tick_obstacle_hold(self) -> bool:
         if self.state == SystemState.OBSTACLE_HOLD:
             self.stop_robot()
             if not self.obstacle_detected:
                 self.get_logger().info("[LIDAR SAFETY] Obstacle cleared. Resuming backtracking.")
                 self.state = self.previous_state
-            return
+            return True
+        return False
 
-        # State: LOCAL_TD3_AVOIDANCE (Next-Gen Layer 2)
+    def _tick_td3_avoidance(self) -> bool:
         if self.state == SystemState.LOCAL_TD3_AVOIDANCE:
             self.td3_avoid_step += 1
             self.perform_scan_matching_correction()
@@ -3670,7 +3071,7 @@ class RecoveryController(Node):
                 self.select_next_waypoint()
                 if self.active_target_wp is None:
                     self.state = SystemState.HANDOVER_TO_ARUCO
-                    return
+                    return True
 
             dx = self.active_target_wp.x - self.current_x
             dy = self.active_target_wp.y - self.current_y
@@ -3684,7 +3085,7 @@ class RecoveryController(Node):
                 )
                 self.perform_scan_matching_correction()
                 self.check_proximity_or_next_waypoint()
-                return
+                return True
 
             # Condition 2: Obstacle bypassed and line-of-sight to post-obstacle WP clear
             los_clear = check_line_of_sight_clear(
@@ -3701,7 +3102,7 @@ class RecoveryController(Node):
                 self.stop_robot()
                 self.perform_scan_matching_correction()
                 self.state = SystemState.BACKTRACKING_ROTATE
-                return
+                return True
 
             # Condition 3: Avoidance maneuver timeout
             if self.td3_avoid_step > self.td3_max_avoid_steps:
@@ -3713,7 +3114,7 @@ class RecoveryController(Node):
                 self.perform_scan_matching_correction()
                 self.check_proximity_or_next_waypoint()
                 self.state = SystemState.BACKTRACKING_ROTATE
-                return
+                return True
 
             # Execute TD3 inference (normalize state with policy training constants, clip outputs to runtime limits)
             td3_norm_v = float(getattr(self, "td3_norm_max_v", 0.15))
@@ -3725,18 +3126,21 @@ class RecoveryController(Node):
                 self.last_cmd_v, self.last_cmd_w,
                 max_v=td3_norm_v, max_w=td3_norm_w
             )
-            v_cmd, w_cmd = self.td3_policy.predict(state_vec)
+            # Section 4 enters LOCAL_TD3_AVOIDANCE only while td3_policy is loaded.
+            v_cmd, w_cmd = cast(TD3LocalAvoidancePolicy, self.td3_policy).predict(state_vec)
 
             cmd = Twist()
             cmd.linear.x = max(0.03, min(self.v_max, float(v_cmd)))
             cmd.angular.z = max(-self.w_max, min(self.w_max, float(w_cmd)))
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
-            self.pub_cmd_vel.publish(cmd)
-            return
+            self.publish_cmd_vel_safe(cmd)
+            return True
+        return False
 
-        # 5. Method A Backtracking Logic: Rotate-then-Translate or Continuous Hybrid
-        if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE, SystemState.BACKTRACKING_HYBRID]:
+    def _tick_backtracking_and_docking(self, now: Any) -> None:
+        if self.state in [SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
+                          SystemState.BACKTRACKING_HYBRID]:
             self.perform_scan_matching_correction()
             if self.dynamic_tracker is not None:
                 self._update_dynamic_tracker(now.nanoseconds / 1e9)
@@ -3771,13 +3175,15 @@ class RecoveryController(Node):
                 cmd.angular.z = max(-self.w_max, min(self.w_max, angular_speed))
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
             else:
                 # Target heading aligned
                 self.stop_robot()
                 if self.enable_hybrid:
                     self.state = SystemState.BACKTRACKING_HYBRID
-                    self.get_logger().info("Heading aligned. Transitioning to BACKTRACKING_HYBRID (Continuous Pure Pursuit + Residual RL).")
+                    self.get_logger().info(
+                        "Heading aligned. Transitioning to BACKTRACKING_HYBRID "
+                        "(Continuous Pure Pursuit + Residual RL).")
                 else:
                     self.state = SystemState.BACKTRACKING_TRANSLATE
                     self.get_logger().info("Heading aligned. Transitioning to BACKTRACKING_TRANSLATE.")
@@ -3807,7 +3213,7 @@ class RecoveryController(Node):
                 cmd.angular.z = max(-self.w_max, min(self.w_max, self.kp_ang * 0.5 * heading_diff))
                 self.last_cmd_v = cmd.linear.x
                 self.last_cmd_w = cmd.angular.z
-                self.pub_cmd_vel.publish(cmd)
+                self.publish_cmd_vel_safe(cmd)
             else:
                 # Waypoint reached
                 self.stop_robot()
@@ -3820,18 +3226,17 @@ class RecoveryController(Node):
             # 1. Base Camp Arrival & Proximity Check
             dist_to_origin = 999.0
             if self.start_pose:
-                dist_to_origin = math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+                dist_to_origin = self.start_pose.distance_to(self.current_x, self.current_y)
 
-            # Terminal arrival: if within reach radius of base camp (<= wp_reach_radius), mission complete!
             if dist_to_origin <= self.wp_reach_radius:
                 self.stop_robot()
                 self.get_logger().info(
-                    f">>> [HYBRID RECOVERY] Base camp origin reached (dist={dist_to_origin*100.0:.1f}cm <= {self.wp_reach_radius*100.0:.1f}cm). MISSION_COMPLETE! <<<"
+                    f">>> [HYBRID RECOVERY] Base camp origin reached (dist={dist_to_origin*100.0:.1f}cm <= "
+                    f"{self.wp_reach_radius*100.0:.1f}cm). MISSION_COMPLETE! <<<"
                 )
                 self.state = SystemState.MISSION_COMPLETE
                 return
 
-            # Check ArUco visual docking handover
             if self.use_aruco_docking and dist_to_origin <= self.docking_dist_th:
                 self.stop_robot()
                 self.get_logger().info(
@@ -3929,13 +3334,14 @@ class RecoveryController(Node):
             cmd.angular.z = max(-self.w_max, min(self.w_max, float(w_blend)))
             self.last_cmd_v = cmd.linear.x
             self.last_cmd_w = cmd.angular.z
-            self.pub_cmd_vel.publish(cmd)
+            self.publish_cmd_vel_safe(cmd)
 
         # 6. Handover to ArUco Visual Docking
         elif self.state == SystemState.HANDOVER_TO_ARUCO:
             self.stop_robot()
             if not self.use_aruco_docking:
-                self.get_logger().info("ArUco docking disabled (use_aruco_docking=False). MISSION_COMPLETE at base camp.")
+                self.get_logger().info(
+                    "ArUco docking disabled (use_aruco_docking=False). MISSION_COMPLETE at base camp.")
                 self.state = SystemState.MISSION_COMPLETE
                 return
 
@@ -3951,10 +3357,20 @@ class RecoveryController(Node):
             if self.aruco_start_time is not None:
                 elapsed = (now - self.aruco_start_time).nanoseconds / 1e9
                 if elapsed > self.aruco_timeout:
+                    if self._route_localizer is not None:
+                        # A timeout supplies no evidence of arrival. Cancel once and await operator recovery.
+                        self.cancel_aruco_docking()
+                        self.stop_robot()
+                        self._dock_timed_out = True
+                        self.state = SystemState.HANDOVER_TO_ARUCO
+                        self.get_logger().warn("ArUco docking timed out. Arrival unconfirmed.")
+                        return
                     self.get_logger().warn(
-                        f"[RECOVERY TIMEOUT] ArUco docking exceeded backup timeout ({elapsed:.1f}s > {self.aruco_timeout}s). "
+                        "[RECOVERY TIMEOUT] ArUco docking exceeded backup timeout "
+                        f"({elapsed:.1f}s > {self.aruco_timeout}s). "
                         "Marking MISSION_COMPLETE at current location."
                     )
+                    self.cancel_aruco_docking()
                     self.stop_robot()
                     self.state = SystemState.MISSION_COMPLETE
 
@@ -3962,30 +3378,62 @@ class RecoveryController(Node):
             self.stop_robot()
             # Transition back to NORMAL_TELEOP on link restoration is handled consistently in Section 0.
 
+    def _match_points(self, match_pts, scan_pts):
+        """Points of one scan in base_link: every beam when the scan came through cb_scan, else the given subset."""
+        if match_pts is not None or scan_pts is None or getattr(self, "apply_lidar_offset_to_return_pipeline", False):
+            return match_pts if match_pts is not None else scan_pts
+        pts = np.array(scan_pts, dtype=np.float32)
+        pts[:, 0] += float(getattr(self, "pre_disconnect_scan_offset_x_m", DEFAULT_LIDAR_OFFSET_X))
+        return pts
+
+    def _odometry_pose(self, x: float, y: float, theta: float) -> Tuple[float, float, float]:
+        """The odometry pose behind a corrected pose: the inverse of the correction in use."""
+        c, s = math.cos(self.corr_th), math.sin(self.corr_th)
+        dx, dy = x - self.corr_x, y - self.corr_y
+        return c * dx + s * dy, -s * dx + c * dy, normalize_angle(theta - self.corr_th)
+
     def perform_scan_matching_correction(self):
         """
         Refines (self.current_x, self.current_y, self.current_theta) using 2D LiDAR scan matching.
         Eliminates accumulated wheel odometry slip during backtracking by maintaining a persistent SE(2) correction.
+
+        A match measures where the robot was when the scan was taken, relative to where it was when the reference scan
+        was taken. Both poses are therefore those of the scans, not the pose at this moment or at the logging of the
+        waypoint, and all points are in base_link like the poses. Mixing them moved a pose that was right by up to 0.4 m
+        (#139).
         """
-        if not self.enable_scan_matching or self.latest_scan_pts is None or self.active_target_wp is None:
+        if (
+            not self.enable_scan_matching or getattr(self, "_route_localizer", None) is not None
+            or self.latest_scan_pts is None or self.active_target_wp is None
+        ):
             self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
             return
 
         ref_wp = self.active_target_wp
-        ref_pts = ref_wp.scan_pts
+        ref_scan = ref_wp.scan_pts
         is_start_match = False
         if self.start_pose and self.start_scan_pts is not None:
-            dist_orig = math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+            dist_orig = self.start_pose.distance_to(self.current_x, self.current_y)
             if dist_orig <= max(self.docking_dist_th, 0.80):
                 ref_wp = self.start_pose
-                ref_pts = self.start_scan_pts
+                ref_scan = self.start_scan_pts
                 is_start_match = True
 
-        if ref_pts is None:
+        if ref_scan is None:
             self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
             return
 
-        dist_to_wp = math.hypot(ref_wp.x - self.current_x, ref_wp.y - self.current_y)
+        # Believed pose at the time of the scan, and of the reference scan. Waypoints logged while the LiDAR is silent
+        # keep its last scan, so the way between the two scans limits a match as well.
+        scan_pose, ref_pose = self._known_scan_pose(), getattr(ref_wp, "scan_pose", None)
+        if (scan_pose is None and getattr(self, "_latest_match_pts", None) is not None) or (
+            ref_pose is None and getattr(ref_wp, "match_pts", None) is not None
+        ):
+            self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
+            return      # a scan from nobody knows where
+        px, py, pth = scan_pose or (self.current_x, self.current_y, self.current_theta)
+        wx, wy, wp_th = ref_pose or (ref_wp.x, ref_wp.y, ref_wp.theta)
+        dist_to_wp = max(ref_wp.distance_to(self.current_x, self.current_y), math.hypot(px - wx, py - wy))
         max_match_d = max(self.scan_match_max_dist, 0.80) if is_start_match else self.scan_match_max_dist
         if dist_to_wp > max_match_d:
             self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
@@ -3993,40 +3441,45 @@ class RecoveryController(Node):
 
         # ICP cache: at most one ICP run per received scan (unifies the 2x/loop call sites)
         scan_stamp = getattr(self, "latest_scan_stamp_sec", None)
-        if scan_stamp is not None and getattr(self, "_icp_done_scan_stamp", None) == scan_stamp:
+        refused_stamp, refused_by = getattr(self, "_icp_refused", (None, None))
+        if scan_stamp is not None and (
+            getattr(self, "_icp_done_scan_stamp", None) == scan_stamp
+            or (refused_stamp == scan_stamp and refused_by is ref_wp)       # the same question gives the same answer
+        ):
             self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
             return
 
+        src_pts = self._match_points(getattr(self, "_latest_match_pts", None), self.latest_scan_pts)
+        ref_pts = self._match_points(getattr(ref_wp, "match_pts", None), ref_scan)
+
         # Filter out scan points belonging to confirmed dynamic obstacles so moving cylinders
-        # cannot drag the static-background ICP estimate into drift.
-        src_pts = self.latest_scan_pts
+        # cannot drag the static-background ICP estimate into drift. Too few points left means no match, not all points.
         dyn_tracks = getattr(self, "latest_dynamic_tracks", None)
-        if dyn_tracks and src_pts is not None and len(src_pts) >= 20:
-            c_r, s_r = math.cos(self.current_theta), math.sin(self.current_theta)
+        if dyn_tracks and len(src_pts) >= 20:
+            c_r, s_r = math.cos(pth), math.sin(pth)
             keep_mask = np.ones(len(src_pts), dtype=bool)
             for trk in dyn_tracks:
                 if not getattr(trk, "is_confirmed", False):
                     continue
-                dxw = trk.x - self.current_x
-                dyw = trk.y - self.current_y
+                dxw = trk.x - px
+                dyw = trk.y - py
                 if dxw * dxw + dyw * dyw > 6.25:
                     continue
                 xb = c_r * dxw + s_r * dyw
                 yb = -s_r * dxw + c_r * dyw
                 rad_m = float(getattr(trk, "radius", 0.18)) + 0.18
                 keep_mask &= ((src_pts[:, 0] - xb) ** 2 + (src_pts[:, 1] - yb) ** 2) > (rad_m * rad_m)
-            if int(np.count_nonzero(keep_mask)) >= 18:
-                src_pts = src_pts[keep_mask]
+            src_pts = src_pts[keep_mask]
 
-        # Reject 1D-degenerate straight-wall scans (skip when zero-placeholder test fixture)
-        real_scan_cloud = False
+        # Reject 1D-degenerate straight-wall scans. The limits below are for every second beam: with all of them the
+        # neighbours on a wall nearer than 1.1 m are less than 2 cm apart and would not count.
+        beam_pts = src_pts[::2] if getattr(self, "_latest_match_pts", None) is not None else src_pts
         y_eig_degenerate = False
-        if src_pts is not None and len(src_pts) >= 15:
-            centered = src_pts - np.mean(src_pts, axis=0, keepdims=True)
-            cov = (centered.T @ centered) / float(len(src_pts))
+        if len(beam_pts) >= 15:
+            centered = beam_pts - np.mean(beam_pts, axis=0, keepdims=True)
+            cov = (centered.T @ centered) / float(len(beam_pts))
             tr_c = float(cov[0, 0] + cov[1, 1])
             if tr_c > 1e-6:
-                real_scan_cloud = True
                 disc_c = math.sqrt(max(0.0, (float(cov[0, 0] - cov[1, 1])) ** 2 + 4.0 * float(cov[0, 1]) ** 2))
                 lam_max = 0.5 * (tr_c + disc_c)
                 lam_min = max(0.0, 0.5 * (tr_c - disc_c))
@@ -4034,12 +3487,12 @@ class RecoveryController(Node):
                     self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
                     return
                 if is_start_match:
-                    c_w = math.cos(self.current_theta)
-                    s_w = math.sin(self.current_theta)
+                    c_w = math.cos(pth)
+                    s_w = math.sin(pth)
                     checked_h_yy = False
-                    if len(src_pts) >= 16:
-                        wx_p = c_w * src_pts[:, 0] - s_w * src_pts[:, 1]
-                        wy_p = s_w * src_pts[:, 0] + c_w * src_pts[:, 1]
+                    if len(beam_pts) >= 16:
+                        wx_p = c_w * beam_pts[:, 0] - s_w * beam_pts[:, 1]
+                        wy_p = s_w * beam_pts[:, 0] + c_w * beam_pts[:, 1]
                         dwx = np.diff(wx_p)
                         dwy = np.diff(wy_p)
                         seg_d2 = dwx * dwx + dwy * dwy
@@ -4055,193 +3508,132 @@ class RecoveryController(Node):
                         if (var_wy / max(tr_c, 1e-6)) < 0.08:
                             y_eig_degenerate = True
 
-        # Estimate initial guess in target WP frame (vector from WP to robot expressed in WP frame)
-        dx_world = self.current_x - ref_wp.x
-        dy_world = self.current_y - ref_wp.y
-        wp_th = ref_wp.theta
+        # Initial guess: the robot at the scan, seen from the reference scan
         c_th, s_th = math.cos(wp_th), math.sin(wp_th)
-        dx_guess = c_th * dx_world + s_th * dy_world
-        dy_guess = -s_th * dx_world + c_th * dy_world
-        dth_guess = normalize_angle(self.current_theta - wp_th)
-
+        guess = (
+            c_th * (px - wx) + s_th * (py - wy),
+            -s_th * (px - wx) + c_th * (py - wy),
+            normalize_angle(pth - wp_th),
+        )
         spike_ratio = float(getattr(self, "latest_scan_spike_ratio", 0.0))
+        self._icp_refused = (scan_stamp, ref_wp)        # until it is accepted below
         self._icp_run_count = getattr(self, "_icp_run_count", 0) + 1
-        icp_thresh = 0.20 if real_scan_cloud else 0.35
-        icp_min_inliers = (
-            max(25, int(0.68 * min(len(src_pts), 120)))
-            if real_scan_cloud
-            else 15
+        # Point to line, with the believed pose as prior: a long wall alone leaves the position along it as it is,
+        # where nearest points of the wall ends and of new debris used to pull it.
+        # No search over turned guesses: a yaw innovation of 0.14 rad is refused below anyway.
+        dx_rel, dy_rel, dth_rel, ok, icp_stats = pl_icp_se2_map(
+            src_pts, ref_pts, odom_prior=guess, initial_guess=guess, yaw_seeds=(),
         )
-        icp_res = icp_match_2d(
-            src_pts, ref_pts,
-            initial_guess=(dx_guess, dy_guess, dth_guess),
-            max_iters=8, inlier_thresh=icp_thresh, min_inliers=icp_min_inliers,
-            return_stats=True,
-        )
-        if len(icp_res) >= 5:
-            dx_rel, dy_rel, dth_rel, ok, icp_stats = icp_res[0], icp_res[1], icp_res[2], icp_res[3], icp_res[4]
-        else:
-            dx_rel, dy_rel, dth_rel, ok = icp_res
-            icp_stats = {
-                "num_inliers": icp_min_inliers if ok else 0,
-                "num_points": min(len(src_pts), 120),
-                "inlier_ratio": 1.0 if ok else 0.0,
-                "mean_err": 0.0 if ok else 99.0,
-            }
-
-        # Coarse-to-fine rescue only for clean start-anchor scans with >20cm accumulated drift:
-        # widen correspondence gate to 0.38m, then strictly evaluate final residual at icp_thresh (0.20m).
-        if (not ok) and is_start_match and real_scan_cloud and (spike_ratio < 0.03):
-            icp_res2 = icp_match_2d(
-                src_pts, ref_pts,
-                initial_guess=(dx_guess, dy_guess, dth_guess),
-                max_iters=8, inlier_thresh=0.38, min_inliers=icp_min_inliers,
-                return_stats=True, eval_inlier_thresh=icp_thresh,
+        if not ok and is_start_match and spike_ratio < 0.03:
+            # Rescue for a clean start scan with more than 0.30 m of drift: search wider, judge the result as strictly
+            dx_rel, dy_rel, dth_rel, ok, icp_stats = pl_icp_se2_map(
+                src_pts, ref_pts, odom_prior=guess, initial_guess=guess, yaw_seeds=(), corr_thresh_m=0.38,
             )
-            if len(icp_res2) >= 5:
-                dx_rel, dy_rel, dth_rel, ok, icp_stats = icp_res2[0], icp_res2[1], icp_res2[2], icp_res2[3], icp_res2[4]
-            else:
-                dx_rel, dy_rel, dth_rel, ok = icp_res2
-                icp_stats = {
-                    "num_inliers": icp_min_inliers if ok else 0,
-                    "num_points": min(len(src_pts), 120),
-                    "inlier_ratio": 1.0 if ok else 0.0,
-                    "mean_err": 0.0 if ok else 99.0,
-                }
-
-        icp_num_inliers = int(icp_stats.get("num_inliers", 0))
-        icp_inlier_ratio = float(icp_stats.get("inlier_ratio", 0.0))
-        icp_mean_err = float(icp_stats.get("mean_err", 99.0))
+        num_inliers = int(icp_stats.get("num_inliers", 0))
+        inlier_ratio = float(icp_stats.get("inlier_ratio", 0.0))
+        # Something flat that moved in front of the robot fits as well as a robot that moved. So the whole scan must fit
+        # better than from the believed pose, and what fits must not be one straight piece, the less so the smaller its
+        # share is.
+        if float(icp_stats.get("misfit_change", -1.0)) >= 0.0 or (
+            float(icp_stats.get("inlier_shape", 1.0)) < (0.045 if inlier_ratio >= 0.65 else 0.10)
+        ):
+            ok = False
+        mean_err = float(icp_stats.get("final_err", 99.0))
         # Pure sensor/ICP observation classifier (no simulation-parameter reference)
-        is_scan_corrupted = bool(
-            real_scan_cloud
-            and (
-                spike_ratio >= 0.03
-                or icp_inlier_ratio < 0.65
-                or icp_mean_err > 0.08
-            )
-        )
+        is_scan_corrupted = bool(spike_ratio >= 0.03 or inlier_ratio < 0.65 or mean_err > 0.08)
         self.last_icp_stats = {
             "spike_ratio": spike_ratio,
-            "num_inliers": icp_num_inliers,
-            "inlier_ratio": icp_inlier_ratio,
-            "mean_err": icp_mean_err,
+            "num_inliers": num_inliers,
+            "inlier_ratio": inlier_ratio,
+            "mean_err": mean_err,
             "is_scan_corrupted": is_scan_corrupted,
             "is_start_match": is_start_match,
             "ok": bool(ok),
         }
 
-        if is_start_match and real_scan_cloud:
+        if is_start_match:
             diag_n = getattr(self, "_start_icp_diag_count", 0)
             if diag_n % 5 == 0:
                 self.get_logger().info(
                     f"[ICP_START_DIAG #{diag_n}] ok={int(bool(ok))} corrupt={int(is_scan_corrupted)} "
-                    f"spk={spike_ratio:.4f} inl={icp_inlier_ratio:.3f} ({icp_num_inliers}) "
-                    f"merr={icp_mean_err:.4f} y_deg={int(y_eig_degenerate)}"
+                    f"spk={spike_ratio:.4f} inl={inlier_ratio:.3f} ({num_inliers}) "
+                    f"merr={mean_err:.4f} y_deg={int(y_eig_degenerate)}"
                 )
             self._start_icp_diag_count = diag_n + 1
+        if not ok:
+            return
 
-        if ok:
-            is_clean_hq_start = bool(
-                is_start_match
-                and (not is_scan_corrupted)
-                and (icp_num_inliers >= 25)
+        # Measured pose of the robot at the time of the scan
+        x_meas = wx + (c_th * dx_rel - s_th * dy_rel)
+        y_meas = wy + (s_th * dx_rel + c_th * dy_rel)
+        th_meas = normalize_angle(wp_th + dth_rel)
+
+        # Robot-pose innovation outlier rejection:
+        # - Corrupted/low-quality scans keep Step A conservative guard (0.12m jump / 0.16m drift cap)
+        # - Clean high-quality start-anchor scans restore 0.38m jump / 0.42m drift cap for real drift
+        if is_start_match:
+            clean = not is_scan_corrupted and num_inliers >= 25
+            max_p_jump, drift_cap = (0.38, 0.42) if clean else (0.12, 0.16)
+        else:
+            max_p_jump, drift_cap = 0.13, 0.14
+        if math.hypot(x_meas - px, y_meas - py) >= max_p_jump or abs(normalize_angle(th_meas - pth)) >= 0.14:
+            return
+
+        old_corr = (self.corr_x, self.corr_y, self.corr_th)
+        raw_x, raw_y, raw_th = self._odometry_pose(px, py, pth)     # at the time of the scan
+        alpha = self.scan_match_weight
+        x_blend = (1.0 - alpha) * px + alpha * x_meas
+        if y_eig_degenerate or is_scan_corrupted:
+            y_blend, th_blend, new_corr_th = py, pth, self.corr_th
+        else:
+            y_blend = (1.0 - alpha) * py + alpha * y_meas
+            th_blend = normalize_angle(pth + alpha * normalize_angle(th_meas - pth))
+            new_corr_th = normalize_angle(th_blend - raw_th)
+
+        # Guard against cumulative false-ICP debris/wall-slip runaway (robot-frame displacement & yaw)
+        robot_drift_old = math.hypot(px - raw_x, py - raw_y)
+        robot_drift_new = math.hypot(x_blend - raw_x, y_blend - raw_y)
+        if (robot_drift_new > drift_cap and robot_drift_new > robot_drift_old) or (
+            abs(new_corr_th) > 0.06 and abs(new_corr_th) > abs(self.corr_th)
+        ):
+            self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
+            return
+
+        c_c, s_c = math.cos(new_corr_th), math.sin(new_corr_th)
+        self.corr_x = x_blend - (raw_x * c_c - raw_y * s_c)
+        self.corr_y = y_blend - (raw_x * s_c + raw_y * c_c)
+        self.corr_th = new_corr_th
+        new_corr = (self.corr_x, self.corr_y, self.corr_th)
+        pre_corr = getattr(self, "_pre_disconnect_corrector", None)
+        if pre_corr is not None:
+            pre_corr.sync_external_correction(*new_corr)
+        for part in ("dynamic_tracker", "cbf_shield", "semantic_cache", "local_planner", "crossing_scheduler"):
+            obj = getattr(self, part, None)
+            if obj is not None and hasattr(obj, "sync_icp_correction"):
+                obj.sync_icp_correction(old_corr, new_corr)
+        if getattr(self, "latest_scan_pose", None) is not None:
+            self.latest_scan_pose = (x_blend, y_blend, th_blend)
+
+        # The pose now: the new correction applied to the latest odometry
+        self.current_x = self.corr_x + self.raw_odom_x * c_c - self.raw_odom_y * s_c
+        self.current_y = self.corr_y + self.raw_odom_x * s_c + self.raw_odom_y * c_c
+        self.current_theta = normalize_angle(self.raw_odom_theta + self.corr_th)
+
+        self.scan_match_count += 1
+        self._icp_done_scan_stamp = scan_stamp
+        if self.scan_match_count % 10 == 1:
+            self.get_logger().info(
+                f"[LIDAR SCAN MATCH #{self.scan_match_count}] Drift Compensated: "
+                f"Pose=({self.current_x:.2f}, {self.current_y:.2f}, {math.degrees(self.current_theta):.1f}°) | "
+                f"Offset=({self.corr_x:.3f}, {self.corr_y:.3f}, {math.degrees(self.corr_th):.1f}°) | "
+                f"spk={spike_ratio:.3f} inl={inlier_ratio:.2f} merr={mean_err:.3f} "
+                f"corrupt={int(is_scan_corrupted)}"
             )
-            # Reconstruct measured robot world pose
-            x_meas = ref_wp.x + (c_th * dx_rel - s_th * dy_rel)
-            y_meas = ref_wp.y + (s_th * dx_rel + c_th * dy_rel)
-            th_meas = normalize_angle(wp_th + dth_rel)
-
-            # Robot-pose innovation outlier rejection:
-            # - Corrupted/low-quality scans keep Step A conservative guard (0.12m jump / 0.16m drift cap)
-            # - Clean high-quality start-anchor scans restore 0.38m jump / 0.42m drift cap for real drift
-            pose_jump = math.hypot(x_meas - self.current_x, y_meas - self.current_y)
-            yaw_jump = abs(normalize_angle(th_meas - self.current_theta))
-            if is_start_match:
-                max_p_jump = 0.38 if is_clean_hq_start else 0.12
-                drift_cap = 0.42 if is_clean_hq_start else 0.16
-            else:
-                max_p_jump = 0.13
-                drift_cap = 0.14
-            max_y_jump = 0.14
-            if pose_jump < max_p_jump and yaw_jump < max_y_jump:
-                old_corr = (self.corr_x, self.corr_y, self.corr_th)
-                alpha = self.scan_match_weight
-                block_corr_y = bool(y_eig_degenerate or is_scan_corrupted)
-
-                # Blend robot pose directly first, then invert T_corr = T_blend * T_raw^-1
-                x_blend = (1.0 - alpha) * self.current_x + alpha * x_meas
-                if block_corr_y:
-                    y_blend = self.current_y
-                    th_blend = self.current_theta
-                    new_corr_th = self.corr_th
-                else:
-                    y_blend = (1.0 - alpha) * self.current_y + alpha * y_meas
-                    th_blend = normalize_angle(self.current_theta + alpha * normalize_angle(th_meas - self.current_theta))
-                    new_corr_th = normalize_angle(th_blend - self.raw_odom_theta)
-
-                # Guard against cumulative false-ICP debris/wall-slip runaway (robot-frame displacement & yaw)
-                robot_drift_old = math.hypot(self.current_x - self.raw_odom_x, self.current_y - self.raw_odom_y)
-                robot_drift_new = math.hypot(x_blend - self.raw_odom_x, y_blend - self.raw_odom_y)
-                if robot_drift_new > drift_cap and robot_drift_new > robot_drift_old:
-                    self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
-                    return
-                if abs(new_corr_th) > 0.06 and abs(new_corr_th) > abs(self.corr_th):
-                    self._icp_skip_count = getattr(self, "_icp_skip_count", 0) + 1
-                    return
-
-                c_c = math.cos(new_corr_th)
-                s_c = math.sin(new_corr_th)
-                new_corr_x = x_blend - (self.raw_odom_x * c_c - self.raw_odom_y * s_c)
-                new_corr_y = self.corr_y if block_corr_y else (y_blend - (self.raw_odom_x * s_c + self.raw_odom_y * c_c))
-
-                self.corr_x = new_corr_x
-                self.corr_y = new_corr_y
-                self.corr_th = new_corr_th
-                new_corr = (self.corr_x, self.corr_y, self.corr_th)
-                if self.dynamic_tracker is not None:
-                    self.dynamic_tracker.sync_icp_correction(old_corr, new_corr)
-                self.semantic_cache.sync_icp_correction(old_corr, new_corr)
-                local_planner = getattr(self, "local_planner", None)
-                if local_planner is not None and hasattr(local_planner, "sync_icp_correction"):
-                    local_planner.sync_icp_correction(old_corr, new_corr)
-                cross_sched = getattr(self, "crossing_scheduler", None)
-                if cross_sched is not None and hasattr(cross_sched, "sync_icp_correction"):
-                    cross_sched.sync_icp_correction(old_corr, new_corr)
-                scan_pose = getattr(self, "latest_scan_pose", None)
-                if scan_pose is not None:
-                    ox_c, oy_c, oth_c = old_corr
-                    nx_c, ny_c, nth_c = new_corr
-                    d_th_c = normalize_angle(nth_c - oth_c)
-                    c_dc = math.cos(d_th_c)
-                    s_dc = math.sin(d_th_c)
-                    d_tx_c = nx_c - (c_dc * ox_c - s_dc * oy_c)
-                    d_ty_c = ny_c - (s_dc * ox_c + c_dc * oy_c)
-                    srx, sry, srth = scan_pose
-                    self.latest_scan_pose = (
-                        d_tx_c + c_dc * srx - s_dc * sry,
-                        d_ty_c + s_dc * srx + c_dc * sry,
-                        normalize_angle(srth + d_th_c),
-                    )
-
-                self.current_x = x_blend
-                self.current_y = y_blend
-                self.current_theta = th_blend
-
-                self.scan_match_count += 1
-                self._icp_done_scan_stamp = scan_stamp
-                if self.scan_match_count % 10 == 1:
-                    self.get_logger().info(
-                        f"[LIDAR SCAN MATCH #{self.scan_match_count}] Drift Compensated: "
-                        f"Pose=({self.current_x:.2f}, {self.current_y:.2f}, {math.degrees(self.current_theta):.1f}°) | "
-                        f"Offset=({self.corr_x:.3f}, {self.corr_y:.3f}, {math.degrees(self.corr_th):.1f}°) | "
-                        f"spk={spike_ratio:.3f} inl={icp_inlier_ratio:.2f} merr={icp_mean_err:.3f} corrupt={int(is_scan_corrupted)}"
-                    )
 
     def check_proximity_or_next_waypoint(self):
         """Check if robot is within origin, or fetch next backtrack waypoint."""
         if self.start_pose:
-            dist_to_origin = math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y)
+            dist_to_origin = self.start_pose.distance_to(self.current_x, self.current_y)
             if self.use_aruco_docking and dist_to_origin <= self.docking_dist_th:
                 self.get_logger().info(
                     f"Robot arrived within docking perimeter ({dist_to_origin:.2f}m <= {self.docking_dist_th}m). "
@@ -4249,7 +3641,7 @@ class RecoveryController(Node):
                 )
                 self.state = SystemState.HANDOVER_TO_ARUCO
                 return
-            elif not self.use_aruco_docking and dist_to_origin <= self.wp_reach_radius:
+            elif not self.use_aruco_docking and self._home_reached(dist_to_origin):
                 self.get_logger().info(
                     f"Robot arrived at base camp origin ({dist_to_origin:.2f}m <= {self.wp_reach_radius}m). "
                     f"MISSION_COMPLETE."
@@ -4258,51 +3650,55 @@ class RecoveryController(Node):
                 self.state = SystemState.MISSION_COMPLETE
                 return
 
-        if len(self.waypoint_stack) > 0:
-            self.active_target_wp = self.waypoint_stack.pop()
-            self.get_logger().info(
-                f"Next backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
-                f"Remaining stack size: {len(self.waypoint_stack)}"
-            )
-            dx = self.active_target_wp.x - self.current_x
-            dy = self.active_target_wp.y - self.current_y
-            target_heading = math.atan2(dy, dx)
-            heading_diff = abs(normalize_angle(target_heading - self.current_theta))
-            if heading_diff > self.heading_tol:
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.state = SystemState.BACKTRACKING_HYBRID if self.enable_hybrid else SystemState.BACKTRACKING_TRANSLATE
-        else:
-            if not self.use_aruco_docking and self.start_pose and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y) > self.wp_reach_radius:
-                self.active_target_wp = self.start_pose
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.get_logger().info("All backtracked waypoints exhausted. Mission complete.")
-                self.stop_robot()
-                self.state = SystemState.MISSION_COMPLETE if not self.use_aruco_docking else SystemState.HANDOVER_TO_ARUCO
+        self._advance_waypoint(announce=True)
 
     def select_next_waypoint(self):
+        self._advance_waypoint(announce=False)
+
+    def _advance_waypoint(self, announce: bool) -> None:
+        """Pop the next backtrack waypoint and head for it. With the stack empty, head for start_pose while it is
+        farther than wp_reach_radius (only without ArUco docking), otherwise stop and finish."""
         if len(self.waypoint_stack) > 0:
             self.active_target_wp = self.waypoint_stack.pop()
-            dx = self.active_target_wp.x - self.current_x
-            dy = self.active_target_wp.y - self.current_y
-            target_heading = math.atan2(dy, dx)
-            heading_diff = abs(normalize_angle(target_heading - self.current_theta))
-            if heading_diff > self.heading_tol:
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.state = SystemState.BACKTRACKING_HYBRID if self.enable_hybrid else SystemState.BACKTRACKING_TRANSLATE
+            if announce:
+                self.get_logger().info(
+                    f"Next backtrack WP: ({self.active_target_wp.x:.2f}, {self.active_target_wp.y:.2f}). "
+                    f"Remaining stack size: {len(self.waypoint_stack)}"
+                )
+            self._choose_backtracking_state(self.active_target_wp)
+        elif (
+            self.start_pose
+            and ((not self.use_aruco_docking
+                  and self.start_pose.distance_to(self.current_x, self.current_y) > self.wp_reach_radius)
+                 or (self._route_localizer is not None and self.use_aruco_docking
+                     and self.start_pose.distance_to(self.current_x, self.current_y) > self.docking_dist_th))
+        ):
+            self.active_target_wp = self.start_pose
+            self.state = SystemState.BACKTRACKING_ROTATE
         else:
-            if not self.use_aruco_docking and self.start_pose and math.hypot(self.start_pose.x - self.current_x, self.start_pose.y - self.current_y) > self.wp_reach_radius:
-                self.active_target_wp = self.start_pose
-                self.state = SystemState.BACKTRACKING_ROTATE
-            else:
-                self.stop_robot()
-                self.state = SystemState.MISSION_COMPLETE if not self.use_aruco_docking else SystemState.HANDOVER_TO_ARUCO
+            if announce:
+                self.get_logger().info("All backtracked waypoints exhausted. Mission complete.")
+            self.stop_robot()
+            self.state = (SystemState.MISSION_COMPLETE if not self.use_aruco_docking
+                          else SystemState.HANDOVER_TO_ARUCO)
+
+    def _choose_backtracking_state(self, target: Waypoint) -> None:
+        """BACKTRACKING_ROTATE while the heading to target is off by more than heading_tol, otherwise HYBRID, or
+        TRANSLATE without hybrid tracking."""
+        dx = target.x - self.current_x
+        dy = target.y - self.current_y
+        target_heading = math.atan2(dy, dx)
+        heading_diff = abs(normalize_angle(target_heading - self.current_theta))
+        if heading_diff > self.heading_tol:
+            self.state = SystemState.BACKTRACKING_ROTATE
+        else:
+            self.state = (SystemState.BACKTRACKING_HYBRID if self.enable_hybrid
+                          else SystemState.BACKTRACKING_TRANSLATE)
 
     def trigger_emergency_transition(self):
         self.stop_robot()
         self.state = SystemState.EMERGENCY_STOP
+        self._look_until = None
         self.recovery_step_count = 0
         if self.context_rl_policy is not None and (not self.enable_teleop_rl_warmup):
             self.context_rl_policy.reset()
@@ -4312,29 +3708,212 @@ class RecoveryController(Node):
         bb_msg.data = True
         self.pub_blackbox_trigger.publish(bb_msg)
 
-    def stop_robot(self):
-        self.last_cmd_v = 0.0
-        self.last_cmd_w = 0.0
+    def cancel_aruco_docking(self):
+        """Immediately cancel any active ArUco visual docking via /aruco/dock_trigger=False."""
+        pub = getattr(self, "pub_dock_trigger", None)
+        if pub is None:
+            return
         try:
-            if rclpy.ok():
-                stop_cmd = Twist()
-                self.pub_cmd_vel.publish(stop_cmd)
+            cancel_msg = Bool()
+            cancel_msg.data = False
+            pub.publish(cancel_msg)
         except Exception:
             pass
 
+    def _zero_twist(self) -> Any:
+        if Twist is not Any:
+            return Twist()
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            linear=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+            angular=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+        )
+
+    def inhibit_command_output(self, reason: str = "") -> None:
+        """Atomically block non-zero commands BEFORE waiting for _cmd_lock, then emit zero."""
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        if inhibit_ev is None:
+            inhibit_ev = threading.Event()
+            self._cmd_inhibit_event = inhibit_ev
+        inhibit_ev.set()
+        self._cmd_inhibit_reason = str(reason)
+        self.stop_robot()
+
+    def clear_command_inhibit(self) -> None:
+        """Explicitly clear command inhibition on verified re-arm."""
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        if inhibit_ev is not None:
+            inhibit_ev.clear()
+        self._cmd_inhibit_reason = ""
+
+    def _release_accepted_command(self, now_ns: int) -> None:
+        """Robust CBF on: publish at the start of a tick what the last tick accepted, as the model assumes (#111)."""
+        output = getattr(self, "cbf_output", None)
+        if output is None:
+            return
+        self._tick_start_ns = now_ns
+        command = output.begin_tick(now_ns // 1_000_000)
+        if self.state in (SystemState.NORMAL_TELEOP, SystemState.ARUCO_DOCKING):
+            output.stop(other_driver=True)      # the operator or the docking node drives, without this filter
+        if command is not None:
+            self.last_cmd_v, self.last_cmd_w = command
+            cmd = Twist()
+            cmd.linear.x, cmd.angular.z = command
+            self._publish_unless_inhibited(cmd)
+
+    def _request_command(self, output: RobustCbfOutput, v: float, w: float) -> bool:
+        """Robust CBF on: ask for the command of the next tick, stop the robot when it is refused."""
+        self.last_cmd_v, self.last_cmd_w = output.active    # the callers left their wish here; keep what is applied
+        now_ns = self.get_clock().now().nanoseconds
+        at_rest = (abs(self.actual_v) <= 0.005 and abs(self.actual_w) <= 0.02
+                   and 0 <= now_ns - self._odom_rx_ns <= 200_000_000)
+        if (v != 0.0 or w != 0.0) and output.request(
+            v, w, self._robust_cbf_view(output), now_ns - self._tick_start_ns, at_rest
+        ):
+            return True
+        if output.active != (0.0, 0.0):
+            self.get_logger().warn(f"[ROBUST_CBF] stop: {output.reason}", throttle_duration_sec=1.0)
+        self.stop_robot()
+        return False
+
+    def _robust_cbf_view(self, output: RobustCbfOutput) -> Optional[ObstacleView]:
+        """The latest scan and the confirmed movers for the gate, or None when the scan cannot be used.
+
+        The view is as old as the oldest beam. Drivers disagree on which end of a turn they stamp (the one of the LDS-01
+        reads the whole turn first), so a turn is added to the age of the stamp; simulated scans have scan_time 0.
+        """
+        stamp, increment = self.latest_scan_stamp_sec, self.latest_scan_angle_increment
+        if (stamp is None or increment is None or not self.latest_raw_ranges or not self._scan_angles_finite()
+                or not 0.0 <= self.latest_scan_time_s <= 1.0):
+            return None
+        oldest_ms = math.floor(1000.0 * (stamp - self.latest_scan_time_s) + 1e-3)
+        age_ms = self._tick_start_ns // 1_000_000 - output.late_ms - oldest_ms
+        c, s = math.cos(self.current_theta), math.sin(self.current_theta)
+        movers = []
+        for t in self.latest_dynamic_tracks or ():
+            if t.is_confirmed:
+                dx, dy = t.x - self.current_x, t.y - self.current_y
+                movers.append((c * dx + s * dy, c * dy - s * dx, c * t.vx + s * t.vy, c * t.vy - s * t.vx, t.radius))
+        return obstacle_view(output.slot_ms - max(0, age_ms), self.latest_raw_ranges, self.latest_scan_angle_min,
+                             increment, DEFAULT_LIDAR_OFFSET_X, movers, directional=output.directional)
+
+    def publish_cmd_vel_safe(self, cmd: Any) -> bool:
+        """Publish cmd_vel. With the robust CBF on, a recovery command is only requested here: what it accepts goes out
+        at the start of the next tick, and False means that the robot is being stopped. Teleop is never filtered."""
+        if not (math.isfinite(float(cmd.linear.x)) and math.isfinite(float(cmd.angular.z))):
+            self.get_logger().error("a speed that is not a number was asked for: stopping", throttle_duration_sec=1.0)
+            self.stop_robot()
+            return False
+        output = getattr(self, "cbf_output", None)
+        if getattr(self, "_scan_is_empty", False) and self.state != SystemState.NORMAL_TELEOP:
+            self._slow_down(cmd, self.empty_scan_speed_max, float(cmd.linear.x))
+        wheel_max = float(getattr(self, "wheel_speed_max", 0.0))
+        if wheel_max > 0.0 and self.state != SystemState.NORMAL_TELEOP:
+            self._slow_down(cmd, wheel_max, abs(float(cmd.linear.x)) + HALF_TRACK_M * abs(float(cmd.angular.z)))
+        if output is not None and self.state != SystemState.NORMAL_TELEOP:
+            return self._request_command(output, float(cmd.linear.x), float(cmd.angular.z))
+        return self._publish_unless_inhibited(cmd)
+
+    def _slow_down(self, cmd: Any, most: float, asked: float) -> None:
+        """Bring what was asked down to the most allowed, on the same curve. The safety filter has already chosen the
+        command: where the robot may stop it may also do the same slower, but not turn as fast at a lower speed (#148).
+        """
+        if asked > most:
+            cmd.linear.x = self.last_cmd_v = float(cmd.linear.x) * most / asked
+            cmd.angular.z = self.last_cmd_w = float(cmd.angular.z) * most / asked
+
+    def _publish_unless_inhibited(self, cmd: Any) -> bool:
+        """Publish cmd_vel under _cmd_lock, forcing zero if command inhibition is active."""
+        lock = getattr(self, "_cmd_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        inhibit_ev = getattr(self, "_cmd_inhibit_event", None)
+        with guard:
+            if inhibit_ev is not None and inhibit_ev.is_set():
+                self.last_cmd_v = 0.0
+                self.last_cmd_w = 0.0
+                pub = getattr(self, "pub_cmd_vel", None)
+                if pub is not None:
+                    try:
+                        pub.publish(self._zero_twist())
+                    except Exception as exc:
+                        self.get_logger().error(f"zero cmd_vel was not published: {exc!r}")
+                return False
+            self.pub_cmd_vel.publish(cmd)
+            return True
+
+    def stop_robot(self) -> bool:
+        """Publish a zero command. Returns False when it could not be sent (the base may keep its last command)."""
+        output = getattr(self, "cbf_output", None)
+        if output is not None:
+            output.stop()
+        lock = getattr(self, "_cmd_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        with guard:
+            self.last_cmd_v = 0.0
+            self.last_cmd_w = 0.0
+            pub = getattr(self, "pub_cmd_vel", None)
+            if pub is None or (rclpy is not None and not rclpy.ok()):
+                return False
+            try:
+                pub.publish(self._zero_twist())
+            except Exception as exc:
+                self.get_logger().error(f"zero cmd_vel was not published: {exc!r}")
+                return False
+            return True
+
+
+def shutdown_controller_safely(node: Any, rclpy_shutdown_fn: Optional[Any] = None) -> None:
+    """Signal-shielded shutdown sequence ensuring a second stop signal cannot abort cleanup."""
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_handlers: Dict[signal.Signals, Any] = {}
+    if in_main_thread:
+        for sig in STOP_SIGNALS:
+            try:
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, signal.SIG_IGN)
+            except (ValueError, OSError):
+                pass
+
+    def _stop_or_fail() -> None:
+        if node.stop_robot() is False:
+            raise RuntimeError("zero cmd_vel was not sent: the robot may keep its last command")
+
+    def _default_rclpy_shutdown() -> None:
+        if rclpy is not None and rclpy.ok():
+            rclpy.shutdown()
+
+    shutdown_fn = rclpy_shutdown_fn if rclpy_shutdown_fn is not None else _default_rclpy_shutdown
+    steps = (
+        ("inhibit_command_output", lambda: node.inhibit_command_output("SHUTDOWN")),
+        ("stop_robot", _stop_or_fail),
+        ("deliver_stop", lambda: time.sleep(STOP_DELIVERY_S)),
+        ("destroy_node", node.destroy_node),
+        ("rclpy_shutdown", shutdown_fn),
+    )
+    errors: List[Exception] = []
+    try:
+        for step_name, step_fn in steps:
+            try:
+                step_fn()
+            except Exception as exc:
+                errors.append(exc)
+                try:
+                    node.get_logger().error(f"shutdown step {step_name} failed: {exc!r}")
+                except Exception:
+                    pass
+    finally:
+        for sig, handler in prev_handlers.items():
+            try:
+                # None: the old handler was installed from C and cannot be put back; never stay on SIG_IGN
+                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+            except (ValueError, OSError):
+                pass
+    if errors:
+        raise errors[0]
+
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = RecoveryController()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
-    finally:
-        node.stop_robot()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_until_stop_signal(RecoveryController, shutdown_controller_safely, args)
 
 
 if __name__ == '__main__':

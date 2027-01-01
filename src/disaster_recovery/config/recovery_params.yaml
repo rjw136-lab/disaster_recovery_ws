@@ -103,5 +103,20 @@ audio_capture_node:
     alsa_device: "plughw:1,0"      # Generic AB13X USB Audio (check with: arecord -l)
     sample_rate: 48000             # native rate of the AB13X mic (S16_LE, mono)
     channels: 1
-    chunk_duration_sec: 0.5        # 48,000 B per /audio/raw message
-    audio_topic: "/audio/raw"
+    chunk_duration_sec: 0.5        # 48,000 B per /robot_local/audio/raw message
+    audio_topic: "/robot_local/audio/raw"
+
+stream_gate_node:
+  ros__parameters:
+    camera_in_topic: "/robot_local/camera/image_raw/compressed"
+    camera_out_topic: "/camera/image_raw/compressed"
+    audio_in_topic: "/robot_local/audio/raw"
+    audio_out_topic: "/audio/raw"
+    heartbeat_topic: "/heartbeat"
+    status_topic: "/stream_gate/status"
+    heartbeat_timeout_s: 3.0
+    failback_stable_s: 2.0
+    failback_max_gap_s: 0.5
+    require_first_heartbeat: true
+    force_active: false
+    status_rate_hz: 1.0

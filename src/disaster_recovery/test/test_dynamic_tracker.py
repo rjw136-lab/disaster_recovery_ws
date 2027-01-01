@@ -875,3 +875,85 @@ def test_static_partition_doorway_pass_and_fast_rotation_zero_false_positives():
         f"Expected moving cylinder next to perpendicular gate wall under |omega|=0.60 to confirm on hit 5, "
         f"got hit {confirmed_steer}"
     )
+
+
+def test_scan_with_nonfinite_angle_metadata_is_skipped_without_crashing():
+    """#50 review: a /scan whose angle_min/angle_increment is NaN/inf built a NaN trig table and indexed the
+    background grid with int(NaN) (IndexError: index 2147329024 is out of bounds) on a fresh tracker; a tracker that
+    had already seen valid scans still crashed on inf. In RecoveryController this runs before the CBF shield, so the
+    exception killed the node. The scan has no usable bearings: update() must return the current tracks, and the next
+    valid scan must still be processed."""
+    inc = 2.0 * math.pi / 360.0
+    walls = [(-2.0, 1.5, 3.0, 1.5), (-2.0, -1.5, 3.0, -1.5)]  # static corridor only: no movers, so no tracks
+    scan = _raycast_scene(0.0, 0.0, 0.0, boxes_wall_segments=walls)
+    for warm_scans in (0, 3):
+        for bad_min, bad_inc in ((math.nan, inc), (math.inf, inc), (0.0, math.nan), (0.0, -math.inf)):
+            trk = DynamicObstacleTracker()
+            t = 0.0
+            for _ in range(warm_scans):
+                trk.update(0.0, 0.0, 0.0, scan, scan_stamp_sec=t, angle_min=0.0, angle_increment=inc)
+                t += 0.2
+            tracks = trk.update(0.0, 0.0, 0.0, scan, scan_stamp_sec=t, angle_min=bad_min, angle_increment=bad_inc)
+            assert tracks == [], f"warm={warm_scans} metadata=({bad_min}, {bad_inc}): {tracks}"
+            trk.update(0.0, 0.0, 0.0, scan, scan_stamp_sec=t + 0.2, angle_min=0.0, angle_increment=inc)
+            assert trk.last_did_update, f"valid scan after ({bad_min}, {bad_inc}) was not processed"
+
+
+def test_scan_with_unplaceable_pose_is_skipped_without_crashing():
+    """#50 review 2: RecoveryController keeps the pose at which each /scan arrived (latest_scan_pose). A scan that came
+    while /odom was NaN kept a NaN pose; on the first tick after /odom recovered the pose guards passed, and update()
+    raised ValueError in _recenter_grid() on int(floor(NaN)) (OverflowError on inf; a NaN heading raised IndexError
+    later), killing the node. A scan with no pose cannot be placed in the world: update() must treat it as missed, and
+    the next valid scan must still be processed.
+    #50 review 3: so can a finite pose too far out for the grid. The float32/int32 cell indices went out of range from
+    1e9 m (IndexError in _update_background_grids), and past 1e307 m _recenter_grid raised OverflowError."""
+    inc = 2.0 * math.pi / 360.0
+    walls = [(-2.0, 1.5, 3.0, 1.5), (-2.0, -1.5, 3.0, -1.5)]  # static corridor only: no movers, so no tracks
+    scan = _raycast_scene(0.0, 0.0, 0.0, boxes_wall_segments=walls)
+    for warm_scans in (0, 3):
+        for bad_pose in (
+            (math.nan, 0.0, 0.0),
+            (math.inf, 0.0, 0.0),
+            (0.0, -math.inf, 0.0),
+            (0.0, 0.0, math.nan),
+            (1.0e9, 0.0, 0.0),
+            (0.0, -1.0e308, 0.0),
+        ):
+            trk = DynamicObstacleTracker()
+            t = 0.0
+            for _ in range(warm_scans):
+                trk.update(0.0, 0.0, 0.0, scan, scan_stamp_sec=t, angle_min=0.0, angle_increment=inc)
+                t += 0.2
+            tracks = trk.update(*bad_pose, scan, scan_stamp_sec=t, angle_min=0.0, angle_increment=inc)
+            assert tracks == [], f"warm={warm_scans} pose={bad_pose}: {tracks}"
+            trk.update(0.0, 0.0, 0.0, scan, scan_stamp_sec=t + 0.2, angle_min=0.0, angle_increment=inc)
+            assert trk.last_did_update, f"valid scan after pose {bad_pose} was not processed"
+
+
+def test_unplaceable_scan_coasts_tracks_like_a_missed_scan():
+    """#50 review 2: a scan with NaN/inf angle metadata or pose must advance the tracks as a missed scan (KF predict,
+    missed_ticks + 1), not hand them back untouched. The tests above use a corridor with no tracks, so they still
+    passed when the coasting step was dropped."""
+    walls = [(-2.0, -2.0, 3.0, -2.0), (3.0, -2.0, 3.0, 2.0), (3.0, 2.0, -2.0, 2.0), (-2.0, 2.0, -2.0, -2.0)]
+    for bad in (
+        {"angle_min": math.nan},
+        {"angle_increment": math.inf},
+        {"rx": math.nan},
+        {"rth": math.inf},
+        {"rx": 1.0e9},  # #50 review 3: finite, but off the grid's float32/int32 index range (IndexError)
+    ):
+        trk = DynamicObstacleTracker()
+        for k in range(2):
+            trk.update(0.0, 0.0, 0.0, _raycast_scene(0.0, 0.0, 0.0, boxes_wall_segments=walls), scan_stamp_sec=k * 0.20)
+        for i, cy in enumerate([-0.16, -0.08, 0.00]):
+            r = _raycast_scene(0.0, 0.0, 0.0, cylinders=[(1.20, cy, 0.21)], boxes_wall_segments=walls)
+            trk.update(0.0, 0.0, 0.0, r, scan_stamp_sec=0.40 + i * 0.20, now_sec=0.40 + i * 0.20)
+        anchor = trk.tracks[1]
+        assert anchor.vy > 0.25  # precondition: the cylinder moving in +y is tracked
+        y0, missed0 = anchor.y, anchor.missed_ticks
+
+        kw = {"rx": 0.0, "ry": 0.0, "rth": 0.0}
+        kw.update(bad)
+        trk.update(raw_ranges=r, scan_stamp_sec=1.00, now_sec=1.00, **kw)
+        assert trk.tracks[1].missed_ticks == missed0 + 1, f"{bad}: track did not coast as a missed scan"
+        assert trk.tracks[1].y > y0 + 0.02, f"{bad}: track not predicted forward (y {y0:.3f} -> {trk.tracks[1].y:.3f})"

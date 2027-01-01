@@ -1,0 +1,31 @@
+# Sony IMX219 (Raspberry Pi Camera Module V2) Full-FOV 640x480 theoretical pinhole intrinsics
+# Valid when camera_ros runs with sensor_mode:=1640:1232 (2x2 binned full 3280x2464 sensor -> HFOV 62.2 deg).
+# Theoretical focal length: f_px = (3.04 mm / 1.12 um) * (640 / 3280) = 529.62 px (~530.0 px).
+# Replace distortion_coefficients and K with checkerboard calibration (ros2 run camera_calibration cameracalibrator)
+# for sub-centimeter real-world precision.
+image_width: 640
+image_height: 480
+camera_name: imx219__base_soc_i2c0mux_i2c_1_imx219_10_640x480_1640x1232_SBGGR10_CSI2P
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [530.0, 0.0, 320.0,
+         0.0, 530.0, 240.0,
+         0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0,
+         0.0, 1.0, 0.0,
+         0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [530.0, 0.0, 320.0, 0.0,
+         0.0, 530.0, 240.0, 0.0,
+         0.0, 0.0, 1.0, 0.0]

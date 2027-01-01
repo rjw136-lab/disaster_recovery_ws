@@ -232,7 +232,8 @@ def test_recovery_controller_icp_despike_reset_pruning_ultra_close_and_cmd_sync(
     )
 
     # 1) ICP correction syncs latest_scan_pose by exact delta_T = T_new * T_old^-1
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.10, -0.06, 0.10, True))
+    hq = {"num_inliers": 30, "inlier_ratio": 1.0, "final_err": 0.01}
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.03, -0.02, 0.10, True, hq))
     old_pose = ctrl.latest_scan_pose
     ctrl.perform_scan_matching_correction()
     assert ctrl.scan_match_count == 1
@@ -651,7 +652,10 @@ def test_bound_res_pre_vw_nonzero_grad_at_zero_and_pos_and_onnx_non_regression(t
 
 def test_stepA_start_match_icp_guards_and_cbf_vmin_parity(monkeypatch):
     """Verify Step A Gate 2 recovery: strict is_start_match ICP guards (1D degeneracy, drift_cap, max_p_jump, yaw cap, corr_y block) and track cbf_v_min parity."""
+    import inspect
+
     import yaml
+    from disaster_recovery.scan_matching import pl_icp_se2_map
     from disaster_recovery import recovery_controller as rc_mod
 
     RecoveryController, SemanticObjectCache, _, Waypoint = _make_dummy_controller_cls()
@@ -684,6 +688,7 @@ def test_stepA_start_match_icp_guards_and_cbf_vmin_parity(monkeypatch):
         c.get_logger = lambda: types.SimpleNamespace(info=lambda *a, **k: None, warn=lambda *a, **k: None, error=lambda *a, **k: None)
         return c
 
+    hq = {"num_inliers": 100, "inlier_ratio": 1.0, "final_err": 0.01}
     # Build a well-conditioned 2D box cloud around robot (4 walls: x=+/-1.5, y=+/-1.5)
     t = np.linspace(-1.4, 1.4, 25, dtype=np.float32)
     box_pts = np.vstack([
@@ -700,42 +705,42 @@ def test_stepA_start_match_icp_guards_and_cbf_vmin_parity(monkeypatch):
 
     def _spy_icp(*a, **k):
         icp_called["n"] += 1
-        return (0.20, 0.0, 0.0, True)
+        return (0.20, 0.0, 0.0, True, hq)
 
-    monkeypatch.setattr(rc_mod, "icp_match_2d", _spy_icp)
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", _spy_icp)
     c_1d.perform_scan_matching_correction()
     assert icp_called["n"] == 0, "1D-degenerate scan must be rejected before ICP even in is_start_match"
     assert c_1d.scan_match_count == 0
 
-    # 2) Verify strict icp_thresh <= 0.20 and min_inliers >= 25 in is_start_match
-    captured_kwargs = {}
+    # 2) Inliers are counted within <= 0.20 m, and >= 25 of them are needed, in is_start_match
+    limits = {n: q.default for n, q in inspect.signature(pl_icp_se2_map).parameters.items()}
 
     def _capture_icp(*a, **k):
-        captured_kwargs.update(k)
-        return (0.24, 0.03, 0.02, True)
+        limits.update(k)
+        return (0.24, 0.03, 0.02, True, hq)
 
     c_ok = _make_start_ctrl(box_pts)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", _capture_icp)
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", _capture_icp)
     c_ok.perform_scan_matching_correction()
-    assert captured_kwargs["inlier_thresh"] <= 0.20
-    assert captured_kwargs["min_inliers"] >= 25
+    assert limits["eval_thresh_m"] <= 0.20
+    assert limits["min_inliers"] >= 25
     assert c_ok.scan_match_count == 1
 
     # 3) Corrupted scan keeps max_p_jump = 0.12 m (rejects 0.20 m jump in is_start_match)
     c_jump = _make_start_ctrl(box_pts, spike_ratio=0.07)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.20, 0.20, 0.0, True))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.20, 0.20, 0.0, True, hq))
     c_jump.perform_scan_matching_correction()
     assert c_jump.scan_match_count == 0 and c_jump.corr_y == 0.0
 
     # 4) Corrupted scan keeps drift_cap = 0.16 m (blocks cumulative runaway beyond 0.16 m in is_start_match)
     c_drift = _make_start_ctrl(box_pts, raw_xy=(0.20, 0.0), corr=(0.15, 0.0, 0.0), spike_ratio=0.07)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.43, 0.0, 0.0, True))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.43, 0.0, 0.0, True, hq))
     c_drift.perform_scan_matching_correction()
     assert c_drift.scan_match_count == 0 and c_drift.corr_x == pytest.approx(0.15)
 
     # 5) yaw drift cap = 0.06 rad remains enforced in is_start_match
     c_yaw = _make_start_ctrl(box_pts, raw_xy=(0.20, 0.0), corr=(0.0, 0.0, 0.05))
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.20, 0.0, 0.10, True))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.20, 0.0, 0.10, True, hq))
     c_yaw.perform_scan_matching_correction()
     assert c_yaw.scan_match_count == 0 and c_yaw.corr_th == pytest.approx(0.05)
 
@@ -745,7 +750,7 @@ def test_stepA_start_match_icp_guards_and_cbf_vmin_parity(monkeypatch):
         np.column_stack([np.full(30, -1.5, dtype=np.float32), np.linspace(2.0, -2.0, 30, dtype=np.float32)]),
     ]).astype(np.float32)
     c_par = _make_start_ctrl(par_y_pts, raw_xy=(0.20, 0.0), corr=(0.0, 0.02, 0.0))
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.26, 0.08, 0.03, True))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.26, 0.08, 0.03, True, hq))
     c_par.perform_scan_matching_correction()
     assert c_par.scan_match_count == 1
     assert c_par.corr_x == pytest.approx(0.03, abs=1e-6)
@@ -754,7 +759,7 @@ def test_stepA_start_match_icp_guards_and_cbf_vmin_parity(monkeypatch):
 
     # 7) High smoke spike ratio blocks corr_y update purely via sensor observation (smoke_prob=0.0)
     c_smoke = _make_start_ctrl(box_pts, raw_xy=(0.20, 0.0), corr=(0.0, -0.01, 0.0), smoke_prob=0.0, spike_ratio=0.07)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.26, -0.09, 0.02, True))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.26, -0.09, 0.02, True, hq))
     c_smoke.perform_scan_matching_correction()
     assert c_smoke.scan_match_count == 1
     assert c_smoke.corr_x == pytest.approx(0.03, abs=1e-6)
@@ -823,21 +828,21 @@ def test_stepA2_start_match_corrupted_vs_clean_scan_branching(monkeypatch):
 
     # 1) Corrupted branch via each pure observation criterion (spike_ratio, inlier_ratio, mean_err)
     corrupt_cases = [
-        ("spike_ratio", 0.04, {"num_inliers": 90, "num_points": 100, "inlier_ratio": 0.90, "mean_err": 0.02}),
-        ("low_inlier_ratio", 0.0, {"num_inliers": 60, "num_points": 100, "inlier_ratio": 0.60, "mean_err": 0.03}),
-        ("high_mean_err", 0.0, {"num_inliers": 90, "num_points": 100, "inlier_ratio": 0.90, "mean_err": 0.095}),
+        ("spike_ratio", 0.04, {"num_inliers": 90, "num_points": 100, "inlier_ratio": 0.90, "final_err": 0.02}),
+        ("low_inlier_ratio", 0.0, {"num_inliers": 60, "num_points": 100, "inlier_ratio": 0.60, "final_err": 0.03}),
+        ("high_mean_err", 0.0, {"num_inliers": 90, "num_points": 100, "inlier_ratio": 0.90, "final_err": 0.095}),
     ]
     for label, spk, stats in corrupt_cases:
         # 1a) 0.25m jump blocked by conservative max_p_jump=0.12
         c1 = _make_ctrl(box_pts, raw_xy=(0.20, 0.0), spike_ratio=spk)
-        monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, _st=stats, **k: (0.20, 0.25, 0.0, True, _st))
+        monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, _st=stats, **k: (0.20, 0.25, 0.0, True, _st))
         c1.perform_scan_matching_correction()
         assert c1.scan_match_count == 0, f"{label}: 0.25m jump must be rejected under corrupted guard"
         assert c1.last_icp_stats["is_scan_corrupted"] is True
 
         # 1b) Small jump still blocks corr_y / corr_th update while allowing x
         c2 = _make_ctrl(box_pts, raw_xy=(0.20, 0.0), corr=(0.0, -0.02, 0.0), spike_ratio=spk)
-        monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, _st=stats, **k: (0.26, -0.09, 0.03, True, _st))
+        monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, _st=stats, **k: (0.26, -0.09, 0.03, True, _st))
         c2.perform_scan_matching_correction()
         assert c2.scan_match_count == 1, f"{label}: small x correction should still be accepted"
         assert c2.corr_y == pytest.approx(-0.02, abs=1e-9), f"{label}: corr_y must stay frozen"
@@ -845,22 +850,22 @@ def test_stepA2_start_match_corrupted_vs_clean_scan_branching(monkeypatch):
 
         # 1c) drift_cap=0.16 blocks drift growth beyond 0.16m
         c3 = _make_ctrl(box_pts, raw_xy=(0.20, 0.0), corr=(0.15, 0.0, 0.0), spike_ratio=spk)
-        monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, _st=stats, **k: (0.43, 0.0, 0.0, True, _st))
+        monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, _st=stats, **k: (0.43, 0.0, 0.0, True, _st))
         c3.perform_scan_matching_correction()
         assert c3.scan_match_count == 0, f"{label}: drift beyond 0.16m must be blocked"
 
     # 2) Clean but low inlier count (<25) keeps conservative 0.12m/0.16m guards
-    low_cnt_stats = {"num_inliers": 20, "num_points": 25, "inlier_ratio": 0.80, "mean_err": 0.02}
+    low_cnt_stats = {"num_inliers": 20, "num_points": 25, "inlier_ratio": 0.80, "final_err": 0.02}
     c_low = _make_ctrl(box_pts, raw_xy=(0.20, 0.0), spike_ratio=0.0)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.20, 0.25, 0.0, True, low_cnt_stats))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.20, 0.25, 0.0, True, low_cnt_stats))
     c_low.perform_scan_matching_correction()
     assert c_low.scan_match_count == 0, "num_inliers < 25 must NOT receive relaxed 0.38m/0.42m bounds"
 
     # 3) Clean high-quality start scan absorbs 32cm accumulated drift (both x and y)
-    hq_stats = {"num_inliers": 92, "num_points": 100, "inlier_ratio": 0.92, "mean_err": 0.03}
+    hq_stats = {"num_inliers": 92, "num_points": 100, "inlier_ratio": 0.92, "final_err": 0.03}
     # Robot is physically at (0.05, 0.02), raw_odom drifted by (+0.14, -0.30) -> raw_odom=(0.19, -0.28)
     c_clean = _make_ctrl(box_pts, raw_xy=(0.19, -0.28), corr=(0.0, 0.0, 0.0), spike_ratio=0.0)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.05, 0.02, 0.0, True, hq_stats))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.05, 0.02, 0.0, True, hq_stats))
     for step_i in range(6):
         c_clean.latest_scan_stamp_sec = 20.0 + step_i * 0.2
         c_clean.perform_scan_matching_correction()
@@ -872,12 +877,12 @@ def test_stepA2_start_match_corrupted_vs_clean_scan_branching(monkeypatch):
 
     # 4) Clean HQ scan still rejects jumps >= 0.38m and drift > 0.42m
     c_big_jump = _make_ctrl(box_pts, raw_xy=(0.20, 0.0), spike_ratio=0.0)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.20, 0.40, 0.0, True, hq_stats))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.20, 0.40, 0.0, True, hq_stats))
     c_big_jump.perform_scan_matching_correction()
     assert c_big_jump.scan_match_count == 0, "Clean HQ scan must still reject >=0.38m jump"
 
     c_big_drift = _make_ctrl(box_pts, raw_xy=(0.20, 0.0), corr=(0.0, 0.41, 0.0), spike_ratio=0.0)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.20, 0.50, 0.0, True, hq_stats))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.20, 0.50, 0.0, True, hq_stats))
     c_big_drift.perform_scan_matching_correction()
     assert c_big_drift.scan_match_count == 0, "Clean HQ scan must still cap cumulative drift at 0.42m"
 
@@ -889,7 +894,7 @@ def test_stepA2_start_match_corrupted_vs_clean_scan_branching(monkeypatch):
         np.column_stack([np.linspace(1.4, 1.85, 6, dtype=np.float32), np.full(6, -1.7, dtype=np.float32)]),
     ]).astype(np.float32)
     c_up = _make_ctrl(up_pts, raw_xy=(0.10, -0.28), corr=(0.0, 0.0, 0.0), spike_ratio=0.0)
-    monkeypatch.setattr(rc_mod, "icp_match_2d", lambda *a, **k: (0.10, 0.0, 0.0, True, hq_stats))
+    monkeypatch.setattr(rc_mod, "pl_icp_se2_map", lambda *a, **k: (0.10, 0.0, 0.0, True, hq_stats))
     c_up.perform_scan_matching_correction()
     assert c_up.scan_match_count == 1
     assert c_up.corr_y > 0.10, "u_pocket pillar geometry (h_yy ~ 0.09) must NOT false-trigger y_eig_degenerate"
