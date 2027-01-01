@@ -618,5 +618,3 @@ PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q
 |[현장 시험 점검표](docs/FIELD_TEST_CHECKLIST.md)|로봇을 바닥에서 움직이기 전에 볼 것. 마커 도킹 항목은 지금 쓰지 않는다.|
 |[회로와 보정](docs/CIRCUIT_AND_CALIBRATION.md)|가스 센서 결선과 카메라 보정|
 |[WSL 네트워크 설정](docs/WSL_NETWORK_SETUP.md)|관제 PC와 로봇의 통신 설정|
-
-라이선스는 [Apache License 2.0](LICENSE)이다. © 2026 Jongwoo Ro, Kyungpook National University.
