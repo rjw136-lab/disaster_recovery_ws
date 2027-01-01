@@ -64,6 +64,14 @@ def set_thread_env(num_threads: int) -> None:
     os.environ.setdefault('MKL_NUM_THREADS', '1')
 
 
+def _resize_for_letterbox(bgr: np.ndarray, lb: dec.Letterbox) -> np.ndarray:
+    # OpenCV 4.5.4 on Pi rejects even contiguous 1x1 BGR inputs when enlarged.
+    # Linear interpolation of a single pixel is constant in every channel.
+    if bgr.shape[:2] == (1, 1):
+        return np.broadcast_to(bgr, (lb.new_h, lb.new_w, *bgr.shape[2:])).copy()
+    return cv2.resize(bgr, (lb.new_w, lb.new_h), interpolation=cv2.INTER_LINEAR)
+
+
 def preprocess(bgr: np.ndarray, imgsz: int) -> Tuple[np.ndarray, dec.Letterbox]:
     """BGR frame -> (3, imgsz, imgsz) float32 RGB in [0, 1] on a 114-grey letterbox canvas."""
     h, w = bgr.shape[:2]
@@ -72,7 +80,7 @@ def preprocess(bgr: np.ndarray, imgsz: int) -> Tuple[np.ndarray, dec.Letterbox]:
     if (lb.new_w, lb.new_h) == (w, h):
         resized = bgr
     else:
-        resized = cv2.resize(bgr, (lb.new_w, lb.new_h), interpolation=cv2.INTER_LINEAR)
+        resized = _resize_for_letterbox(bgr, lb)
     canvas[lb.pad_y:lb.pad_y + lb.new_h, lb.pad_x:lb.pad_x + lb.new_w] = resized
     chw = canvas[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
     return np.ascontiguousarray(chw), lb
@@ -91,7 +99,7 @@ def select_preprocessor(native: bool) -> Callable[[np.ndarray, int], Tuple[np.nd
         if (lb.new_w, lb.new_h) == (w, h):
             resized = np.ascontiguousarray(bgr)
         else:
-            resized = cv2.resize(bgr, (lb.new_w, lb.new_h), interpolation=cv2.INTER_LINEAR)
+            resized = _resize_for_letterbox(bgr, lb)
         buf = pack(resized, lb.pad_x, lb.pad_y)
         return np.frombuffer(buf, dtype=np.float32).reshape(3, imgsz, imgsz), lb
 

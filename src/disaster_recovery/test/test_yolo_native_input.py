@@ -38,6 +38,22 @@ def test_native_input_matches_reference():
             assert arr.tobytes() == ref.tobytes()
 
 
+@pytest.mark.parametrize('native,size', [(False, 320), (False, 416), (True, 416)])
+def test_single_bgr_pixel_expands_without_opencv_resize(monkeypatch, native, size):
+    # The Pi's OpenCV 4.5.4 fails inside Mat for every enlargement of a 1x1 BGR pixel.
+    if native:
+        extension()
+    convert = rt.select_preprocessor(native)
+    if native:
+        assert convert is not rt.preprocess
+    pixel = np.array([[[17, 75, 220]]], dtype=np.uint8)
+    monkeypatch.setattr(rt.cv2, 'resize', lambda *a, **kw: pytest.fail('1x1 passed to OpenCV'))
+    chw, _ = convert(pixel[:, ::-1], size)
+    assert chw.shape == (3, size, size) and chw.flags.c_contiguous
+    expected = np.array([220, 75, 17], dtype=np.float32) / np.float32(255)
+    assert np.all(chw == expected[:, None, None])
+
+
 def test_native_input_invalid_and_fallback():
     pack = extension().pack
     for src in (np.zeros((1, 1, 3), np.float32), np.ones((3, 3, 2), np.uint8),
