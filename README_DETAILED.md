@@ -1,6 +1,6 @@
 # 🚨 Disaster Recovery TurtleBot3 Burger
 
-> 이 문서는 개발 과정과 모든 실험 기록을 담은 **상세판**이다. 지금 무엇이 구현돼 있고 어떻게 실행하는지는 [`README.md`](README.md)에 짧게 정리했다.
+> 이 문서는 개발 과정과 모든 실험 기록을 담은 **상세판**이다. 주요 기능은 [프로젝트 소개](README.md), 실행 방법은 [운용 지침](docs/OPERATION_GUIDE.md)에 정리했다.
 > 2026-12-23 이전 `CHANGELOG.md`와 트러블슈팅 기록의 `README.md` 절 번호는 이 상세판을 가리킨다.
 
 <p align="center">
@@ -3857,7 +3857,7 @@ export DRIVE_VIEW_URL=http://<서버의 Tailscale 주소>:8791 DRIVE_VIEW_TOKEN=
 
 |분류|문서|내용|
 |:-|:-|:-|
-|**① 설계**|[README](README.md)|지금 구현된 기능·결과·실행 방법 요약|
+|**① 설계**|[연구 내용](RESEARCH.md)|복귀 알고리즘, 실험 결과, 실행 방법|
 ||[종합 설계 가이드북](docs/DISASTER_RECOVERY_GUIDEBOOK.md)|전체 구조·동작 원리·상태 머신|
 ||[통합 구축 보고서](docs/Disaster_Recovery_TurtleBot3_Integration_Report.md) ([docx](docs/Disaster_Recovery_TurtleBot3_Integration_Report.docx))|YOLO26n·오디오·ArUco 연동 구축 내역|
 |**② 알고리즘·결과**|[단계별 알고리즘·RL 변천사](docs/알고리즘_및_강화학습_기법_단계별_변천사.md)|Baseline→Phase 4 기법 총정리|

@@ -1,6 +1,6 @@
 # 운용 지침서
 
-통신 단절 시 자율 복귀하는 TurtleBot3 시스템의 설치, 실행, 종료, 설정 방법을 정리한다. 제안 기법과 실험 결과는 [README.md](../README.md), 개발 과정과 전체 실험 기록은 [README_DETAILED.md](../README_DETAILED.md)에 있다. 기능의 활성화 상태와 설정값은 2026년 12월 26일에 로봇에 설치한 판(`67d85b2`)을 `start_all.sh`로 실행한 경우를 기준으로 한다.
+통신 단절 시 자율 복귀하는 TurtleBot3 시스템의 설치, 실행, 종료, 설정 방법을 정리한다. 복귀 알고리즘과 실험 결과는 [연구 내용](../RESEARCH.md), 개발 과정과 전체 실험 기록은 [README_DETAILED.md](../README_DETAILED.md)에 있다. 기능의 활성화 상태와 설정값은 2026년 12월 26일에 로봇에 설치한 판(`67d85b2`)을 `start_all.sh`로 실행한 경우를 기준으로 한다.
 
 > [!WARNING]
 > 바퀴가 움직인다. 처음에는 바퀴를 지면에서 띄운 상태로 시험하고, 바닥에서는 로봇 옆에 사람이 있어야 한다. **SSH 연결을 끊거나 창을 닫아도 로봇은 멈추지 않는다.** 로봇에는 물리적인 비상 정지 버튼이 없으며, Raspberry Pi 전체가 정지하거나 전원이 차단된 경우는 시험하지 않았다.
@@ -144,7 +144,7 @@ python3 scripts/host/sim.py --stop     # 종료
 |`O`|지나온 경로에 잔해 투하|
 
 > [!NOTE]
-> `sim.py`는 제안 기법이 아니라 [README 2.3.2절](../README.md#exp-return)의 기준 방식(Baseline)으로 복귀한다. 저장소가 `$HOME/disaster_recovery_ws`에 있다고 가정하므로 위치가 다르면 파일 안의 경로를 수정해야 한다. 시작과 종료 시 같은 컴퓨터의 Gazebo와 복귀 제어 노드를 모두 강제로 종료하므로 다른 실험을 실행하는 동안에는 사용하지 않는다.
+> `sim.py`는 [연구 내용 2.3.2절](../RESEARCH.md#exp-return)의 기준 방식(Baseline)으로 복귀한다. 저장소가 `$HOME/disaster_recovery_ws`에 있다고 가정하므로 위치가 다르면 파일 안의 경로를 수정해야 한다. 시작과 종료 시 같은 컴퓨터의 Gazebo와 복귀 제어 노드를 모두 강제로 종료하므로 다른 실험을 실행하는 동안에는 사용하지 않는다.
 
 <a id="robot-start"></a>
 
