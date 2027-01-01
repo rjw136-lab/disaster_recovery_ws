@@ -41,7 +41,7 @@ def _same(a, b):
 def _valid(row):
     if not isinstance(row, list) or len(row) != 5 or type(row[4]) is not bool:
         return False
-    if not all(type(q) in (int, float) and math.isfinite(q) for q in row[:4]):
+    if not all(type(q) in (int, float) and -1.20 <= q <= 1.20 for q in row[:4]):
         return False
     x, left, right, score, _ = row
     return .12 <= x <= 1.20 and -1.0 <= right < left <= 1.0 and 0 <= score <= 1
@@ -78,8 +78,28 @@ class LowBoxMemory:
         self._braked_path = None
         self._clear_frames = 0
         self._approach = None
+        self._return_origin = False
+        self._slow_face = None
+        self._braking_before_crop = False
+        self._distant = None
+        self._last_position = None
+        self._approach_progress = 0.
+        self._excess_motion = 0.
+        self._returning = False
         self._pending = []
         self._fixed = []
+
+    def _slowed_into_crop(self, stamp, x, y, yaw):
+        """Use an earlier floor contact only to verify motion into a centred crop."""
+        if self._slow_face is None:
+            return False
+        ts, px, py, angle, depth, left, right = self._slow_face
+        dx, dy = x - px, y - py
+        c, s = math.cos(angle), math.sin(angle)
+        advance = dx*c + dy*s
+        return (.035 <= stamp-ts <= .45 and abs(math.remainder(yaw-angle, 2*math.pi)) < .16
+                and math.hypot(dx, dy) <= .22*(stamp-ts)+.02
+                and right < dy*c - dx*s < left and advance >= .01 and depth-advance <= .21)
 
     def _revealed(self, stamp, pose, depth, left, right, score):
         """Recognise a brief view of the floor contact after braking and backing up."""
@@ -104,7 +124,82 @@ class LowBoxMemory:
         return (-.25 <= stamp-when <= 1. and math.hypot(pose[0]-rx, pose[1]-ry) < .05
                 and forward <= .002 and turn < .25 and right < 0 < left and score >= .83)
 
-    def observe(self, data, now, history):
+    def _approaching_face(self, stamp, pose, rows, hint, uncertain, history):
+        """Only corroborate a broad near mask against a previously measured floor edge."""
+        if not self._returning or self._fixed or uncertain or self._blind_pose is not None:
+            self._distant = None
+            return False
+        x, y, yaw = pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        if rows:
+            self._distant = None
+            if len(rows) == 1:
+                depth, left, right, score, clipped = rows[0]
+                if (not clipped and depth >= .40 and score >= .83 and right < 0 < left
+                        and .14 <= left-right <= .50):
+                    self._distant = (stamp, x, y, yaw, depth, .5*(left+right))
+                    self._approach_progress = 0.
+                    self._excess_motion = 0.
+                    self._last_position = (x, y)
+            return False
+        if self._distant is None:
+            return False
+        start, ox, oy, angle, distance, offset = self._distant
+        u, v = math.cos(angle), math.sin(angle)
+        # A turn or a retreat between two exposures must also cancel the
+        # association. Use the intervening raw samples, in timestamp order.
+        samples = [(stamp, x, y, yaw)]
+        for row in reversed(history):
+            if row[0] <= self.last_stamp:
+                break
+            if row[0] < stamp:
+                samples.append(row)
+        prev = self.last_stamp
+        px, py = self._last_position
+        if stamp-prev > .25 or stamp-start > 8.:
+            self._distant = None
+            return False
+        for t, sx, sy, angle_now in reversed(samples):
+            advance = u*(sx-ox) + v*(sy-oy)
+            # Allow one 20 mm timing error over any contiguous interval.
+            # Waiting cannot bank distance, nor can each encoder reading add
+            # a fresh allowance to a burst of physically impossible motion.
+            self._excess_motion = max(0., self._excess_motion
+                                      + math.hypot(sx-px, sy-py) - .22*(t-prev))
+            if (not 0 < t-prev <= .15 or not all(map(math.isfinite, (sx, sy, angle_now)))
+                    or abs(math.remainder(angle_now-angle, 2*math.pi)) >= .16
+                    or self._excess_motion > .02
+                    or advance < self._approach_progress-.01 or advance > .22*(t-start)+.04):
+                self._distant = None
+                return False
+            self._approach_progress = max(self._approach_progress, advance)
+            prev, px, py = t, sx, sy
+        self._last_position = (x, y)
+        if hint is None:
+            return False
+        previous = self._distant
+        self._distant = None
+        if not _valid(hint):
+            return False
+        depth, left, right, score, clipped = hint
+        if (clipped or depth > .36 or not .65 <= score < .83 or not .14 <= left-right <= .50
+                or abs(left+right) >= .35*(left-right)):
+            return False
+        # Compare front centres in the same raw wheel frame. A ground edge on
+        # a turn, or an isolated weak mask without the prior, cannot place a disc.
+        lateral = .5*(left+right)
+        dx = x + c*depth - s*lateral - (ox + u*distance - v*offset)
+        dy = y + s*depth + c*lateral - (oy + v*distance + u*offset)
+        if math.hypot(dx, dy) > .06:
+            return False
+        if advance < .14:
+            # A consistent but early mask is neither evidence of a different
+            # object nor sufficient to place an obstacle. Do not renew its age.
+            self._distant = previous
+            return False
+        return True
+
+    def observe(self, data, now, history, *, use_return_evidence=True):
         if not isinstance(data, str) or not 0 < len(data) <= 4096:
             return False
         try:
@@ -119,7 +214,19 @@ class LowBoxMemory:
             return False
         pose = _pose_at(history, stamp)
         if pose is None or not all(map(math.isfinite, pose)):
+            self._distant = None
+            self._slow_face = None
             return False
+        hint = obj.get('floor_hint')
+        if not use_return_evidence:
+            self._return_origin = False
+            self._slow_face = self._distant = None
+            self._braking_before_crop = False
+        ambiguous = obj.get('floor_ambiguous', False) is not False
+        corroborated = use_return_evidence and self._approaching_face(
+            stamp, pose, rows, hint, uncertain or ambiguous, history)
+        if corroborated:
+            rows = [hint]
         self.last_stamp = stamp
         if uncertain:
             self._caution_until = stamp + .32
@@ -141,6 +248,8 @@ class LowBoxMemory:
                 # detections. A later pair might arrive after the wheels stop.
                 if clipped and self._blind_pose is None and right < .10 and left > -.10:
                     self._blind_pose = (stamp, x, y, yaw)
+                    self._braking_before_crop = (
+                        right < 0 < left and score >= .83 and self._slowed_into_crop(stamp, x, y, yaw))
                     self._double_crop = False
                     self._furthest = 0.
                 # No triangulation when the floor contact is cut off.
@@ -156,9 +265,23 @@ class LowBoxMemory:
             new = _Disc(x+c*dx-s*dy, y+s*dx+c*dy, r, stamp)
             if (depth <= .26 and score >= .90 and right < .10 and left > -.10
                     and (self._approach is None or depth < self._approach[1])):
-                self._approach = (new, depth, x, y, c, s)
+                # A missed frame must not move the origin of a brake that is still
+                # in progress. Do not count the two exposures as a confirmed pair.
+                preserve = False
+                if self._return_origin and self._approach is not None:
+                    prior, distance, px, py, ux, uy = self._approach
+                    progress = (x-px)*ux + (y-py)*uy
+                    preserve = (stamp-prior.stamp <= .45 and _same(prior, new)
+                                and progress > 0. and (distance-progress <= .21 or
+                                                       abs(distance-progress-depth) <= .02))
+                if not preserve:
+                    self._approach = (new, depth, x, y, c, s)
+                    self._return_origin = use_return_evidence
+            if (use_return_evidence and depth <= .26 and score >= .83 and right < 0 < left
+                    and (self._slow_face is None or stamp-self._slow_face[0] > .45)):
+                self._slow_face = (stamp, x, y, yaw, depth, left, right)
             pending.append(new)
-            if not any(_same(new, old) and stamp-old.stamp >= .035 for old in previous):
+            if not corroborated and not any(_same(new, old) and stamp-old.stamp >= .035 for old in previous):
                 if self._revealed(stamp, pose, depth, left, right, score):
                     # Keep braking on the crop while waiting for the usual second exposure.
                     self._revealed_foot = new
@@ -198,7 +321,17 @@ class LowBoxMemory:
         if now < self._last_now:
             self.reset()
         self._last_now = now
+        self._returning = returning
+        # Retain the exposure until the last admissible delivery. Matching
+        # still uses the .45 s exposure interval in _slowed_into_crop.
+        if not returning or (self._slow_face is not None and now-self._slow_face[0] > .45+.25):
+            self._slow_face = None
         if not returning:
+            # Retain normal single-frame braking across handover, but cannot
+            # combine observations across manual and return operation.
+            self._return_origin = False
+            self._distant = None
+            self._braking_before_crop = False
             self._retreated = None
             self._double_crop = False
         if self._braked_path is not None:
@@ -212,7 +345,10 @@ class LowBoxMemory:
             # During braking a cropped object can disappear under the camera.
             # Empty images from farther forward cannot clear that blind area.
             # Keep the approach direction only, never invent a floor position.
-            if returning and now-stamp <= .45 and forward >= .01:
+            # The first measured face may have triggered most of the braking
+            # before the camera lost its lower edge. Still require two crops.
+            early = self._braking_before_crop and self._double_crop and forward >= 0.
+            if returning and now-stamp <= .45 and (forward >= .01 or early):
                 self._coasted = True
                 self._furthest = max(self._furthest, forward)
             if returning and self._coasted and forward < -.02 and math.hypot(dx, dy) < .05:
@@ -227,7 +363,8 @@ class LowBoxMemory:
         if self._approach is not None:
             disc, depth, px, py, c, s = self._approach
             advance = (pose[0]-px)*c + (pose[1]-py)*s
-            if now - disc.stamp > .45 or advance < -.01:
+            if (now - disc.stamp > .45 or advance < -.01
+                    or math.hypot(pose[0]-px, pose[1]-py) > .22*(now-disc.stamp)+.02):
                 self._approach = None
             elif returning and advance >= .01 and depth-advance <= .21:
                 if len(self._fixed) < 8 and not any(_same(disc, old) for old in self._fixed):
@@ -283,10 +420,16 @@ class LowBoxMemory:
         discs.append((c*dx+s*dy, c*dy-s*dx, r))
         return discs
 
-    def front_limit(self, now, pose, nose):
+    def front_limit(self, now, pose, nose, *, guard_retreat=True):
         """Extra forward cap only. The existing planner and shield choose the actual turn."""
         if self._clip_hold or (self._coasted and math.cos(pose[2] - self._blind_pose[3]) > 0.):
             return 0.
+        # Allow the camera to reveal a real floor edge before inserting the
+        # planning disc, but do not drive back into the just-vacated blind area.
+        if guard_retreat and self._braked_path is not None:
+            when, _, _, yaw = self._braked_path
+            if self._last_now - when < .45 and math.cos(pose[2]-yaw) > 0.:
+                return 0.
         gap = self._slow - nose if now <= self._slow_until else math.inf
         for x, y, radius in self.planning_discs(pose, nose):
             width = radius + .14

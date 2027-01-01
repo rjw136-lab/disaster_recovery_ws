@@ -76,6 +76,10 @@ class LowBoxNode(Node):
             observation = {'stamp': stamp, 'boxes': boxes}
             if self.detector.evidence.uncertain:
                 observation['uncertain'] = True
+            elif not boxes and getattr(self.detector, 'floor_ambiguous', False):
+                observation['floor_ambiguous'] = True
+            elif not boxes and getattr(self.detector, 'floor_hint', None) is not None:
+                observation['floor_hint'] = self.detector.floor_hint
             payload = json.dumps(observation, allow_nan=False, separators=(',', ':'))
         except Exception as exc:
             self.errors += 1

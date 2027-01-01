@@ -135,3 +135,33 @@ def test_report_distinguishes_rechecks_and_deferred_crops_from_hits(node):
     assert reports[0]['positive_frames'] == 0
     assert reports[0]['rechecked'] == reports[0]['uncertain'] == 1
     assert reports[1]['rechecked'] == reports[1]['uncertain'] == 0
+
+
+def test_low_contrast_evidence_is_separate_and_never_supersedes_an_observation(node):
+    hint = [.22, .1, -.1, .80, False]
+    published = []
+    node.out = SimpleNamespace(publish=lambda m: published.append(json.loads(m.data)))
+    node.detector.floor_hint = hint
+    node.now_sec = lambda: 10.02
+    node.on_image(_frame(10.))
+    assert 'floor_hint' not in published[0] and published[0]['boxes']
+    node.detector.detect_camera = lambda *args, **kwargs: []
+    node.now_sec = lambda: 10.07
+    node.on_image(_frame(10.05))
+    assert published[1]['boxes'] == [] and published[1]['floor_hint'] == hint
+    node.detector.evidence.uncertain = True
+    node.now_sec = lambda: 10.12
+    node.on_image(_frame(10.10))
+    assert published[2]['uncertain'] and 'floor_hint' not in published[2]
+    assert node.hits == 1
+
+def test_ambiguous_masks_cancel_the_link_without_a_brake_or_normal_box(node):
+    sent = []
+    node.out = SimpleNamespace(publish=lambda m: sent.append(json.loads(m.data)))
+    node.detector.detect_camera = lambda *args, **kwargs: []
+    node.detector.floor_ambiguous = True
+    node.now_sec = lambda: 10.03
+    node.on_image(_frame(10.))
+    assert sent[0]['floor_ambiguous'] is True
+    assert not sent[0].get('uncertain') and not sent[0]['boxes'] and 'floor_hint' not in sent[0]
+    assert node.hits == 0

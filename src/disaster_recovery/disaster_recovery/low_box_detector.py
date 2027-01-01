@@ -80,7 +80,7 @@ class FloorEdges:
         pt = lens - ray * (lens[2]/ray[2])
         return float(pt[0]), float(pt[1])
 
-    def decode(self, upright, probability):
+    def decode(self, upright, probability, *, hints=None):
         # ARM ORT 1.19.2 sometimes emits -5.96e-8 for sigmoid at the lower tail.
         eps = np.finfo(np.float32).eps
         if (probability.shape != (32, 24) or not np.isfinite(probability).all()
@@ -94,7 +94,11 @@ class FloorEdges:
                 continue
             values = probability[labels == i]
             score = float(values.mean())
-            if score < (.85 if area < 12 else .83) or values.max() < .90:
+            if values.max() < .90:
+                continue
+            tentative = score < (.85 if area < 12 else .83)
+            if tentative and (hints is None or area < 12 or w < 12
+                              or np.count_nonzero(values >= .83)*2 <= area):
                 continue
             left, right, bottom = int(u)*20, int(u+w)*20 - 1, int(v+h)*20 - 1
             clipped = bottom >= 632
@@ -114,7 +118,12 @@ class FloorEdges:
                 continue
             if (.12 <= x <= 1.20 and -1 <= yr < yl <= 1 and .065 <= yl-yr <= .50
                     and all(map(math.isfinite, (x, yl, yr)))):
-                boxes.append([x, yl, yr, score, clipped])
+                if not tentative:
+                    boxes.append([x, yl, yr, score, clipped])
+                elif (not clipped and x <= .36 and yl-yr >= .14
+                      and abs(yl+yr) < .35*(yl-yr)):
+                    # Never put a weak component in the normal detection list.
+                    hints.append([x, yl, yr, score, False])
         return sorted(boxes, key=lambda b: b[0])[:8]
 
 
@@ -258,6 +267,8 @@ class BoxDetector:
         near_path = Path(model_path).with_suffix('.near.onnx')
         self.near = self._session(ort, options, near_path) if near_path.is_file() else None
         self.evidence = CropEvidence()
+        self.floor_hint = None
+        self.floor_ambiguous = False
         self.pack = camera_packer() if self.edges.mount.rotation_deg == 270 else None
 
     @staticmethod
@@ -285,7 +296,10 @@ class BoxDetector:
 
     def _run(self, upright, chw, stamp=None):
         response, = self.net.run(None, {self.input_name: chw})
-        boxes = self.edges.decode(upright, response[0, 0])
+        hints = [] if stamp is not None else None
+        boxes = self.edges.decode(upright, response[0, 0], hints=hints)
+        self.floor_hint = hints[0] if not boxes and hints and len(hints) == 1 else None
+        self.floor_ambiguous = not boxes and hints is not None and len(hints) > 1
         if stamp is None:
             return boxes
 

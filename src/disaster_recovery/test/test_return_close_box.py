@@ -358,6 +358,16 @@ def test_unmeasured_crop_protects_the_previous_braking_lane_only_during_return(r
         assert m.observe(json.dumps(dict(stamp=t, boxes=crops)), t+.04, [(t, x, 0., 0.)])
         m.prune(t+.04, (x, 0.), returning=True)
     real.raw_odom_x = -.027
+    real.fault_reason = 'HEARTBEAT_TIMEOUT'
+    assert request(real, .06, .55) == (0., 0.)
+    assert request(real, -.08, 0.) == (-.08, 0.)
+    assert request(real, 0., .55) == (0., .55)
+    real.fault_reason = 'GAS_DETECTED'
+    assert request(real, .06, .55) == (.06, .55)
+    real.state = SystemState.NORMAL_TELEOP
+    assert request(real, .22, .0) == (.22, .0)
+    real.state = SystemState.BACKTRACKING_HYBRID
+    real.fault_reason = 'HEARTBEAT_TIMEOUT'
     m.prune(t0+1.3, (-.027, 0.), returning=True)
     assert not m.discs((-.027, 0., 0.))
     discs, points = real._box_geometry()
@@ -443,3 +453,30 @@ def test_camera_retry_only_reaches_the_planner_during_a_current_clear_return(rea
         else:
             assert 'camera_detour_goal' not in plans[0]
         assert plans[0]['semantic_obstacles'] == real._box_geometry()[0]
+
+@pytest.mark.parametrize('state,fault,remember', [
+    ('BACKTRACKING_HYBRID', 'HEARTBEAT_TIMEOUT (4s)', True),
+    ('BACKTRACKING_TRANSLATE', 'HEARTBEAT_TIMEOUT', True),
+    ('BACKTRACKING_HYBRID', 'GAS_DANGER_EXCEEDED', False),
+    ('BACKTRACKING_HYBRID', 'GAS_SENSOR_STALE', False),
+    ('NORMAL_TELEOP', 'HEARTBEAT_TIMEOUT', False),
+    ('ARUCO_DOCKING', 'HEARTBEAT_TIMEOUT', False),
+    ('MISSION_COMPLETE', 'HEARTBEAT_TIMEOUT', False),
+])
+def test_optional_floor_evidence_only_during_route_return(real, state, fault, remember):
+    import json
+    from disaster_recovery.recovery_controller import SystemState
+    real.state = getattr(SystemState, state)
+    real.fault_reason = fault
+    real.last_cmd_v = 0.
+    real._low_boxes.prune(.95, (0., 0.), True)
+    # A control tick can be older than a mode change in a callback.
+    for i in range(61):
+        t, x = 1.+.05*i, .01*i
+        real.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=round((t+.04)*1.e9)))
+        real._odom_history.append((t, x, 0., 0.))
+        boxes = [[.82, .10, -.10, .86, False]] if i == 0 else []
+        hint = [.22, .10, -.10, .79, False] if i == 60 else None
+        msg = json.dumps(dict(stamp=t, boxes=boxes, floor_hint=hint))
+        real.cb_low_boxes(SimpleNamespace(data=msg))
+    assert bool(real._low_boxes.discs((.60, .0, .0))) == remember

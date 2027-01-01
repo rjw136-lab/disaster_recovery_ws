@@ -145,7 +145,10 @@ def test_braking_into_bottom_crop_does_not_clear_after_five_blank_frames(count):
     assert m.front_limit(8., pose, .158) == 0.
     assert math.isinf(m.front_limit(8., (.054, 0., math.pi), .158))
     m.prune(9., (-.04, 0., 0.), returning=True)
-    assert math.isinf(m.front_limit(9., (-.04, 0., 0.), .158))
+    # Only two centred crops justify carrying the stop into the retreat.
+    p = (-.04, 0., 0.)
+    assert math.isinf(m.front_limit(9., p, .158, guard_retreat=False))
+    assert m.front_limit(9., p, .158) == (0. if count == 2 else math.inf)
 
 
 def test_intermittent_clipped_faces_keep_the_first_braking_pose():
@@ -403,3 +406,306 @@ def test_central_view_replaces_lane_even_when_the_measured_front_is_nearer():
     (face,) = m.discs(p)
     assert face[2] < math.hypot(face[0] - lane[0], face[1] - lane[1]) < face[2] + lane[2]
     assert m.planning_discs(p, .158) == [face]
+
+
+@pytest.mark.parametrize('extra', [False, True])
+def test_a_later_measured_foot_cannot_restart_the_braking_distance(extra):
+    m = LowBoxMemory()
+    first = (.187, .08, -.07, .94, False)
+    later = (.177, .08, -.07, .94, False)
+    assert observe(m, 1., first)
+    assert observe(m, 1.05, pose=(.005, 0., 0.))
+    if extra:
+        assert observe(m, 1.1, later, pose=(.008, 0., 0.))
+    m.prune(1.14, (.008, 0.), True)
+    assert not m.discs(ORIGIN)
+    m.prune(1.24, (.012, 0.), True)
+    assert len(m.discs(ORIGIN)) == 1
+    assert m.front_limit(1.8, (.05, 0., 0.), .118) == 0.
+
+
+def _slow_before_crop(*, depth=.24, score=.85, left=.08, right=-.07, yaw=0.,
+                      shift=.045, drift=0., elapsed=.3, reverse=.03,
+                      double=True, returning=True, reset=False, crop_score=.93):
+    m = LowBoxMemory()
+    face = (depth, left, right, score, False)
+    crop = (.169, .077, -.069, crop_score, True)
+    assert observe(m, 1., face)
+    m.prune(1.04, (0., 0.), returning)
+    assert observe(m, 1.05)
+    if reset:
+        m.reset()
+    t = 1.+elapsed
+    assert observe(m, t, crop, pose=(shift, drift, yaw))
+    if double:
+        assert observe(m, t+.06, crop, pose=(shift+.003, drift, yaw))
+    m.prune(t+.1, (shift+.004, drift), True)
+    assert not m.discs(ORIGIN)
+    for k in range(1, 8):
+        assert observe(m, t+.1+k*.05, pose=(shift+.004, drift, yaw))
+    m.prune(t+.6, (shift+.004, drift), True)
+    assert not m.planning_discs(ORIGIN, .118)
+    m.prune(t+.9, (shift-reverse, drift), True)
+    m.prune(t+1.5, (shift-reverse, drift), True)
+    return m
+
+
+def test_reentry_uses_motion_since_measured_slowdown_when_too_little_coast_is_left():
+    m = _slow_before_crop()
+    assert not m.discs(ORIGIN)  # No position inferred from the bottom edge.
+    (x, y, radius), = m.planning_discs(ORIGIN, .118)
+    assert x-radius == pytest.approx(.045+.004+.118)
+    assert y == pytest.approx(0.)
+    assert m.front_limit(3., (.05, 0., 0.), .118) == 0.
+    m.prune(3.1, (.05, 0.), False)
+    assert not m.planning_discs(ORIGIN, .118)
+
+
+@pytest.mark.parametrize('change', [
+    {'depth': .30}, {'depth': .26, 'shift': .02}, {'score': .77},
+    {'left': -.01}, {'right': .01}, {'yaw': .35}, {'drift': .12},
+    {'depth': .18, 'shift': .004}, {'elapsed': .6}, {'reverse': .01},
+    {'double': False}, {'returning': False}, {'reset': True}, {'crop_score': .77},
+])
+def test_reentry_needs_a_recent_aligned_approach_and_a_confirmed_stop(change):
+    m = _slow_before_crop(**change)
+    assert not m.planning_discs(ORIGIN, .118)
+
+
+def _approach_with_hint(reason, turn=0.):
+    m = LowBoxMemory()
+    m.prune(.9, (0., 0.), reason != 'manual')
+    far = (.82, .1, -.1, .86, False)
+    if reason == 'side':
+        far = (.82, .24, .02, .95, False)
+    if reason != 'no_face':
+        assert observe(m, 1., far, pose=(0., 0., turn))
+    for i in range(1, 60):
+        t = 1.+.05*i
+        x = i*.01
+        if reason == 'gap' and 8 < i < 21:
+            continue
+        if i == 39:
+            if reason == 'reset':
+                m.reset()
+            if reason == 'return':
+                m.prune(t-.01, (x, 0.), False)
+            if reason == 'clock':
+                m.prune(1., (0., 0.), True)
+        if reason == 'crop' and i == 29:
+            assert observe(m, t, (.165, .07, -.07, .86, True), pose=(x, 0., turn))
+        else:
+            assert observe(m, t, pose=(x*math.cos(turn), x*math.sin(turn), turn))
+        m.prune(t+.04, (x*math.cos(turn), x*math.sin(turn)), reason != 'manual')
+    assert not m.discs(ORIGIN)
+    assert m.front_limit(4., ORIGIN, .118) == (0. if reason == 'crop' else math.inf)
+    x = .60 if reason != 'stationary' else .0
+    p = (x*math.cos(turn), x*math.sin(turn)+(.18 if reason=='drift' else 0.),
+         turn+(.55 if reason=='turned' else 0.))
+    hint = [.22, .105, -.105, .79, False]
+    if reason == 'different':
+        hint[0] = .34
+    if reason == 'cut':
+        hint[-1] = True
+    if reason == 'weak':
+        hint[3] = .63
+    d = dict(stamp=4., boxes=[], floor_hint=hint, uncertain=(reason=='uncertain'))
+    assert m.observe(json.dumps(d), 4.04, [(4., *p)])
+    return m, p
+
+
+@pytest.mark.parametrize('turn', [0., 1.3, -3.13])
+def test_match_a_close_hint_to_a_measured_face_in_raw_odometry(turn):
+    m, p = _approach_with_hint('match', turn)
+    (x, y, r), = m.discs(p)
+    assert .28 < x < .34 and abs(y) < 1.e-6 and r > .1
+    assert m.front_limit(4.5, p, .118) < .15
+
+
+@pytest.mark.parametrize('reason', [
+    'no_face', 'side', 'gap', 'reset', 'return', 'clock', 'manual', 'crop',
+    'stationary', 'drift', 'turned', 'different', 'cut', 'weak', 'uncertain',
+])
+def test_unconfirmed_hint_alone_does_not_stop_or_map_a_box(reason):
+    m, p = _approach_with_hint(reason)
+    assert not m.discs(p)
+    expected = {'uncertain': .06, 'crop': 0.}.get(reason, math.inf)
+    assert m.front_limit(4.1, p, .118) == expected
+
+@pytest.mark.parametrize('reason', ['gap_at_odometry', 'jump', 'side_jump', 'reversal',
+                                    'invalid_hint', 'unrelated_hint', 'hold_and_jump'])
+def test_no_link_through_an_odometry_or_detection_discontinuity(reason):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.82, .105, -.105, .88, False))
+    for i in range(1, 61):
+        t = 1.+i*.05
+        x, y = i*.01, 0.
+        if reason == 'hold_and_jump' and i < 60:
+            x = 0.
+        if reason == 'jump' and 26 <= i < 30:
+            x = .26
+        if reason == 'side_jump' and 26 <= i < 30:
+            y = .15
+        if reason == 'reversal' and i == 29:
+            x = .24
+        if i == 33 and reason == 'gap_at_odometry':
+            assert not m.observe(json.dumps(dict(stamp=t, boxes=[])), t+.04, [])
+            continue
+        hint = [.22, .105, -.105, .79, False] if i == 60 else None
+        if reason == 'invalid_hint' and i == 60:
+            hint[3] = 10**400
+        if reason == 'unrelated_hint' and i == 41:
+            hint = [.18, .105, -.105, .79, False]
+        msg = json.dumps(dict(stamp=t, boxes=[], floor_hint=hint))
+        assert m.observe(msg, t+.04, [(t, x, y, 0.)])
+    assert not m.discs((.6, 0., 0.))
+    assert m.front_limit(4.10, (.6, 0., 0.), .118) == math.inf
+
+@pytest.mark.parametrize('modes,extra,expected', [
+    ((True, True, True), True, True),
+    ((False, True, True), True, False),
+    ((True, False, True), True, False),
+    ((True, None, True), True, False),
+    ((True, True, False), True, False),
+    ((False, False, False), True, False),
+    ((False, True, True), False, True),
+])
+def test_brake_origin_preservation_cannot_bridge_a_manual_or_gas_transition(modes, extra, expected):
+    m = LowBoxMemory()
+    for i, mode in enumerate(modes):
+        t, x = 1.+i*.10, i*.004
+        rows = [[.187-x, .08, -.07, .94, False]] if i == 0 or (i == 2 and extra) else []
+        if mode is None:
+            assert observe(m, t-.05, pose=(x-.002, 0., 0.))
+            m.prune(t, (x, 0.), False)
+            continue
+        msg = json.dumps(dict(stamp=t, boxes=rows))
+        assert m.observe(msg, t+.04, [(t, x, 0., 0.)], use_return_evidence=mode)
+    m.prune(1.34, (.012, 0.), True)
+    assert bool(m.discs(ORIGIN)) == expected
+
+
+def test_a_normal_pair_at_handover_still_marks_a_box():
+    m = LowBoxMemory()
+    assert observe(m, 1., FACE)
+    m.prune(1.1, (0., 0.), False)
+    assert observe(m, 1.2, FACE)
+    assert len(m.discs(ORIGIN)) == 1
+
+@pytest.mark.parametrize('gap', ['turn', 'reverse', 'ambiguous', 'continuous'])
+def test_link_checks_all_available_odometry_between_camera_exposures(gap):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.52, .10, -.10, .86, False))
+    hist = [(1., 0., 0., 0.)]
+    for i in range(1, 61):
+        t = 1.+.05*i
+        x, yaw = .005*i, 0.
+        if gap == 'turn':
+            yaw = max(0., .165-.016*abs(i-30))
+        if gap == 'reverse' and 28 <= i <= 34:
+            # Reverse 12 mm, then resume. Looking only at i=28 and
+            # i=32 would show a net forward displacement of 8 mm.
+            x = (.140, .134, .128, .138, .148, .159, .170)[i-28]
+        hist.append((t, x, 0., yaw))
+        if 28 < i < 32:
+            continue
+        obj = dict(stamp=t, boxes=[])
+        if gap == 'ambiguous' and i == 32:
+            obj['floor_ambiguous'] = True
+        if i == 60:
+            obj['floor_hint'] = [.22, .105, -.105, .79, False]
+        assert m.observe(json.dumps(obj), t+.04, hist)
+    assert bool(m.discs((.30, 0., 0.))) == (gap == 'continuous')
+
+
+@pytest.mark.parametrize('delay', [.035, .11, .24])
+def test_braking_then_crop_is_matched_by_exposure_time_even_across_ticks(delay):
+    m = LowBoxMemory()
+    def progress(t):
+        initial = .035*min(1., max(0., (t-1.)/.4))
+        coast = .004*min(1., max(0., (t-1.4)/.1))
+        retreat = .034*min(1., max(0., (t-2.)/.4))
+        return initial + coast - retreat
+
+    events = [(1.+i*.05+delay, i) for i in range(47)]
+    events.extend((.97+i*.1, -1) for i in range(25))
+    for now, i in sorted(events):
+        if i == -1:
+            m.prune(now, (progress(now), 0.), True)
+            continue
+        t = 1.+i*.05
+        rows = [(.24, .08, -.07, .85, False)] if i == 0 else []
+        if i in (8, 9):
+            rows = [(.169, .077, -.069, .93, True)]
+        assert observe(m, t, *rows, pose=(progress(t), 0., 0.), delay=delay)
+    assert not m.discs(ORIGIN)
+    assert len(m.planning_discs(ORIGIN, .118)) == 1
+
+
+@pytest.mark.parametrize('first_hint,expect', [(.36, True), (.23, False)])
+def test_only_a_consistent_early_hint_can_wait_for_enough_displacement(first_hint, expect):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.45, .10, -.10, .88, False))
+    for i in range(1, 16):
+        t, x = 1.+i*.05, .01*i
+        hint = None
+        if i in (9, 15):
+            hint = [first_hint if i == 9 else .30, .10, -.10, .80, False]
+        payload = json.dumps(dict(stamp=t, boxes=[], floor_hint=hint))
+        assert m.observe(payload, t+.04, [(t, x, 0., 0.)])
+        m.prune(t+.04, (x, 0.), True)
+        if i < 15:
+            assert not m.discs(ORIGIN)
+            assert math.isinf(m.front_limit(t+.04, (x, 0., 0.), .118))
+    assert bool(m.discs(ORIGIN)) == expect
+
+
+def test_a_high_rate_odometry_jump_cannot_spend_the_tolerance_on_every_sample():
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.52, .10, -.10, .88, False))
+    for i in range(1, 11):
+        assert observe(m, 1.+.1*i)
+    history = [(2.+i*.02, .024*i, 0., 0.) for i in range(11)]
+    for i in (5, 10):
+        hint = [.28, .10, -.10, .81, False] if i == 10 else None
+        t = history[i][0]
+        assert m.observe(json.dumps(dict(stamp=t, boxes=[], floor_hint=hint)),
+                         t+.04, history[:i+1])
+    assert not m.discs(ORIGIN)
+
+
+def test_a_second_consistent_measurement_just_outside_the_crop_keeps_braking_progress():
+    m = LowBoxMemory()
+    assert observe(m, 1., (.26, .08, -.08, .94, False))
+    for i in range(1, 6):
+        assert observe(m, 1.+.05*i, pose=(.008*i, 0., 0.))
+    assert observe(m, 1.28, (.215, .08, -.08, .94, False), pose=(.045, 0., 0.))
+    assert not m.discs(ORIGIN)
+    m.prune(1.36, (.051, 0.), True)
+    assert len(m.discs(ORIGIN)) == 1
+
+
+def test_odometry_discontinuities_do_not_establish_an_obstacle_or_braking_lane():
+    m = LowBoxMemory()
+    assert observe(m, 1., (.24, .08, -.08, .94, False))
+    m.prune(1.2, (1., 0.), True)
+    assert not m.discs(ORIGIN)
+    assert not _slow_before_crop(shift=3.).planning_discs((3., 0., 0.), .118)
+
+
+def test_no_forward_gap_between_retreat_and_planning_without_a_floor_distance():
+    m = _cropped_approach()
+    p = (-.027, 0., .0)
+    for i in range(5):
+        t = 1.74+.10*i
+        m.prune(t, p, True)
+        assert not m.planning_discs(p, .118)
+        assert m.front_limit(t, p, .118) == 0.
+        assert math.isinf(m.front_limit(t, (*p[:2], math.pi), .118))
+        assert math.isinf(m.front_limit(t, p, .118, guard_retreat=False))
+    m.prune(2.24, p, True)
+    assert 0. < m.front_limit(2.24, p, .118) < .10

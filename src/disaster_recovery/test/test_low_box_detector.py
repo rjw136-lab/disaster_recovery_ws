@@ -370,3 +370,57 @@ def test_local_pair_is_optional_and_only_streaming_uses_the_near_mask(tmp_path, 
     assert detector.evidence.rechecked == with_near
     if with_near:
         assert result[0][4] and calls[2][1] is calls[1][1]
+
+
+def test_low_contrast_hint_never_enters_normal_detections_or_survives_a_blank_frame():
+    from types import SimpleNamespace
+    from disaster_recovery.low_box_detector import BoxDetector, CropEvidence
+    mask = np.zeros((32, 24), np.float32)
+    mask[16:27, :] = .62
+    mask[16:23, :] = .92
+    detector = BoxDetector.__new__(BoxDetector)
+    detector.edges = FloorEdges(PARAMS)
+    detector.input_name, detector.near = 'input', None
+    detector.evidence = CropEvidence()
+    detector.net = SimpleNamespace(run=lambda *args: [mask[None, None]])
+    assert detector.detect(BLANK, stamp=2.) == []
+    x, l, r, score, cut = detector.floor_hint
+    assert .16 < x < .31 and l > 0 > r and not cut
+    assert .65 < score < .83
+    mask[:] = 0.
+    assert detector.detect(BLANK, stamp=2.05) == [] and detector.floor_hint is None
+
+
+@pytest.mark.parametrize('mode', ['clipped', 'narrow', 'edge', 'no_majority', 'no_peak', 'far', 'normal'])
+def test_floor_hint_requires_one_broad_visible_low_centre_component(mode):
+    mask = np.zeros((32, 24), np.float32)
+    u, v, w = {
+        'clipped': (0, 21, 24), 'narrow': (8, 16, 8), 'edge': (0, 16, 14),
+        'far': (4, 6, 16),
+    }.get(mode, (0, 16, 24))
+    mask[v:v+11, u:u+w] = .62
+    mask[v:v+(5 if mode == 'no_majority' else 7), u:u+w] = .86 if mode == 'no_peak' else .92
+    if mode == 'normal':
+        mask[v:v+11, u:u+w] = .93
+    hints = []
+    detections = FloorEdges(PARAMS).decode(BLANK, mask, hints=hints)
+    assert not hints and bool(detections) == (mode == 'normal')
+
+def test_separate_weak_floor_components_cancel_an_unconfirmed_match():
+    from types import SimpleNamespace
+    from disaster_recovery.low_box_detector import BoxDetector, CropEvidence
+    mask = np.zeros((32, 24), np.float32)
+    for start in (17, 23):
+        mask[start:start+5, :] = .61
+        mask[start:start+3, :] = .94
+    detector = BoxDetector.__new__(BoxDetector)
+    detector.edges = FloorEdges(PARAMS)
+    detector.input_name, detector.near = 'input', None
+    detector.evidence = CropEvidence()
+    detector.net = SimpleNamespace(run=lambda *args: [mask[None, None]])
+    hints = []
+    assert detector.edges.decode(BLANK, mask, hints=hints) == [] and len(hints) == 2
+    assert detector.detect(BLANK, stamp=2.) == []
+    assert detector.floor_hint is None and detector.floor_ambiguous
+    mask[:] = 0.
+    assert detector.detect(BLANK, stamp=2.05) == [] and not detector.floor_ambiguous

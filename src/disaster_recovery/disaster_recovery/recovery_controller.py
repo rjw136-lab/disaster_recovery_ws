@@ -733,17 +733,21 @@ class RecoveryController(Node):
         if self._low_boxes is None:
             return
         now = self.get_clock().now().nanoseconds * 1e-9
-        if not self._low_boxes.observe(msg.data, now, self._odom_history):
+        returning = self.state in (
+            SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
+            SystemState.BACKTRACKING_HYBRID, SystemState.LOCAL_TD3_AVOIDANCE,
+        )
+        # Check the current mode at delivery, independently of the last control
+        # tick. Gas return still receives the original detections and brakes.
+        route = returning and str(self.fault_reason).startswith("HEARTBEAT_TIMEOUT")
+        if not self._low_boxes.observe(msg.data, now, self._odom_history, use_return_evidence=route):
             return
         # A frame arriving just after a 10 Hz tick can otherwise cost another
         # 100 ms. Only cancel a forward return. The planner owns every restart.
         guard = self._return_clearance
-        if guard is not None and self.last_cmd_v > 0. and self.state in (
-            SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
-            SystemState.BACKTRACKING_HYBRID, SystemState.LOCAL_TD3_AVOIDANCE,
-        ):
+        if guard is not None and self.last_cmd_v > 0. and returning:
             pose = (self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta)
-            if self._low_boxes.front_limit(now, pose, guard.front + guard.radius) == 0.:
+            if self._low_boxes.front_limit(now, pose, guard.front + guard.radius, guard_retreat=route) == 0.:
                 self.stop_robot()
 
     def _box_geometry(self):
@@ -3977,7 +3981,8 @@ class RecoveryController(Node):
                 limit = clearance.limit(points, pose, SCAN_STALE_TIMEOUT_S + 0.20, lidar)
                 if getattr(self, '_low_boxes', None) is not None:
                     limit = min(limit, self._low_boxes.front_limit(
-                        self.get_clock().now().nanoseconds * 1e-9, pose, clearance.front + clearance.radius))
+                        self.get_clock().now().nanoseconds * 1e-9, pose, clearance.front + clearance.radius,
+                        guard_retreat=str(self.fault_reason).startswith("HEARTBEAT_TIMEOUT")))
                 # At 5 Hz a newly inserted obstacle can stay unseen for 20 mm even at 0.10 m/s.
                 if (self.start_pose is not None and not str(self.fault_reason).startswith("GAS_")
                         and self.start_pose.distance_to(self.current_x, self.current_y) <= self.shortcut_rejoin_dist_m):
