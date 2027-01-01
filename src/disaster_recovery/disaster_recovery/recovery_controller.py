@@ -118,6 +118,18 @@ ODOM_STALE_TIMEOUT_S = 0.5
 TELEOP_DEADMAN_TIMEOUT_S = 1.0
 
 
+_BOX_RETURN_STATES = (
+    SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
+    SystemState.BACKTRACKING_HYBRID, SystemState.LOCAL_TD3_AVOIDANCE,
+)
+
+
+def _uses_box_route(state, fault_reason):
+    # A LiDAR pause resumes this same route. Docking and other missions do not.
+    return ((state in _BOX_RETURN_STATES or state == SystemState.OBSTACLE_HOLD)
+            and str(fault_reason).startswith("HEARTBEAT_TIMEOUT"))
+
+
 class RecoveryController(Node):
     def __init__(self):
         super().__init__('recovery_controller')
@@ -733,13 +745,10 @@ class RecoveryController(Node):
         if self._low_boxes is None:
             return
         now = self.get_clock().now().nanoseconds * 1e-9
-        returning = self.state in (
-            SystemState.BACKTRACKING_ROTATE, SystemState.BACKTRACKING_TRANSLATE,
-            SystemState.BACKTRACKING_HYBRID, SystemState.LOCAL_TD3_AVOIDANCE,
-        )
+        returning = self.state in _BOX_RETURN_STATES
         # Check the current mode at delivery, independently of the last control
         # tick. Gas return still receives the original detections and brakes.
-        route = returning and str(self.fault_reason).startswith("HEARTBEAT_TIMEOUT")
+        route = _uses_box_route(self.state, self.fault_reason)
         if not self._low_boxes.observe(msg.data, now, self._odom_history, use_return_evidence=route):
             return
         # A frame arriving just after a 10 Hz tick can otherwise cost another
@@ -2223,8 +2232,10 @@ class RecoveryController(Node):
         now = self.get_clock().now()
         loc = getattr(self, "_route_localizer", None)
         if getattr(self, '_low_boxes', None) is not None:
-            self._low_boxes.prune(now.nanoseconds * 1e-9, (self.raw_odom_x, self.raw_odom_y),
-                                  self.state not in (SystemState.INIT, SystemState.NORMAL_TELEOP))
+            self._low_boxes.prune(
+                now.nanoseconds * 1e-9, (self.raw_odom_x, self.raw_odom_y),
+                self.state not in (SystemState.INIT, SystemState.NORMAL_TELEOP),
+                use_return_evidence=_uses_box_route(self.state, self.fault_reason))
         hold = self._route_hold(now.nanoseconds * 1e-9) if loc is not None else ''
         if hold and loc is not None:
             self.stop_robot()  # cancel even a command accepted for this tick
@@ -3982,7 +3993,7 @@ class RecoveryController(Node):
                 if getattr(self, '_low_boxes', None) is not None:
                     limit = min(limit, self._low_boxes.front_limit(
                         self.get_clock().now().nanoseconds * 1e-9, pose, clearance.front + clearance.radius,
-                        guard_retreat=str(self.fault_reason).startswith("HEARTBEAT_TIMEOUT")))
+                        guard_retreat=_uses_box_route(self.state, self.fault_reason)))
                 # At 5 Hz a newly inserted obstacle can stay unseen for 20 mm even at 0.10 m/s.
                 if (self.start_pose is not None and not str(self.fault_reason).startswith("GAS_")
                         and self.start_pose.distance_to(self.current_x, self.current_y) <= self.shortcut_rejoin_dist_m):

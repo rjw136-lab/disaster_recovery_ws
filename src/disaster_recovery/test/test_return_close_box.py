@@ -480,3 +480,51 @@ def test_optional_floor_evidence_only_during_route_return(real, state, fault, re
         msg = json.dumps(dict(stamp=t, boxes=boxes, floor_hint=hint))
         real.cb_low_boxes(SimpleNamespace(data=msg))
     assert bool(real._low_boxes.discs((.60, .0, .0))) == remember
+
+
+@pytest.mark.parametrize('state,fault,camera,keep', [
+    ('BACKTRACKING_HYBRID', 'HEARTBEAT_TIMEOUT (3.2s)', False, True),
+    ('BACKTRACKING_HYBRID', 'GAS_DANGER_EXCEEDED', False, False),
+    ('BACKTRACKING_HYBRID', 'GAS_SENSOR_STALE', False, False),
+    ('OBSTACLE_HOLD', 'HEARTBEAT_TIMEOUT', True, True),
+    ('OBSTACLE_HOLD', 'HEARTBEAT_TIMEOUT', False, True),
+    ('OBSTACLE_HOLD', 'GAS_SENSOR_STALE', True, False),
+    ('HANDOVER_TO_ARUCO', 'HEARTBEAT_TIMEOUT', False, False),
+    ('ARUCO_DOCKING', 'HEARTBEAT_TIMEOUT', False, False),
+    ('MISSION_COMPLETE', 'HEARTBEAT_TIMEOUT', False, False),
+    ('NORMAL_TELEOP', 'HEARTBEAT_TIMEOUT', False, False),
+])
+def test_braking_lane_expires_at_handover_but_survives_a_lidar_hold(real, state, fault, camera, keep):
+    import json
+    from disaster_recovery.recovery_controller import SystemState
+    m = real._low_boxes
+    start = real.get_clock().now().nanoseconds*1.e-9 - 3.
+    m.prune(start-.05, (0., 0.), True)
+    # A single far face, a straight approach, then a single partial view.
+    for i in range(36):
+        t, x = start+.05*i, .01*i
+        boxes = {0: [[.53, .15, -.15, .88, False]], 35: [[.17, .09, -.08, .86, True]]}
+        message = json.dumps(dict(stamp=t, boxes=boxes.get(i, [])))
+        assert m.observe(message, t+.04, [(t, x, 0., 0.)])
+        m.prune(t+.04, (x, 0.), True)
+    pose = (.32, 0., 0.)
+    m.prune(start+2.1, pose, True)
+    m.prune(start+2.7, pose, True)
+    assert m.planning_discs(pose, .118) and not m.discs(pose)
+
+    real.raw_odom_x = pose[0]
+    real.state = getattr(SystemState, state)
+    real.fault_reason = fault
+    if camera:
+        stamp = start+2.96
+        real._odom_history.append((stamp, *pose))
+        real.cb_low_boxes(SimpleNamespace(data=json.dumps(dict(stamp=stamp, boxes=[]))))
+        assert m.last_stamp == stamp
+    real._route_localizer = None
+    real._release_accepted_command = lambda *args: None
+    real._publish_status = lambda *args: None
+    real._tick_link_restoration = lambda *args: None
+    real._tick_init = lambda: True
+    real.control_loop()
+    assert bool(m.planning_discs(pose, .118)) == keep
+    assert not m.discs(pose)

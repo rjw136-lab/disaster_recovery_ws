@@ -424,3 +424,108 @@ def test_separate_weak_floor_components_cancel_an_unconfirmed_match():
     assert detector.floor_hint is None and detector.floor_ambiguous
     mask[:] = 0.
     assert detector.detect(BLANK, stamp=2.05) == [] and not detector.floor_ambiguous
+
+
+@pytest.mark.parametrize('score', [.869, .87, .92])
+@pytest.mark.parametrize('delta', [.035, .05, .08, .11])
+def test_a_moving_central_crop_can_trigger_one_more_check_without_lowering_scores(delta, score):
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    plain = prepare_rgb(BLANK)
+    changed = plain.copy()
+    changed[:, :, 140:, :] = .25
+    weak = [.17, .09, -.07, .85, True]
+    strong = [.17, .09, -.07, score, True]
+    for k in range(7):
+        assert not state.filter(plain, k*.05, [], lambda: [])
+    for t in (.35, .40):
+        assert not state.filter(changed, t, [], lambda: [])
+    assert not state.filter(changed, .45, [], lambda: [weak])
+    assert state.rechecked and not state.uncertain
+    # Old motion evidence cannot authorize a later crop.
+    result = state.filter(changed, .45+delta, [], lambda: [strong])
+    assert result == ([strong] if delta <= .08 and score >= .87 else [])
+    assert state.uncertain == (delta > .08 and score >= .87)
+
+
+@pytest.mark.parametrize('change', ['still', 'side', 'full', 'multiple', 'weak_again', 'other', 'primary'])
+def test_extra_crop_check_expires_and_cannot_escalate_clutter(change):
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    plain = prepare_rgb(BLANK)
+    weak = [.17, .09, -.07, .85, True]
+    side = [.17, .18, .02, .96, True]
+    full = [.19, .10, -.06, .95, False]
+    if change == 'still':
+        assert not state.filter(plain, .35, [], lambda: [])
+        assert not state.filter(plain, .40, [], lambda: [])
+    else:
+        for k in range(7):
+            assert not state.filter(plain, k*.05, [], lambda: [])
+        plain[:, :, 140:, :] = .25
+        for t in (.35, .40):
+            assert not state.filter(plain, t, [], lambda: [])
+    maybe = {'side': [[.17, .18, .02, .85, True]], 'full': [[.2, .08, -.08, .85, False]],
+             'multiple': [weak, weak]}.get(change, [weak])
+    assert not state.filter(plain, .45, [], lambda: maybe)
+    calls = []
+    def check():
+        calls.append(True)
+        return [side if change == 'other' else weak]
+    main = [full] if change == 'primary' else []
+    assert state.filter(plain, .50, main, check) == main
+    assert not state.filter(plain, .55, [], lambda: pytest.fail("an extra check cannot extend itself"))
+    assert len(calls) == int(change in ('weak_again', 'other'))
+
+
+def test_failed_extra_look_does_not_delay_periodic_centre_check():
+    from types import SimpleNamespace
+    from disaster_recovery.low_box_detector import BoxDetector, CropEvidence
+
+    def calls(with_weak):
+        heat = np.zeros((1, 1, 32, 24), np.float32)
+        det = BoxDetector.__new__(BoxDetector)
+        det.evidence = CropEvidence()
+        det.input_name = 'input'
+        det.edges = FloorEdges(PARAMS)
+        det.net = SimpleNamespace(run=lambda *args: [heat])
+        triggered = []
+
+        def near(*args):
+            triggered.append(i)
+            result = heat.copy()
+            if i == 9 and with_weak:
+                result[:, :, 19:, :] = .85
+                result[:, :, 19, 0] = .95
+            return [result]
+
+        det.near = (SimpleNamespace(run=near), 'input')
+        changed = BLANK.copy()
+        changed[340:] = 255
+        for i in range(21):
+            assert not det.detect(BLANK if i < 7 else changed, stamp=.05*i)
+        return triggered
+
+    basic = calls(False)
+    assert calls(True) == sorted([*basic, 10])
+
+
+def test_rejected_followup_cannot_start_a_probe_or_confirm_a_stationary_floor():
+    from disaster_recovery.low_box_detector import CropEvidence
+    state = CropEvidence()
+    plain = prepare_rgb(BLANK)
+    changed = plain.copy()
+    changed[:, :, 140:, :] = .25
+    weak = [.17, .09, -.07, .85, True]
+    strong = [.17, .09, -.07, .92, True]
+    for k in range(7):
+        assert not state.filter(plain, k*.05, [], lambda: [])
+    for t in (.35, .40):
+        assert not state.filter(changed, t, [], lambda: [])
+    assert not state.filter(changed, .45, [], lambda: [weak])
+    assert not state.filter(changed, .56, [], lambda: [strong])
+    assert state.uncertain
+    for t in (.61, .66):
+        assert not state.filter(changed, t, [], lambda: [strong])
+        assert not state.rechecked
+    assert state.probe_until < .56 and state.last_crop < .56 and state.occluded_until < .56

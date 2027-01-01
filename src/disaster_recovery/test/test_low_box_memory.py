@@ -709,3 +709,433 @@ def test_no_forward_gap_between_retreat_and_planning_without_a_floor_distance():
         assert math.isinf(m.front_limit(t, p, .118, guard_retreat=False))
     m.prune(2.24, p, True)
     assert 0. < m.front_limit(2.24, p, .118) < .10
+
+
+# A missed exposure still interrupts the normal pair rule. A separate
+# corroboration requires motion into the camera's near blind region.
+def _intermittent_face(change='', yaw=0.):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), returning=True)
+    first = [.23, .10, -.10, .85, False]
+    second = [.205, .088, -.09, .87, False]
+    if change == 'side':
+        first[1:3] = [.18, .01]
+    if change == 'weak':
+        first[3] = .8
+    if change == 'different':
+        second[0] = .14
+    if change == 'not_close':
+        first[0], second[0] = .26, .24
+    if change == 'lateral':
+        second[1:3] = [.18, -.01]
+    if change == 'narrow':
+        second[1:3] = [.04, -.05]
+    assert observe(m, 1., first, pose=(0., 0., yaw))
+    steps = 7 if change == 'late' else 3
+    for i in range(1, steps+1):
+        dist = .007*i
+        angle = yaw
+        rows = []
+        t = 1.+.05*i
+        if change == 'still':
+            dist = 0.
+        if change == 'reverse':
+            dist = -.006*i
+        if change == 'jump' and i == 1:
+            dist = .15
+        if change == 'turn' and i == 2:
+            angle += .23
+        if change == 'missing' and i < steps:
+            continue
+        if change == 'reset':
+            m.reset()
+        if change == 'multiple' and i == 1:
+            rows = [FACE, FACE]
+        if i == steps:
+            rows = [second]
+        pose = (math.cos(yaw)*dist, math.sin(yaw)*dist, math.remainder(angle, 2*math.pi))
+        msg = dict(stamp=t, boxes=rows, uncertain=(i == 1 and change == 'uncertain'),
+                   floor_ambiguous=(i == 1 and change == 'ambiguous'))
+        if change == 'missing':
+            t += .2
+            msg['stamp'] = t
+        assert m.observe(json.dumps(msg), t+.04, [(t, *pose)],
+                         use_return_evidence=not (change == 'handover' and i == 1))
+        m.prune(t+.04, pose, change != 'manual')
+    return m, pose
+
+
+@pytest.mark.parametrize('yaw', [0., -1.2, math.pi, -2.75])
+def test_consistent_near_faces_after_misses_survive_braking(yaw):
+    m, pose = _intermittent_face(yaw=yaw)
+    (x, y, r), = m.discs(pose)
+    assert .24 < x < .31 and abs(y) < .015 and r >= .10
+    # The timer for the second slow measurement has expired.
+    for i in range(8):
+        assert observe(m, 1.2+.05*i, pose=pose)
+    m.prune(1.7, pose, True)
+    assert len(m.discs(pose)) == 1
+    assert m.front_limit(1.7, pose, .118) < .13
+
+
+@pytest.mark.parametrize('change', [
+    'side', 'weak', 'different', 'not_close', 'lateral', 'narrow', 'still',
+    'reverse', 'jump', 'turn', 'missing', 'reset', 'late', 'multiple',
+    'uncertain', 'ambiguous', 'handover', 'manual',
+])
+def test_separated_frames_need_consistent_forward_motion_and_two_measured_faces(change):
+    m, pose = _intermittent_face(change)
+    assert not m.discs(pose)
+
+
+def _distant_then_hidden(change='', yaw=.0):
+    m = LowBoxMemory()
+    m.prune(.96, (0., 0.), True)
+    face = [.53, .15, -.15, .88, False]
+    crop = [.17, .092, -.08, .86, True]
+    if change == 'still_far':
+        face[0] = .90
+    if change == 'past':
+        face[0] = .42
+    if change == 'side':
+        face[1:3] = [.26, -.02]
+    if change == 'low_score':
+        crop[3] = .70
+    if change == 'off_axis':
+        crop[1:3] = [.17, .01]
+    if change == 'crop_only':
+        face = None
+
+    def at(x):
+        return (x*math.cos(yaw), x*math.sin(yaw), yaw)
+
+    if face:
+        assert observe(m, 1., face, pose=at(0.))
+    for i in range(1, 36):
+        t = 1.+i*.05
+        if change == 'gap' and 5 <= i <= 12:
+            continue
+        x = .01*i
+        if change == 'backtrack' and i == 17:
+            x -= .025
+        p = at(x)
+        if change == 'turn' and i == 18:
+            p = (*p[:2], yaw+.2)
+        boxes = [crop] if i == 35 else []
+        assert m.observe(json.dumps(dict(stamp=t, boxes=boxes)), t+.04, [(t, *p)],
+                         use_return_evidence=not (change == 'gas' and i == 23))
+        m.prune(t+.04, p, True)
+    end = .38
+    for i in range(1, 11):
+        t = 2.75+.05*i
+        p = at(min(.35+i*.008, end))
+        assert observe(m, t, pose=p)
+        m.prune(t+.04, p, True)
+    assert not m.discs(p)
+    for i in range(1, 10):
+        m.prune(3.3+.1*i, at(max(.32, end-i*.008)), True)
+    m.prune(5., at(.32), True)
+    return m, at(.32)
+
+
+@pytest.mark.parametrize('yaw', [0., -1.4, math.pi])
+def test_single_crop_after_a_consistent_approach_protects_lane_not_fake_depth(yaw):
+    m, p = _distant_then_hidden(yaw=yaw)
+    assert not m.discs(p)
+    (x, y, r), = m.planning_discs(p, .118)
+    assert x-r == pytest.approx(.118+.06)
+    assert y == pytest.approx(0.)
+
+
+@pytest.mark.parametrize('change', [
+    'crop_only', 'still_far', 'past', 'low_score', 'off_axis', 'side',
+    'backtrack', 'turn', 'gap', 'gas',
+])
+def test_one_crop_cannot_protect_an_unrelated_lane(change):
+    m, p = _distant_then_hidden(change)
+    assert not m.discs(p)
+    assert not m.planning_discs(p, .118)
+
+
+def _partial_view(memory, *, distance=.53, interim=0., crop_depth=.17):
+    memory.prune(.95, (0., 0.), True)
+    assert observe(memory, 1., (distance, .15, -.15, .88, False))
+    for i in range(1, 36):
+        t, x = 1.+i*.05, i*.01
+        rows = []
+        if interim and abs(x+interim-distance) < .001:
+            rows = [(interim, .13, -.11, .86, False)]
+        if i == 35:
+            rows = [(crop_depth, .09, -.08, .86, True)]
+        assert observe(memory, t, *rows, pose=(x, 0., 0.))
+        memory.prune(t+.04, (x, 0.), True)
+
+
+@pytest.mark.parametrize('coast', [0., .006, .017])
+def test_verified_approach_protects_a_crop_during_an_immediate_stop_and_loss(coast):
+    m = LowBoxMemory()
+    _partial_view(m)
+    p = (.35+coast, 0., 0.)
+    for i in range(1, 10):
+        t = 2.75+.05*i
+        if i < 7:
+            assert observe(m, t, pose=p)
+        m.prune(t+.04, p, True)
+    assert not m.discs(p)
+    assert m.front_limit(3.9, p, .118) == 0.
+
+
+@pytest.mark.parametrize('when', ['during', 'after', 'callback'])
+def test_manual_and_gas_cannot_inherit_a_projected_braking_lane(when):
+    m = LowBoxMemory()
+    _partial_view(m)
+    m.prune(2.88, (.37, 0.), True)
+    if when == 'callback':
+        assert m.observe(json.dumps(dict(stamp=2.9, boxes=[])), 2.94,
+                         [(2.9, .37, 0., 0.)], use_return_evidence=False)
+    for i in range(1, 10):
+        x = max(.32, .37-i*.007)
+        t = 2.9+.1*i
+        if when == 'callback':
+            m.prune(t, (x, 0.), True)
+        else:
+            m.prune(t, (x, 0.), True, use_return_evidence=when == 'after')
+    m.prune(4.5, (.32, 0.), True, use_return_evidence=False)
+    assert not m.planning_discs((.32, 0., 0.), .118)
+    assert math.isinf(m.front_limit(4.5, (.32, 0., 0.), .118, guard_retreat=False))
+
+
+@pytest.mark.parametrize('depth', [.26, .35, .39])
+def test_consistent_intermediate_view_does_not_erase_approach(depth):
+    m = LowBoxMemory()
+    _partial_view(m, interim=depth)
+    m.prune(2.95, (.37, 0.), True)
+    m.prune(3.7, (.32, 0.), True)
+    m.prune(4.2, (.32, 0.), True)
+    assert m.planning_discs((.32, 0., 0.), .118)
+
+
+def test_a_crop_with_implausible_geometry_cannot_define_the_return_lane():
+    m = LowBoxMemory()
+    _partial_view(m, crop_depth=1.2)
+    m.prune(2.95, (.37, 0.), True)
+    m.prune(3.7, (.32, 0.), True)
+    m.prune(4.2, (.32, 0.), True)
+    assert not m.planning_discs((.32, 0., 0.), .118)
+
+
+@pytest.mark.parametrize('side', [False, True])
+def test_consistent_interrupted_observations_keep_progress_even_with_other_old_boxes(side):
+    m = LowBoxMemory()
+    m.prune(.5, (0., 0.), True)
+    if side:
+        for t in (.6, .7):
+            assert observe(m, t, (.49, .5, .31, .94, False))
+    for i, depth in enumerate([.235, None, .219, None, .21]):
+        t = 1.+i*.05
+        rows = [(depth, .10, -.09, .86, False)] if depth else []
+        assert observe(m, t, *rows, pose=(.004*i, 0., 0.))
+        m.prune(t+.04, (.004*i, 0.), True)
+    assert len(m.discs(ORIGIN)) == 1+int(side)
+
+
+@pytest.mark.parametrize('issue', ['jump', 'spin', 'depth', 'width', 'lateral'])
+def test_new_association_rejects_short_pose_spikes_and_unrelated_fronts(issue):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    near = [.22, .09, -.09, .86, False]
+    if issue == 'width':
+        near[1:3] = [.25, -.25]
+    assert observe(m, 1., near)
+    assert observe(m, 1.05)
+    hist = [(1.05, 0., 0., 0.), (1.099, .01, 0., 0.), (1.10, .01, 0., 0.)]
+    face = [.20, .07, -.07, .86, False]
+    if issue == 'jump':
+        hist[-2] = (1.099, 0., 0., 0.)
+        hist[-1] = (1.10, .019, 0., 0.)
+    if issue == 'spin':
+        hist[-1] = (1.10, .01, 0., .159)
+    if issue == 'depth':
+        face[0] = .26
+        hist[-1] = (1.10, .011, 0., 0.)
+    if issue == 'lateral':
+        face[1:3] = [.20, -.01]
+    data = json.dumps(dict(stamp=1.1, boxes=[face]))
+    assert m.observe(data, 1.14, hist)
+    assert not m.discs(ORIGIN)
+
+
+def test_ambiguous_images_are_not_five_clear_views_of_a_held_crop():
+    m = LowBoxMemory()
+    for t in (1., 1.05):
+        assert observe(m, t, (.17, .1, -.1, .95, True))
+    for i in range(1, 9):
+        t = 1.05+i*.05
+        msg = json.dumps(dict(stamp=t, boxes=[], floor_ambiguous=True))
+        assert m.observe(msg, t+.04, [(t, *ORIGIN)])
+    assert m.front_limit(1.6, ORIGIN, .118) == 0.
+    for i in range(5):
+        assert observe(m, 1.7+.05*i)
+    assert math.isinf(m.front_limit(2., ORIGIN, .118))
+
+
+def test_discontinuous_steering_or_encoder_tick_cannot_move_the_braking_anchor():
+    m = LowBoxMemory()
+    for t in (1., 1.05):
+        assert observe(m, t, (.17, .1, -.1, .95, True))
+    m.prune(1.15, (.4, 0.), True)
+    m.prune(1.4, (-.03, 0.), True)
+    m.prune(2., (-.03, 0.), True)
+    assert not m.planning_discs(ORIGIN, .118)
+
+
+def test_a_recent_close_measurement_survives_expiry_of_an_older_pair():
+    m = LowBoxMemory()
+    m.prune(.9, (0., 0.), True)
+    for i in range(9):
+        t, x = 1.+.05*i, .007*i
+        depth = {0: .25, 4: .22, 8: .19}.get(i)
+        face = [(depth, .095, -.095, .85, False)] if depth else []
+        assert observe(m, t, *face, pose=(x, 0., 0.))
+        m.prune(t+.04, (x, 0.), True)
+    assert len(m.discs(ORIGIN)) == 1
+
+
+def test_a_diagonal_retreat_within_the_wheels_does_not_clear_the_braked_lane():
+    m = LowBoxMemory()
+    _partial_view(m)
+    m.prune(2.95, (.37, 0.), True)
+    for i in range(1, 9):
+        m.prune(3.+.1*i, (.37-i*.006, .009*i), True)
+    m.prune(4.5, (.322, .072), True)
+    assert not m.discs(ORIGIN)
+    assert m.planning_discs((.322, .072, 0.), .118)
+
+
+@pytest.mark.parametrize('depth', [.245, .29, .345])
+def test_far_match_outside_blind_zone_leaves_anchor_to_normal_pair(depth):
+    """Do not lock in an older, more distant footprint one exposure early."""
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (depth+.20, .13, -.13, .86, False))
+    for i in range(1, 20):
+        assert observe(m, 1.+.05*i, pose=(.01*i, 0., 0.))
+    assert observe(m, 2., (depth, .10, -.10, .86, False), pose=(.20, 0., 0.))
+    assert not m.discs(ORIGIN)
+    assert observe(m, 2.05, (depth-.025, .10, -.10, .88, False), pose=(.21, 0., 0.))
+    (x, y, radius), = m.discs(ORIGIN)
+    assert x == pytest.approx(.21+depth-.025+min(.11, .68*radius))
+    assert y == pytest.approx(0.)
+
+
+@pytest.mark.parametrize('width,confirmed', [(.18, True), (.48, False)])
+def test_far_and_full_close_measurements_need_compatible_widths(width, confirmed):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.50, .10, -.10, .86, False))
+    for i in range(1, 30):
+        assert observe(m, 1.+.05*i, pose=(.01*i, 0., 0.))
+    assert observe(m, 2.50, (.20, width/2, -width/2, .85, False), pose=(.30, 0., 0.))
+    assert bool(m.discs(ORIGIN)) == confirmed
+
+
+@pytest.mark.parametrize('middle,delay,expect', [
+    ('measured', 3, True), ('measured', 6, False), ('absent', 3, False),
+    ('too_early', 3, False), ('different', 3, False), ('low_hint', 3, False),
+])
+def test_a_far_view_needs_two_recent_consistent_edges_away_from_blind_zone(middle, delay, expect):
+    m = LowBoxMemory()
+    m.prune(.9, (0., 0.), True)
+    assert observe(m, 1., (.53, .12, -.12, .89, False))
+    for i in range(1, 26):
+        t, x = 1.+.05*i, .01*i
+        boxes, hint = [], None
+        if i == (1 if middle == 'too_early' else 25-delay):
+            if middle == 'too_early':
+                t, x = 1.02, .004
+            row = [.53-x, .12, -.12, .88, False]
+            if middle == 'different':
+                row[1:3] = [.19, -.05]
+            if middle == 'low_hint':
+                row[3] = .62
+                hint = row
+            elif middle != 'absent':
+                boxes = [row]
+        if i == 25:
+            boxes = [[.28, .11, -.11, .89, False]]
+        message = json.dumps(dict(stamp=t, boxes=boxes, floor_hint=hint))
+        assert m.observe(message, t+.03, [(t, x, 0., 0.)])
+        m.prune(t+.03, (x, 0.), True)
+    assert bool(m.discs(ORIGIN)) == expect
+
+
+@pytest.mark.parametrize('change', ['consistent', 'wrong_range', 'wrong_width', 'weak', 'cut', 'no_second'])
+def test_a_weaker_view_cannot_replace_or_hide_a_valid_close_pair(change):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.23, .10, -.10, .85, False))
+    hint = [.209, .09, -.09, .82, False]
+    if change == 'wrong_range':
+        hint[0] = .35
+    if change == 'wrong_width':
+        hint[1:3] = [.25, -.25]
+    if change == 'weak':
+        hint[3] = .60
+    if change == 'cut':
+        hint[4] = True
+    message = json.dumps(dict(stamp=1.05, boxes=[], floor_hint=hint))
+    assert m.observe(message, 1.09, [(1.05, .008, 0., 0.)])
+    assert not m.discs(ORIGIN)
+    if change != 'no_second':
+        assert observe(m, 1.10, (.205, .088, -.09, .87, False), pose=(.016, 0., 0.))
+    assert bool(m.discs(ORIGIN)) == (change == 'consistent')
+
+
+@pytest.mark.parametrize('first', [False, True])
+def test_expiry_of_a_far_view_does_not_consume_a_recent_braking_pair(first):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    for i in range(163):
+        t, x = 1.+i*.05, .005*i
+        depth = {0: 1.03 if first else None, 159: .235, 162: .21}.get(i)
+        rows = [(depth, .095, -.095, .88, False)] if depth else []
+        assert observe(m, t, *rows, pose=(x, 0., 0.))
+        m.prune(t+.04, (x, 0.), True)
+    assert len(m.discs(ORIGIN)) == 1
+
+
+@pytest.mark.parametrize('when', ['before_reverse', 'after_reverse'])
+def test_gas_does_not_inherit_a_route_only_slowdown(when):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    assert observe(m, 1., (.24, .09, -.09, .85, False))
+    for i in range(1, 8):
+        views = [(.169, .077, -.069, .93, True)] if i >= 6 else []
+        x = min(.045, .0075*i)
+        assert observe(m, 1.+.05*i, *views, pose=(x, 0., 0.))
+    m.prune(1.40, (.049, 0.), True)
+    for i in range(1, 8):
+        assert observe(m, 1.4+i*.05, pose=(.049, 0., 0.))
+    m.prune(1.8, (.049, 0.), True)
+    assert m.front_limit(1.8, (.049, 0., 0.), .118) == 0.
+    if when == 'before_reverse':
+        m.prune(1.81, (.049, 0.), True, use_return_evidence=False)
+        assert math.isinf(m.front_limit(1.81, (.049, 0., 0.), .118, guard_retreat=False))
+    m.prune(2., (.015, 0.), True, use_return_evidence=when == 'after_reverse')
+    m.prune(2.6, (.015, 0.), True, use_return_evidence=False)
+    assert not m.planning_discs(ORIGIN, .118)
+
+
+@pytest.mark.parametrize('handover', ['prune', 'camera', 'after_reveal', 'none'])
+def test_single_crop_retreat_is_scoped_to_the_current_route(handover):
+    m = LowBoxMemory()
+    _partial_view(m)
+    m.prune(2.95, (.325, 0.), True)
+    if handover == 'prune':
+        m.prune(2.96, (.325, 0.), True, use_return_evidence=False)
+    message = json.dumps(dict(stamp=3., boxes=[[.198, .095, -.095, .86, False]]))
+    assert m.observe(message, 3.04, [(3., .325, 0., 0.)], use_return_evidence=handover != 'camera')
+    if handover == 'after_reveal':
+        m.prune(3.05, (.325, 0.), True, use_return_evidence=False)
+    assert observe(m, 3.08, pose=(.325, 0., 0.))
+    assert bool(m.discs(ORIGIN)) == (handover == 'none')

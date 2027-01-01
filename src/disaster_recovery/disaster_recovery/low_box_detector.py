@@ -193,6 +193,7 @@ class CropEvidence:
         self.centre = CentreProbe()
         self.uncertain = self.rechecked = False
         self.probe_until = self.last_crop = self.occluded_until = -math.inf
+        self._follow_crop = self.followed_crop = False
 
     def filter(self, chw, stamp, boxes, recheck=None):
         # Lower 40 x 32 samples cover columns 40:440 and rows 300:620 of
@@ -201,6 +202,7 @@ class CropEvidence:
                          for channel in chw[0]])
         self.uncertain = self.rechecked = False
         if not .015 <= stamp-self.last <= .15 or self.previous is None:
+            self._follow_crop = False
             self.count = 0
             self.recent = self.changed = -math.inf
             self.probe_until = stamp + .12
@@ -216,10 +218,27 @@ class CropEvidence:
         self.count += 1
         # Change alone is never a detection. Only consult the small second
         # mask when there is no near face and a new view needs checking.
-        if (recheck is not None and stamp <= max(self.probe_until, self.occluded_until)
+        probing = stamp <= max(self.probe_until, self.occluded_until)
+        self.followed_crop = self._follow_crop and not probing and not boxes
+        self._follow_crop = False
+        if (recheck is not None and (probing or self.followed_crop)
                 and not any(x <= .30 and r < .10 and l > -.10 for x, l, r, _, _ in boxes)):
             self.rechecked = True
-            extra = [b for b in recheck() if b[0] <= .30 and b[1] > -.10 and b[2] < .10 and b[3] >= .87]
+            candidates = recheck()
+            # A broad moving crop at the end of the probe window may become
+            # clear one exposure later. Never return the borderline mask, or
+            # let an extra check extend itself on the same weak evidence.
+            if len(candidates) == 1 and not boxes:
+                x, left, right, score, cut = candidates[0]
+                centred = (cut and x <= .30 and left-right >= .14
+                           and abs(left+right) < .35*(left-right))
+                self._follow_crop = (probing and centred and .83 <= score < .87
+                                     and self.count > 3 and stamp-self.changed <= .20)
+                if self.followed_crop and not centred:
+                    candidates = []
+            elif self.followed_crop:
+                candidates = []
+            extra = [b for b in candidates if b[0] <= .30 and b[1] > -.10 and b[2] < .10 and b[3] >= .87]
             # A weak secondary crop on a steady first view can be a floor
             # seam. Mark it uncertain unless motion or a prior approach
             # supports it. Never discard a primary observation in this test.
@@ -227,6 +246,11 @@ class CropEvidence:
                 accepted = [b for b in extra if not b[4] or b[3] >= .90]
                 self.uncertain = len(accepted) != len(extra)
                 extra = accepted
+            # An expired follow-up must not prime another probe or latch a
+            # stationary crop. Check support before committing any crop state.
+            if self.followed_crop and extra and stamp-self.changed > .20 and stamp-self.recent > .55:
+                self.uncertain = True
+                return boxes
             if extra:
                 self.probe_until = stamp + .32
                 if any(b[4] for b in extra):
@@ -311,6 +335,9 @@ class BoxDetector:
 
         boxes = self.evidence.filter(chw, stamp, boxes, recheck if self.near is not None else None)
         if self.near is None or self.evidence.rechecked or self.evidence.uncertain:
-            self.evidence.centre.pause(stamp, covered=bool(boxes))
+            # The additional look immediately follows an ordinary probe.
+            # A miss must not shift the periodic centre check by a frame.
+            if boxes or not self.evidence.followed_crop:
+                self.evidence.centre.pause(stamp, covered=bool(boxes))
             return boxes
         return self.evidence.centre.check(stamp, boxes, recheck)
