@@ -1,0 +1,186 @@
+# 웹 관제와 3D 공간 재구성
+
+[버전별 알고리즘](../README.md) · [운용 지침](OPERATION_GUIDE.md)
+
+## AI 주행 시점과 360° 누적 지도
+
+**주행 시점**에서는 로봇 뒤에서 경로와 주변 물체를 함께 본다. 오른쪽은 전방 카메라 영상이다. 파란 선은 계획 경로, 청록색 점은 최근 라이다 관측, 노란 테두리는 낮은 장애물을 나타낸다.
+
+![전륜 TurtleBot3 뒤에서 바라본 우회 경로와 낮은 상자, 오른쪽 전방 카메라](images/web_hud_demo.png)
+
+**실습실 재구성** · 실제 카메라로 본 의자와 책장을 로봇 뒤에서 바라본 장면이다. 의자 옆 숫자는 추정 거리다. 영상이 닿지 않는 부분은 단색으로 남는다.
+
+<p align="center">
+  <img src="images/drive_view_lab.png" width="590" alt="실습실 통로 양쪽의 의자 윤곽과 추정 거리, 중앙의 책장을 재구성한 초기 주행 화면">
+</p>
+
+**360° 전체**를 누르면 이전에 본 공간까지 위에서 확인할 수 있다. 로봇이 이동하거나 회전하면서 본 여러 장의 깊이 영상을 주행계 좌표에 맞춰 쌓는다. 카메라 한 장의 시야 밖은 해당 방향을 관측한 뒤에 채워진다.
+
+![360도 전체 보기에서 확인하는 누적 지형, 라이다 측정점, 이동 궤적과 우회 경로](images/web_hud_surround.png)
+
+*실습실 장면은 이전 버전의 실제 관측 예시다. 위아래 웹 화면은 현재 UI와 V100 렌더러에 합성 카메라·깊이·라이다·경로 및 상자 좌표를 입력해 캡처했다. 화면 속 수치와 상자 표시는 모델 성능 측정에 사용하지 않았다.*
+
+## 시스템 구성
+
+| 구성 | 역할 |
+|---|---|
+| [TurtleBot3 · Raspberry Pi 4](../src/disaster_recovery/disaster_recovery/recovery_controller.py) | 라이다·카메라·주행계 처리, 장애물 인식, 복귀 판단과 모터 명령 생성 |
+| [관제 PC · WSL](../scripts/host/start.py) | ROS 2 연결, 지도 작성, 웹 조종과 영상 전송 |
+| [GPU 서버 · V100](../scripts/server/drive_scene.py) | 여러 시점의 깊이 영상과 로봇 자세, 라이다 반사점을 결합해 3D 장면 생성 |
+
+라이다 수신이 끊겨도 카메라와 시각이 맞는 주행계가 있으면 3D 장면을 계속 갱신할 수 있다. **자동 복귀에는 유효한 라이다 스캔이 필요하다.** AI 장면과 맵 사진은 각각 초기화할 수 있고, 두 경우 모두 라이다 지도와 궤적은 남는다.
+
+## AI 화면에 필요한 모델
+
+처음에는 **Depth Pro 2 L만** 설치해 3D 장면을 확인하는 구성을 권장한다. 물체의 이름과 윤곽이 필요하면 YOLO26x를 추가하고, 사람과 의자를 다른 검출기로도 확인하려면 H2-DETR-X를 함께 사용한다. 이 서버는 관제용이다. Pi가 복귀 중 상자를 피하는 데 쓰는 [저상 장애물 검출기](LOW_BOX.md)는 별도로 동작한다.
+
+| 모델 | 용도 | 다운로드와 서버 옵션 |
+|---|---|---|
+| **Depth Pro 2 L** · 필수 | 연속 영상에서 픽셀별 거리 추정 | [Apple 모델 파일](https://huggingface.co/apple/DepthPro2-L/tree/main) · `--depth` |
+| YOLO26x-seg · Objects365 | 가구와 생활용품 등 물체 검출·분할 | [Ultralytics 가중치](https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26x-objv1-seg.pt) · `--wide` |
+| H2-DETR-X-seg | 사람과 의자 등 추가 검출·분할 | [코드](https://github.com/Intellindust-AI-Lab/H2-DETR/tree/0af665f02bd635c6d4bf2408c42531d626a71bf0) · [가중치](https://github.com/capsule2077/H2-DETR/releases/download/v1/h2detr_seg_x.pth) · `--h2` |
+| YOLO26n v3 · 자체 학습 | 낮은 물체와 사람 검출 보조 | [학습 기록](../README_DETAILED.md#yolo-audit) · `--own` · 가중치 미배포 |
+
+[모델 로더](../scripts/server/drive_models.py) → [깊이 영상의 3D 변환](../scripts/server/drive_scene.py) · [라이다 누적](../scripts/server/drive_sweep.py) → [물체 표시](../scripts/server/drive_names.py) → [관제 서버](../scripts/server/drive_view_server.py) → [웹 화면](../src/disaster_recovery/web/phase4_telemetry_hud.html)
+
+<details>
+<summary><b>GPU 서버에 모델 설치 및 WSL 웹 관제 연결</b></summary>
+
+### 1. GPU 서버에서 깊이 모델 준비
+
+저장소 루트에서 실행한다. 실험 환경은 Tesla V100, Python 3.12, PyTorch 2.7.1과 CUDA 12.6이다. NVIDIA 드라이버, EGL, Git과 한글 글꼴이 필요하다. [모델별 사용 조건](../README_DETAILED.md#drive-view)을 먼저 확인한다.
+
+```bash
+python3.12 -m venv "$HOME/.venvs/tb3-view"
+source "$HOME/.venvs/tb3-view/bin/activate"
+python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu126
+python -m pip install -r scripts/server/drive_view_requirements.txt
+MODEL_DIR="$HOME/tb3-models"
+mkdir -p "$MODEL_DIR"
+hf download apple/DepthPro2-L --local-dir "$MODEL_DIR/DepthPro2-L"
+```
+
+C++ 전송을 사용하려면 [V100 빌드 절차](../src/disaster_recovery/native/BUILD.md#v100)에 따라 `_tb3_http`를 빌드하고 출력 폴더를 `PYTHONPATH`에 추가한다. 확장이 없으면 Python HTTP 서버로 실행된다.
+
+### 2. 선택한 검출기 추가
+
+깊이 모델만 사용할 때는 이 단계를 건너뛴다. 아래 명령은 서버에서 같은 셸로 실행한다.
+
+```bash
+curl -fL https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26x-objv1-seg.pt \
+  -o "$MODEL_DIR/yolo26x-objv1-seg.pt"
+
+git clone https://github.com/Intellindust-AI-Lab/H2-DETR.git "$MODEL_DIR/H2-DETR"
+git -C "$MODEL_DIR/H2-DETR" checkout --detach 0af665f02bd635c6d4bf2408c42531d626a71bf0
+curl -fL https://github.com/capsule2077/H2-DETR/releases/download/v1/h2detr_seg_x.pth \
+  -o "$MODEL_DIR/h2detr_seg_x.pth"
+```
+
+### 3. GPU 서버 시작
+
+GPU 서버와 관제 PC에서 같은 임의의 긴 영문·숫자 토큰을 입력한다. 전송은 HTTP이므로 두 장치를 같은 Tailscale 사설망에 연결하고 서버 포트를 인터넷에 공개하지 않는다. 다음 예시는 Bash에서 설치한 검출기만 선택한다.
+
+```bash
+read -rsp "Drive View token: " DRIVE_VIEW_TOKEN && echo
+export DRIVE_VIEW_TOKEN
+options=()
+if [[ -f "$MODEL_DIR/yolo26x-objv1-seg.pt" ]]; then
+  options+=(--wide "$MODEL_DIR/yolo26x-objv1-seg.pt")
+fi
+if [[ -d "$MODEL_DIR/H2-DETR" && -f "$MODEL_DIR/h2detr_seg_x.pth" ]]; then
+  options+=(--h2 "$MODEL_DIR/H2-DETR" "$MODEL_DIR/h2detr_seg_x.pth")
+fi
+python scripts/server/drive_view_server.py --address "$(tailscale ip -4)" --port 8791 \
+  --depth "$MODEL_DIR/DepthPro2-L" "${options[@]}"
+```
+
+### 4. 관제 PC의 WSL에서 연결
+
+서버가 `drive view ready`를 출력하면 WSL에서 다음 환경변수를 지정한다. 주소에는 **GPU 서버**의 Tailscale IPv4를 입력한다.
+
+```bash
+read -rp "GPU server Tailscale IPv4: " GPU_IP
+export DRIVE_VIEW_URL="http://${GPU_IP}:8791"
+read -rsp "Drive View token: " DRIVE_VIEW_TOKEN && echo
+export DRIVE_VIEW_TOKEN
+```
+
+같은 셸에서 아래의 웹 관제 시작 절차를 따른다. 카메라와 주행계가 수신되면 **AI 화면 그리기**를 누른다. **360° 전체**와 **주행 시점**으로 전환할 수 있다. 서버 연결이 없으면 브라우저의 기본 3D 구조 화면을 사용한다.
+
+</details>
+
+## 모의 복귀 성능
+
+15개 환경에서 탐사 주행 45개를 기록하고 각 주행에 잔해를 네 번씩 다르게 배치했다. 아래는 **같은 시뮬레이터에서 단계별 기능을 바꿔** 각 구성에 동일한 180개 배치를 적용한 결과다. 공개한 과거 ZIP별 성적이나 실물 주행 성공률과는 구분해야 한다.
+
+| 구성 | 접촉 없이 도착 | 도착률 | 접촉 | 잘못된 도착 선언 | 시간 초과 |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 44 | `██░░░░░░░░` 24.4% | 120 | 16 | 0 |
+| Phase 1 | 128 | `███████░░░` 71.1% | 32 | 15 | 5 |
+| Phase 2 | 127 | `███████░░░` 70.6% | 37 | 15 | 1 |
+| Phase 3 | 127 | `███████░░░` 70.6% | 37 | 15 | 1 |
+| Phase 4 | 134 | `███████░░░` 74.4% | 19 | 15 | 12 |
+| SIPP · 기존 위치 보정 | 146 | `████████░░` 81.1% | 10 | 15 | 9 |
+| Phase 5 · 경로 측위 | 169 | `█████████░` 93.9% | 5 | 0 | 6 |
+
+출발점에서 25 cm 넘게 떨어진 곳에서 도착을 선언하면 잘못된 도착으로 집계했다. SIPP에 경로 측위를 적용했을 때 이런 사례가 15건에서 0건으로 줄었다. [시험 설계와 전체 결과](ALGORITHM_STAGES.md)
+
+<details>
+<summary>연속 위치 보정을 켰을 때와 껐을 때의 궤적 4개 보기</summary>
+
+아래 그림은 연속 위치 보정의 효과를 따로 살펴본 사례다. 보라색은 보정을 끈 경로, 초록색은 켠 경로다. 무너진 건물과 미끄러운 통로에서는 보정을 켜야 도착했고, 기둥이 오가는 좁은 통로에서는 오히려 실패했다.
+
+![경로 위치 보정 방식에 따른 복귀 궤적 비교](images/results/correction_on_off_routes.png)
+
+</details>
+
+**Phase 5.5 저상 장애물 시험**은 별도로 진행했다. 높이 3 cm 상자 진입과 빈 통로를 포함한 모의 평가 320건에서 317건은 복귀했고 3건은 상자에 접촉했다. 세 접촉 모두 진입 속도 0.17 m/s 조건에서 발생했다. [접촉 사례와 보완 전후 비교](LOW_BOX.md)
+
+## 설치와 실행
+
+### 1. 빌드
+
+Ubuntu 22.04, ROS 2 Humble, C/C++ 컴파일러와 [필수 패키지](../README_DETAILED.md#run-guide)를 준비한다. 관제 PC와 Raspberry Pi에서 각각 실행한다.
+
+```bash
+git clone --branch main https://github.com/rjw136-lab/disaster_recovery_ws.git "$HOME/disaster_recovery_ws"
+cd "$HOME/disaster_recovery_ws"
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install --packages-select disaster_recovery
+source install/setup.bash
+```
+
+### 2. 로봇 없이 모의 복귀 실행
+
+관제 PC에서 아래 명령을 실행하면 움직이는 장애물이 있는 통로에서 한 번 복귀하고 결과를 JSON으로 저장한다.
+
+```bash
+(
+  export TURTLEBOT3_MODEL=burger ROS_LOCALHOST_ONLY=1
+  out_dir="$(mktemp -d)"
+  python3 scripts/host/ab_disaster_benchmark.py \
+    --scenario dynamic_crossfire_alley --trials 1 \
+    --proposed-strategy phase4 --proposed-only \
+    --controller-param enable_route_localizer:=true --out-dir "$out_dir" &&
+  echo "$out_dir"
+)
+```
+
+### 3. 웹 관제 시작
+
+[기체 설정](FRONT_DRIVE.md)과 [네트워크·SSH 연결](OPERATION_GUIDE.md)을 먼저 확인한다. 저상 상자 검출용 모델은 별도로 준비해야 한다. 아래 시작 명령은 실제 로봇 노드도 실행한다.
+
+```bash
+export TB3_LAN_IP="192.0.2.2"  # 로봇의 실제 IP로 변경
+export TB3_ROBOT_USER="lab"    # 로봇의 SSH 계정으로 변경
+python3 scripts/host/start.py --net lan --web
+```
+
+관제 PC에서 [localhost:8080](http://localhost:8080)을 연다. `WASD`로 수동 조종하고 `H`로 복귀를 요청한다. **자동 복귀 중에는 수동 조종용 스페이스바로 정지할 수 없다.** 복귀 해제와 종료 절차는 [운용 지침](OPERATION_GUIDE.md)을 따른다.
+
+```bash
+python3 scripts/host/start.py --net lan --status
+python3 scripts/host/start.py --net lan --stop
+```
+
+[통합 검증 기록](INTEGRATION.md) · [전체 실험 기록](../README_DETAILED.md) · [라이선스](../LICENSE)
