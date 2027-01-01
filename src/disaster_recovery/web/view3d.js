@@ -68,10 +68,11 @@ window.createView3D = function createView3D(canvas) {
   // Drawn where it is, but its depth as if it lay m metres nearer to the viewer, at most half the way (vp * eye has w = 0)
   const NEARER = `
     uniform mat4 vp; uniform vec3 eye;
-    vec4 nearer(vec3 p, float m) {
-      vec4 q = vp * vec4(p, 1.0); float s = min(m / max(distance(eye, p), 0.001), 0.5);
+    vec4 nearer(vec3 p, float m, vec3 reference) {
+      vec4 q = vp * vec4(p, 1.0); float s = min(m / max(distance(eye, reference), 0.001), 0.5);
       q.z += (vp * vec4(eye, 1.0)).z * s / (1.0 - s); return q;
-    }`;
+    }
+    vec4 nearer(vec3 p, float m) { return nearer(p, m, p); }`;
   const flat = 'attribute vec3 pos; uniform mat4 vp; varying vec3 at; void main() { at = pos; gl_Position = vp * vec4(pos, 1.0); }';
   const pGround = program(flat, FOG_FN + `
     varying vec3 at; uniform sampler2D map; uniform vec4 rect; uniform float hasMap; uniform float raised;
@@ -110,12 +111,15 @@ window.createView3D = function createView3D(canvas) {
     }`);
   const pSolid = program(
     NEARER + 'attribute vec3 pos; attribute vec3 n; attribute vec3 col; uniform vec3 place; uniform vec2 turn;'
-    + 'uniform vec3 size; varying vec3 at; varying vec3 nn; varying vec3 cc;'
+    + 'uniform vec3 size; uniform float veil; varying vec3 at; varying vec3 nn; varying vec3 cc;'
     + 'vec3 rot(vec3 v) { return vec3(turn.x * v.x - turn.y * v.y, turn.y * v.x + turn.x * v.y, v.z); }'
-    + 'void main() { at = rot(pos * size) + place; nn = rot(n); cc = col; gl_Position = nearer(at, 0.09); }',
+    // A single depth bias across the hull keeps the flush grilles visible at close range.
+    + 'void main() { at = rot(pos * size) + place; nn = rot(n); cc = col;'
+    + 'gl_Position = nearer(at, 0.09, veil < 0.5 ? place + vec3(0., 0., 0.1) : at); }',
     FOG_FN + SEE_THROUGH + 'varying vec3 at; varying vec3 nn; varying vec3 cc; uniform vec4 tint; uniform float veil; void main() {'
     + 'if (veil > 0.5) seeThrough(at);'
-    + 'vec3 l = normalize(vec3(0.35, -0.45, 0.82)); float d = 0.48 + 0.52 * max(0.0, dot(normalize(nn), l));'
+    + 'vec3 l = normalize(vec3(0.35, -0.45, 0.82)); float light = max(0.0, dot(normalize(nn), l));'
+    + 'float d = veil < 0.5 ? 0.69 + 0.31 * light : 0.48 + 0.52 * light;'
     + 'gl_FragColor = vec4(fogged(cc * tint.rgb * d, at) * tint.a, tint.a); }');
   const pLine = program(NEARER + 'attribute vec3 pos; varying vec3 at; uniform float dot; uniform float px;'
     + 'void main() { at = pos; gl_Position = nearer(pos, 0.12); gl_PointSize = max(2.0, dot * px / gl_Position.w); }',
@@ -179,27 +183,60 @@ window.createView3D = function createView3D(canvas) {
     const v = [];
     const tri = (a, b, c, na, nb, nc, col) => { for (const [p, n] of [[a, na], [b, nb], [c, nc]]) v.push(...p, ...n, ...col); };
     for (const part of parts) {
-      const col = part.col, [x, y, z] = part.at;
+      const col = part.col, [x, y, z] = part.at || [0, 0, 0];
       if (part.r) {                                           // cylinder, upright or lying along y
         const N = part.n || 28, h = part.h, lie = part.lie, R1 = part.top ?? part.r;
-        const P = (a, k, r) => (lie ? [x + r * Math.cos(a), y + k * h, z + r * Math.sin(a)] : [x + r * Math.cos(a), y + r * Math.sin(a), z + k * h]);
-        const D = (a) => (lie ? [Math.cos(a), 0, Math.sin(a)] : [Math.cos(a), Math.sin(a), 0]);
+        const axial = (u, v, w) => part.forward ? [w, u, v] : lie ? [u, w, v] : [u, v, w];
+        const P = (a, k, r) => {
+          const [dx, dy, dz] = axial(r * Math.cos(a), r * Math.sin(a), k * h);
+          return [x + dx, y + dy, z + dz];
+        };
+        const D = (a) => axial(Math.cos(a), Math.sin(a), 0);
         for (let i = 0; i < N; i++) {
           const a = i / N * 2 * Math.PI, b = (i + 1) / N * 2 * Math.PI;
           tri(P(a, 0, part.r), P(b, 0, part.r), P(b, 1, R1), D(a), D(b), D(b), col); tri(P(a, 0, part.r), P(b, 1, R1), P(a, 1, R1), D(a), D(b), D(a), col);
           for (const k of [0, 1]) {
-            const m = lie ? [x, y + k * h, z] : [x, y, z + k * h], n = lie ? [0, 2 * k - 1, 0] : [0, 0, 2 * k - 1], r = k ? R1 : part.r;
+            const m = P(0, k, 0), n = axial(0, 0, 2 * k - 1), r = k ? R1 : part.r;
             tri(m, P(a, k, r), P(b, k, r), n, n, n, col);
           }
         }
-      } else if (part.deck) {
-        const ring = [[.063,.048],[.045,.0675],[-.045,.0675],[-.063,.048],[-.063,-.048],[-.045,-.0675],[.045,-.0675],[.063,-.048]];
-        for (let i=0; i<ring.length; i++) {
-          const [ax,ay] = ring[i], [bx,by] = ring[(i+1)%ring.length];
-          const a = [x+ax,y+ay,z-.002], b = [x+bx,y+by,z-.002], c = [x+bx,y+by,z+.002], d = [x+ax,y+ay,z+.002];
-          const len = Math.hypot(bx-ax,by-ay), side = [(by-ay)/len,(ax-bx)/len,0], up = [0,0,1], down = [0,0,-1];
-          tri(a,b,c,side,side,side,col); tri(a,c,d,side,side,side,col);
-          tri([x,y,z+.002],d,c,up,up,up,col); tri([x,y,z-.002],b,a,down,down,down,col);
+      } else if (part.guard) {
+        const side = part.guard;
+        const P = (a, r, y) => [r * Math.cos(a), side * y, .033 + r * Math.sin(a)];
+        const N = (a, d) => d ? [d * Math.cos(a), 0, d * Math.sin(a)] : [0, side, 0];
+        // Upper surface, outer lip and underside of the wheel guard.
+        for (let i = 0; i < 16; i++) {
+          const lo = (.18 + .04*i) * Math.PI, hi = lo + .04 * Math.PI;
+          for (const [r0,y0,r1,y1,d] of [[.037,.065,.037,.089,1],[.037,.089,.0345,.089,0],[.0345,.089,.0345,.065,-1]]) {
+            const a = P(lo,r0,y0), b = P(hi,r0,y0), c = P(hi,r1,y1), e = P(lo,r1,y1);
+            tri(a,b,c,N(lo,d),N(hi,d),N(hi,d),col); tri(a,c,e,N(lo,d),N(hi,d),N(lo,d),col);
+          }
+        }
+      } else if (part.cover) {
+        // A rounded rectangle swept through a bevel profile. Match drive_scene.robot_body.
+        const [x0, x1, half, radius] = part.cover, outline = [];
+        for (let k = 0; k < 4; k++) {
+          const cx = k === 0 || k === 3 ? x1 - radius : x0 + radius;
+          const cy = k < 2 ? half - radius : radius - half;
+          for (let j = 0; j <= 6; j++) {
+            const a = (k + j / 6) * Math.PI / 2;
+            outline.push([cx, cy, Math.cos(a), Math.sin(a)]);
+          }
+        }
+        const rings = part.profile.map(([z, inset, angle]) => outline.map(([cx, cy, u, v]) => ({
+          p: [cx + (radius - inset) * u, cy + (radius - inset) * v, z],
+          n: [u * Math.cos(angle), v * Math.cos(angle), Math.sin(angle)]
+        })));
+        for (let i = 0; i < outline.length; i++) {
+          const j = (i + 1) % outline.length;
+          for (let k = 1; k < rings.length; k++) {
+            const a = rings[k-1][i], b = rings[k-1][j], c = rings[k][j], d = rings[k][i];
+            tri(a.p,b.p,c.p,a.n,b.n,c.n,col); tri(a.p,c.p,d.p,a.n,c.n,d.n,col);
+          }
+          for (const sign of [-1, 1]) {
+            const ring = sign > 0 ? rings[rings.length - 1] : rings[0], n = [0, 0, sign];
+            tri([(x0+x1)/2, 0, ring[i].p[2]], ring[i].p, ring[j].p, n,n,n,col);
+          }
         }
       } else if (part.ball) {
         const N = 12, S = (i, j) => { const a = i / N * Math.PI, b = j / N * 2 * Math.PI; return [Math.sin(a) * Math.cos(b), Math.sin(a) * Math.sin(b), Math.cos(a)]; };
@@ -222,6 +259,7 @@ window.createView3D = function createView3D(canvas) {
   // Burger: +X is the camera direction, drive axle at x=0, rear caster at x=-87 mm.
   const dark = [.095,.115,.145], plate = [.225,.275,.34], brass = [.78,.51,.19];
   const trim = [.025,.74,.65], alloy = [.65,.72,.77], glass = [.045,.10,.15];
+  const pearl = [.76,.77,.79], blue = [.035,.235,.89];
   const parts = [
     {ball:.012, at:[-.087,0,.012], col:alloy}, {r:.014,h:.015,at:[-.087,0,.021],col:dark},
     {box:[.099,.086,.029],at:[-.032,0,.055],col:dark},
@@ -237,9 +275,20 @@ window.createView3D = function createView3D(canvas) {
     {box:[.002,.012,.006],at:[-.009,.009,.112],col:alloy},
     {box:[.004,.026,.026],at:[.016,.009,.117],col:[.035,.38,.29]},
     {box:[.008,.016,.016],at:[.022,.009,.117],col:dark},
-    {ball:.005,at:[.024,.009,.117],col:trim}
   ];
-  for (const z of [.036,.075,.100,.138]) parts.push({deck:true,at:[-.032,0,z],col:plate});
+  const hull = [-.102, .020, .0695, .017], bevel = Math.PI / 4;
+  parts.push(
+    {cover:hull, col:pearl, profile:[[.024,.005,-2*bevel],[.0255,.0015,-bevel],[.029,0,0],[.083,0,0],[.084,.0005,bevel]]},
+    {cover:hull, col:blue, profile:[[.084,.0005,0],[.087,.0005,0]]},
+    {cover:hull, col:pearl, profile:[[.087,.0005,-bevel],[.088,0,0],[.136,0,0],[.140,.0015,bevel],[.142,.006,2*bevel]]},
+    {cover:[.020,.039,.066,.008], col:pearl, profile:[[.017,.003,-2*bevel],[.020,0,0],[.037,0,0],[.040,.003,2*bevel]]}
+  );
+  for (const [r,x,h,col] of [[.017,.020,.002,alloy],[.015,.022,.003,dark],[.012,.025,.002,[.02,.03,.05]],
+    [.009,.027,.001,glass],[.0065,.028,.001,[.025,.065,.19]]]) {
+    parts.push({r,h,col,forward:true,at:[x,.009,.117]});
+  }
+  parts.push({r:.0018,h:.0004,n:12,forward:true,at:[.029,.012,.120],col:[.28,.68,1]});
+  for (let i=-5; i<=5; i++) parts.push({box:[.001,.0035,.013],at:[-.102,i*.006,.114],col:plate});
   for (const y of [-.018,0,.018]) {
     parts.push({box:[.018,.015,.016],at:[-.080,y,.117],col:alloy});
     if (y < 0) {
@@ -259,7 +308,8 @@ window.createView3D = function createView3D(canvas) {
   }
   for (const side of [-1,1]) {
     const y = side * .080;
-    parts.push({box:[.045,.024,.031],at:[-.005,side*.055,.051],col:dark},
+    parts.push({guard:side, col:pearl});
+    parts.push({box:[.045,.024,.031],at:[-.009,side*.052,.051],col:dark},
       {r:.01,h:.014,lie:true,at:[0,side*.067-.007,.033],col:alloy},
       {box:[.076,.006,.009],at:[-.032,side*.022,.089],col:dark});
     for (const x of [-.069,-.011]) {
@@ -270,22 +320,23 @@ window.createView3D = function createView3D(canvas) {
       const a = i * Math.PI / 3;
       parts.push({r:.0022,h:.0195,n:8,lie:true,at:[.013*Math.cos(a),y-.00975,.033+.013*Math.sin(a)],col:dark});
     }
-    for (const [r,h,col] of [[.033,.018,dark],[.022,.0185,alloy],[.017,.019,plate],[.009,.0195,trim]]) {
+    for (const [r,h,col] of [[.033,.018,dark],[.022,.0185,alloy],[.017,.019,plate],[.009,.0195,blue]]) {
       parts.push({r,h,lie:true,at:[0,y-h/2,.033],col});
     }
     for (let i=0; i<24; i++) {
       const a = i * Math.PI / 12;
       parts.push({r:.0013,h:.017,n:6,lie:true,at:[.032*Math.cos(a),y-.0085,.033+.032*Math.sin(a)],col:plate});
     }
-    for (const x of [-.079,.015]) {
-      parts.push({r:.0032,h:.102,n:8,at:[x,side*.046,.038],col:brass},
-        {r:.0043,h:.002,n:8,at:[x,side*.046,.140],col:alloy});
+    for (const x of [-.079,.008]) {
+      parts.push({r:.0035,h:.001,n:12,at:[x,side*.046,.142],col:alloy},
+        {r:.0014,h:.0012,n:8,at:[x,side*.046,.142],col:plate});
     }
-    parts.push({box:[.055,.002,.004],at:[-.032,side*.0675,.137],col:trim});
-    for (let i=0; i<8; i++) parts.push({r:.0031,h:.0006,n:10,at:[-.071+i*.011,side*.056,.1401],col:dark});
+    for (let i=0; i<11; i++) parts.push({box:[.0034,.001,.017],at:[-.075+i*.006,side*.0695,.115],col:dark});
+    parts.push({r:.0025,h:.002,n:12,lie:true,at:[-.005,side*.0695-.001,.115],col:trim},
+      {r:.0026,h:.0008,n:12,forward:true,at:[.039,side*.048,.028],col:plate});
     for (let i=0; i<6; i++) parts.push({box:[.0035,.004,.0015],at:[-.019-.002*i,side*.0018*i,.190],col:trim});
   }
-  for (const [r,z,h,col] of [[.036,.141,.011,dark],[.035,.152,.004,trim],[.033,.156,.017,glass],
+  for (const [r,z,h,col] of [[.036,.142,.010,dark],[.035,.152,.004,[.04,1,.89]],[.033,.156,.017,glass],
     [.035,.173,.009,dark],[.031,.182,.005,plate],[.024,.187,.002,dark]]) {
     parts.push({r,h,at:[-.032,0,z],col});
   }
@@ -482,7 +533,7 @@ window.createView3D = function createView3D(canvas) {
     if (scene.trail.length) strip([...scene.trail, r], 0.016, [0.22, 0.74, 0.97, 0.75]);
     if (scene.home) strip(circle(scene.home.x, scene.home.y, 0.17), 0.013, [0.23, 0.51, 0.96, 0.95]);
     for (const o of scene.objects) strip(circle(o.x, o.y, o.radius), 0.006, [...o.colour, o.unsure ? 0.25 : 0.45]);
-    use(pShadow); gl.uniform3f(pShadow.u.place, r.x + 0.02 * Math.cos(r.yaw), r.y + 0.02 * Math.sin(r.yaw), 0.19); attribute(pShadow, 'pos', unitQuad, 3); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    use(pShadow); gl.uniform3f(pShadow.u.place, r.x - .032 * Math.cos(r.yaw), r.y - .032 * Math.sin(r.yaw), 0.19); attribute(pShadow, 'pos', unitQuad, 3); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // Standing things
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);

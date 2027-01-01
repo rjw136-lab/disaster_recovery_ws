@@ -22,6 +22,7 @@ pytestmark = pytest.mark.skipif(not USABLE, reason='needs a GPU, moderngl and to
 LENS = Lens(480, 640, 530.0, 530.0, 239.5, 319.5,
             ((0.0, 0.0, 1.0, 0.07), (-1.0, 0.0, 0.0, 0.0), (0.0, -1.0, 0.0, 0.11)))
 GREY, RED, GREEN, BLUE = (120, 120, 120), (20, 20, 230), (20, 200, 20), (230, 40, 20)      # BGR
+PERSON = (230, 20, 230)  # distinct from the blue shell trim when checking the entire image
 WALL_X = 3.0
 
 
@@ -304,27 +305,27 @@ def test_a_person_is_shown_only_where_the_newest_photo_saw_them(scene):
     where = [0.6, 0.4, 0.15, -0.1, -0.35]              # always inside the photo: it sees 0.45 m to a side per metre
     for k, y in enumerate(where):
         pose = (0.25 * k, 0.0, 0.0)
-        picture, depth = room(pose, [(2.2, y - 0.12, y + 0.12, 0.5, BLUE)])
+        picture, depth = room(pose, [(2.2, y - 0.12, y + 0.12, 0.5, PERSON)])
         scene.add(k, picture, depth, pose, LENS)
-        scene.paint(k, np.zeros((640, 480, 4), np.uint8), (picture == BLUE).all(-1))
+        scene.paint(k, np.zeros((640, 480, 4), np.uint8), (picture == PERSON).all(-1))
     picture, vp = drawn(scene, (1.0, 0.0, 0.0))
-    assert like(colour_at(picture, vp, (2.2, -0.35, 0.25)), BLUE)
+    assert like(colour_at(picture, vp, (2.2, -0.35, 0.25)), PERSON)
     for y in where[:-2]:
-        assert not like(colour_at(picture, vp, (2.2, y, 0.25)), BLUE), y
-    blue = np.abs(picture.astype(int) - BLUE).max(-1) < 60
-    columns = np.flatnonzero(blue.any(0))
+        assert not like(colour_at(picture, vp, (2.2, y, 0.25)), PERSON), y
+    person = np.abs(picture.astype(int) - PERSON).max(-1) < 60
+    columns = np.flatnonzero(person.any(0))
     assert np.ptp(columns) < 90, 'one person, not several'
     assert like(colour_at(picture, vp, (WALL_X, 0.3, 0.3)), GREEN)
 
 
 def test_a_person_whose_photo_is_already_old_is_taken_out_when_the_answer_comes(scene):
     first, second = (0.0, 0.0, 0.0), (0.0, 0.0, -0.5)          # the second photo does not see that place any more
-    picture, depth = room(first, [(1.5, 0.05, 0.3, 0.5, BLUE)])
+    picture, depth = room(first, [(1.5, 0.05, 0.3, 0.5, PERSON)])
     scene.add('a', picture, depth, first, LENS)
     scene.add('b', *room(second), second, LENS)
-    assert (np.abs(drawn(scene, first)[0].astype(int) - BLUE).max(-1) < 60).any()
-    scene.paint('a', np.zeros((640, 480, 4), np.uint8), (picture == BLUE).all(-1))
-    assert not (np.abs(drawn(scene, first)[0].astype(int) - BLUE).max(-1) < 60).any()
+    assert (np.abs(drawn(scene, first)[0].astype(int) - PERSON).max(-1) < 60).any()
+    scene.paint('a', np.zeros((640, 480, 4), np.uint8), (picture == PERSON).all(-1))
+    assert not (np.abs(drawn(scene, first)[0].astype(int) - PERSON).max(-1) < 60).any()
 
 
 def test_the_rim_of_a_thing_leaves_no_shreds_between_it_and_the_wall(scene):
@@ -674,3 +675,19 @@ def test_driving_view_keeps_front_wheels_and_caster_above_web_controls():
             # 16:9 and wider pages crop vertically, and the controls occupy the lower centre.
             y = .5 - .5 * p[:, 1] / p[:, 3]
             assert y.min() > .10 and y.max() < .84, (turn, dist, y.min(), y.max())
+
+
+def test_shell_surrounds_electronics_with_continuous_blue_seam():
+    from drive_scene import robot_body
+    mesh = robot_body()
+    xyz, normals, rgb = mesh[:, :3], mesh[:, 3:6], mesh[:, 6:]
+    assert np.isfinite(mesh).all()
+    white = xyz[(rgb.min(axis=1) > .70) & (xyz[:, 2] > .07)]
+    assert len(white) and white[:, 0].min() < -.09 and white[:, 0].max() < .023
+    assert np.min(white[:, 1]) < -.067 and np.max(white[:, 1]) > .067
+    seam = (rgb[:, 2] > .79) & (rgb[:, 0] < .1) & (xyz[:, 2] > .08) & (xyz[:, 2] < .1)
+    assert np.ptp(xyz[seam, 0]) > .11 and np.ptp(xyz[seam, 1]) > .13
+    np.testing.assert_allclose(np.linalg.norm(normals[seam], axis=1), 1, atol=1e-6)
+    # The bumper spans the front. The lens remains clear of the fascia.
+    assert len(white[white[:, 2] > .135])
+    assert np.ptp(xyz[(xyz[:, 0] > .034) & (rgb.min(axis=1) > .70), 1]) > .1

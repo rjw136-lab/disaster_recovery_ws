@@ -878,16 +878,19 @@ test('where a photographed thing stands the plain wall of the LiDAR map gives wa
     const canvas = document.createElement('canvas'); canvas.width = 800; canvas.height = 450; canvas.style.width = '800px'; canvas.style.height = '450px'; document.body.append(canvas);
     const view = window.createView3D(canvas), gl = canvas.getContext('webgl');
     view.setWalls([[1.45, 0, 1, 1.55, 0, 1, 1.55, 1, 1, 1.45, 1, 1], [1.45, -1, 1, 1.55, -1, 1, 1.55, -0.4, 1, 1.45, -0.4, 1]]);
-    const count = (showPhoto) => {
-      for (let i = 0; i < 40; i++) view.draw({ robot: { x: 0, y: 0, yaw: 0 }, home: null, trail: [], scan: [], objects: [], showWalls: true, showPhoto, shapeFade: 0 }, 0.1);
+    const count = (showPhoto, showWalls = true) => {
+      for (let i = 0; i < 40; i++) view.draw({ robot: { x: 0, y: 0, yaw: 0 }, home: null, trail: [], scan: [], objects: [], showWalls, showPhoto, shapeFade: 0 }, 0.1);
       const out = new Uint8Array(canvas.width * canvas.height * 4); gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, out);
       let left = 0, right = 0;
       for (let i = 0; i < out.length; i += 4) if (out[i] > 100 && out[i + 1] > 100 && out[i + 2] > 100 && Math.abs(out[i] - out[i + 1]) < 40) ((i / 4) % canvas.width < 400) ? left++ : right++;
       return [left, right];
     };
-    const plain = count(true);
+    // Only count the walls. The pearl shell also passes the grey pixel test.
+    const background = count(false, false);
+    const walls = showPhoto => count(showPhoto).map((n, i) => n - background[i]);
+    const plain = walls(true);
     view.setRelief('1_0', 1, 0, new Uint8Array(data).buffer);
-    return [plain, count(true), count(false)];
+    return [plain, walls(true), walls(false)];
   }, bytes);
   const why = JSON.stringify({ plain, both, off });
   assert.ok(plain[0] > 1000 && plain[1] > 500, why);
@@ -1542,4 +1545,32 @@ test('chair segmentation leaves the open back clear and preserves the range', as
   drawn.about = {size:[480,640],boxes:[chair]};
   await page.waitForSelector('#yolo-boxes rect',{timeout:3000});
   assert.equal(await page.$$eval('#yolo-boxes path', els => els.length),0);
+});
+
+test('the WebGL robot has a light shell and blue seam from both driving and front views', async t => {
+  const page = await browser3d.newPage();
+  t.after(() => page.close());
+  await page.addScriptTag({ content: String(view3d) });
+  const samples = await page.evaluate(() => {
+    const canvas = document.body.appendChild(document.createElement('canvas'));
+    canvas.style.cssText = 'width:720px;height:600px';
+    const view = window.createView3D(canvas), gl = canvas.getContext('webgl');
+    const scene = { robot: { x: 0, y: 0, yaw: 0 }, trail: [], scan: [], objects: [] };
+    view.zoom(.35);
+    return [0, Math.PI].map(turn => {
+      view.orbit(turn, 0);
+      view.draw(scene, .1);
+      const data = new Uint8Array(720 * 600 * 4);
+      gl.readPixels(0, 0, 720, 600, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      let light = 0, blue = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] > 165 && data[i+1] > 165 && data[i+2] > 165) light++;
+        if (data[i+2] > 120 && data[i+2] > 2 * data[i+1] && data[i] < 55) blue++;
+      }
+      return { light, blue };
+    });
+  });
+  for (const { light, blue } of samples) {
+    assert.ok(light > 2000 && blue > 60, JSON.stringify({ light, blue }));
+  }
 });

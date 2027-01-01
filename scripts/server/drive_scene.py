@@ -69,7 +69,7 @@ void main() {
     if (seen > 0.0 && far > seen * 1.08 + 0.30) { o = c * 0.22; return; }
   }
   float light = max(0.0, dot(normalize(nn + vec3(0, 0, 1e-6)), normalize(vec3(0.35, -0.45, 0.82))));
-  o = vec4(c.rgb * mix(1.0, 0.42 + 0.62 * light, lit), 1.0) * c.a;
+  o = vec4(c.rgb * mix(1.0, 0.69 + 0.31 * light, lit), 1.0) * c.a;
 }'''
 # One unconnected dot per measured cell. No wall interpolation over missing beams.
 HIT_VS = '''#version 330
@@ -491,7 +491,7 @@ class DriveScene:
         self._set(self._draw_photo, back=self.BACK, soft=self.SOFT)
         self._set(self._draw_last, ss=smooth, far=DRAW_FAR)
         body = robot_body()
-        self._body = self._solid(np.c_[body[:, :6], body[:, 6:] * 1.35, np.ones(len(body))])
+        self._body = self._solid(np.c_[body[:, :6], body[:, 6:] * 1.25, np.ones(len(body))])
         self._shadow = self._solid(robot_shadow())
         self._ribbon = g.buffer(reserve=64 * 1024, dynamic=True)
         self._ribbon_drawn = self._solid(self._ribbon)
@@ -1202,45 +1202,85 @@ def robot_body() -> np.ndarray:
                 n[k] = s
                 out.append(np.c_[c[[0, 1, 2, 0, 2, 3]], np.tile(n, (6, 1)), np.tile(colour, (6, 1))])
 
+    pearl, blue = (.76, .77, .79), (.035, .235, .89)
     # Axle centred on x=0. Radial hub caps, bolts and ribs distinguish the tyres.
     for sign in (-1, 1):
         hub = sign * .080
-        block((.045, .024, .031), (-.005, sign*.055, .051), dark)
+        block((.045, .024, .031), (-.009, sign*.052, .051), dark)
         tube(.010, .014, (0, sign*.067-.007, .033), alloy, lie=True)
         tube(.033, .018, (0, hub-.009, .033), dark, lie=True)
-        for radius, width, colour in ((.022, .0185, alloy), (.017, .019, plate), (.009, .0195, trim)):
+        for radius, width, colour in ((.022, .0185, alloy), (.017, .019, plate), (.009, .0195, blue)):
             tube(radius, width, (0, hub-width/2, .033), colour, lie=True)
         for a in np.arange(6) * math.pi / 3:
             tube(.0022, .0195, (.013*math.cos(a), hub-.00975, .033+.013*math.sin(a)), dark, 8, lie=True)
         for a in np.arange(24) * math.pi / 12:
             tube(.0013, .017, (.032*math.cos(a), hub-.0085, .033+.032*math.sin(a)), plate, 6, lie=True)
+        # Slim wheel guards. The inside of each lip clears the raised tread.
+        arc = np.linspace(.18 * math.pi, .82 * math.pi, 17)
+        axis = np.c_[np.cos(arc), np.zeros_like(arc), np.sin(arc)]
+        rim = np.array([0, sign, 0])
+        for r0, y0, r1, y1, normal in ((.037, .065, .037, .089, axis),
+                                       (.037, .089, .0345, .089, np.tile(rim, (len(arc), 1))),
+                                       (.0345, .089, .0345, .065, -axis)):
+            a = axis*r0 + rim*y0 + (0, 0, .033)
+            b = axis*r1 + rim*y1 + (0, 0, .033)
+            quad = np.stack((a[:-1], a[1:], b[1:], b[:-1]), 1)
+            ns = np.stack((normal[:-1], normal[1:], normal[1:], normal[:-1]), 1)
+            idx = [0, 1, 2, 0, 2, 3]
+            out.append(np.c_[quad[:, idx].reshape(-1, 3), ns[:, idx].reshape(-1, 3),
+                             np.tile(pearl, (6*(len(arc)-1), 1))])
     # Trailing ball caster and socket.
     tube(.014, .015, (-.087, 0, .021), dark)
     for k in range(8):
         a, b = k*math.pi/8, (k+1)*math.pi/8
         tube(.012*math.sin(a), .012*(math.cos(a)-math.cos(b)), (-.087, 0, .012*(1-math.cos(a))),
              alloy, 16, top=.012*math.sin(b))
-    # Decks with a chamfered outline, perimeter drill pattern and brass spacers.
-    for z in (.036, .075, .100, .138):
-        ring = np.array([(.063,.048),(.045,.0675),(-.045,.0675),(-.063,.048),
-                         (-.063,-.048),(-.045,-.0675),(.045,-.0675),(.063,-.048)]) - (.032, 0)
-        for a, b in zip(ring, np.roll(ring, -1, axis=0)):
-            edge = b - a
-            nx, ny = edge / np.linalg.norm(edge)
-            lo, hi = z-.002, z+.002
-            corners = np.array([[*a,lo], [*b,lo], [*b,hi], [*a,hi]])
-            out.append(np.c_[corners[[0,1,2,0,2,3]], np.tile([ny,-nx,0,*plate], (6,1))])
-            for level, normal in ((lo, -1), (hi, 1)):
-                face = np.array([[-.032,0,level], [*a,level], [*b,level]])
-                out.append(np.c_[face, np.tile([0,0,normal,*plate], (3,1))])
-    for x in (-.079, .015):
-        for y in (-.046, .046):
-            tube(.0032, .102, (x, y, .038), brass, n=8)
-            tube(.0043, .002, (x, y, .140), alloy, n=8)
+
+    # Rounded covers in robot coordinates. Each profile is (height, inset, normal elevation).
+    # Match the browser model in web/view3d.js. Everything is built once, at scene creation.
+    def cover(x0: float, x1: float, half_width: float, radius: float,
+              profile: Sequence[Tuple[float, float, float]], colour: Sequence[float]) -> None:
+        angle = np.concatenate([np.linspace(k, k + 1, 7) for k in range(4)]) * math.pi / 2
+        radial = np.c_[np.cos(angle), np.sin(angle)]
+        centres = np.repeat([(x1-radius, half_width-radius), (x0+radius, half_width-radius),
+                             (x0+radius, radius-half_width), (x1-radius, radius-half_width)], 7, axis=0)
+        count = len(radial)
+        face = np.arange(count)
+        next_face = (face + 1) % count
+        triangles = np.stack((face, next_face, next_face+count, face, next_face+count, face+count), axis=1)
+        rings = []
+        for z, inset, elevation in profile:
+            xy = centres + (radius-inset) * radial
+            ring = np.c_[xy, np.full(count, z), radial * math.cos(elevation), np.full(count, math.sin(elevation))]
+            if rings:
+                out.append(np.c_[np.vstack((rings[-1], ring))[triangles.ravel()], np.tile(colour, (6*count, 1))])
+            rings.append(ring)
+        for ring, direction in ((rings[0], -1), (rings[-1], 1)):
+            centre = np.tile([(x0+x1)/2, 0, ring[0, 2]], (count, 1))
+            lid = np.stack((centre, ring[:, :3], ring[next_face, :3]), axis=1).reshape(-1, 3)
+            out.append(np.c_[lid, np.tile([0, 0, direction, *colour], (3*count, 1))])
+
+    cover(-.102, .020, .0695, .017, [
+        (.024, .005, -math.pi/2), (.0255, .0015, -math.pi/4), (.029, 0, 0),
+        (.083, 0, 0), (.084, .0005, math.pi/4)], pearl)
+    cover(-.102, .020, .0695, .017, [(.084, .0005, 0), (.087, .0005, 0)], blue)
+    cover(-.102, .020, .0695, .017, [
+        (.087, .0005, -math.pi/4), (.088, 0, 0), (.136, 0, 0),
+        (.140, .0015, math.pi/4), (.142, .006, math.pi/2)], pearl)
+    cover(.020, .039, .066, .008, [
+        (.017, .003, -math.pi/2), (.020, 0, 0), (.037, 0, 0), (.040, .003, math.pi/2)], pearl)
     for sign in (-1, 1):
-        for x in np.linspace(-.071, .007, 8):
-            tube(.0031, .0006, (x, sign*.056, .1401), dark, 10)
-        block((.055, .002, .004), (-.032, sign*.0675, .137), trim)
+        for x in (-.079, .008):
+            tube(.0035, .001, (x, sign*.046, .142), alloy, 12)
+            tube(.0014, .0012, (x, sign*.046, .142), plate, 8)
+        for i in range(11):
+            block((.0034, .001, .017), (-.075 + i*.006, sign*.0695, .115), dark)
+        tube(.0025, .002, (-.005, sign*.0695-.001, .115), trim, 12, lie=True)
+    # Rear grille visible from the default chase camera, front bumper fasteners.
+    for i in range(-5, 6):
+        block((.001, .0035, .013), (-.102, i*.006, .114), plate)
+    for y in (-.048, .048):
+        tube(.0026, .0008, (.039, y, .028), plate, 12, forward=True)
     block((.099, .086, .029), (-.032, 0, .055), dark)
     # Lower controller, then the Raspberry Pi directly behind the camera.
     block((.085,.056,.003), (-.032,0,.083), (.055,.24,.42))
@@ -1275,7 +1315,7 @@ def robot_body() -> np.ndarray:
     block((.024,.012,.001), (.002,.009,.114), (.95,.73,.40))
     block((.002,.012,.006), (-.009,.009,.112), alloy)
     # LDS-01, sensor window, upper cap and a turquoise heading chevron.
-    for r, z, h, col in ((.036,.141,.011,dark), (.035,.152,.004,trim), (.033,.156,.017,glass),
+    for r, z, h, col in ((.036,.142,.010,dark), (.035,.152,.004,(.04, 1., .89)), (.033,.156,.017,glass),
                          (.035,.173,.009,dark), (.031,.182,.005,plate), (.024,.187,.002,dark)):
         tube(r, h, (-.032, 0, z), col, n=40)
     for k in range(6):
@@ -1283,7 +1323,10 @@ def robot_body() -> np.ndarray:
             block((.0035,.004,.0015), (-.019-.002*k, sign*.0018*k, .190), trim)
     block((.004,.026,.026), (.016,.009,.117), (.035,.38,.29))
     block((.008,.016,.016), (.022,.009,.117), dark)
-    tube(.007, .005, (.023,.009,.117), alloy, forward=True)
-    tube(.0054, .001, (.028,.009,.117), glass, forward=True)
-    tube(.0024, .0003, (.029,.009,.117), trim, forward=True)
+    # Recessed black lens with a metal bezel and a small reflection.
+    for radius, x, length, colour in ((.017, .020, .002, alloy), (.015, .022, .003, dark),
+                                      (.012, .025, .002, (.02, .03, .05)), (.009, .027, .001, glass),
+                                      (.0065, .028, .001, (.025, .065, .19))):
+        tube(radius, length, (x, .009, .117), colour, forward=True)
+    tube(.0018, .0004, (.029, .012, .120), (.28, .68, 1.), 12, forward=True)
     return np.concatenate(out).astype('f4')
