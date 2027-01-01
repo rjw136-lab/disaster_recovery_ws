@@ -19,7 +19,17 @@ import numpy as np
 
 
 DEFAULT_MODELS_ROOT = os.environ.get(
-    "GAZEBO_MODELS_DIR", os.path.expanduser("~/.gazebo/models")
+    "GAZEBO_MODELS_DIR",
+    ":".join(
+        p for p in [
+            os.path.expanduser("~/.gazebo/models"),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".gazebo", "models")),
+            "/root/.gazebo/models",
+            "/usr/share/gazebo-11/models",
+            "/opt/ros/humble/share/turtlebot3_gazebo/models",
+            os.environ.get("GAZEBO_MODEL_PATH", ""),
+        ] if p
+    ),
 )
 SKIP_MODEL_SUBSTRINGS = (
     "ground_plane",
@@ -281,8 +291,24 @@ def _resolve_model_uri(uri: str, models_root: str) -> Optional[str]:
     if not uri or not uri.startswith("model://"):
         return None
     rel = uri[len("model://"):]
-    cand = os.path.join(models_root, rel)
-    return cand if os.path.exists(cand) else None
+    roots: List[str] = []
+    for entry in (models_root or "").split(":"):
+        entry = entry.strip()
+        if entry and entry not in roots:
+            roots.append(entry)
+    for fallback in (
+        "/opt/ros/humble/share/turtlebot3_gazebo/models",
+        "/root/.gazebo/models",
+        os.path.expanduser("~/.gazebo/models"),
+        "/usr/share/gazebo-11/models",
+    ):
+        if fallback not in roots:
+            roots.append(fallback)
+    for root in roots:
+        cand = os.path.join(root, rel)
+        if os.path.exists(cand):
+            return cand
+    return None
 
 
 def _process_geometry_elem(
@@ -333,9 +359,10 @@ def _process_geometry_elem(
         if len(local_tris) == 0:
             return
         tris_w = _transform_tris(local_tris, mat_world, scale)
-        segs = _slice_triangles_xy(tris_w, z_slice)
-        for seg in segs:
-            fp.segments.append((label, seg))
+        slice_heights = (z_slice,) if "tunnel_1" in label.lower() else (z_slice, 0.28)
+        for zh in slice_heights:
+            for seg in _slice_triangles_xy(tris_w, zh):
+                fp.segments.append((label, seg))
 
 
 def _process_model_elem(
@@ -355,12 +382,19 @@ def _process_model_elem(
 
     m_model = parent_mat @ _pose_matrix(model_el.findtext("pose"))
 
-    # Dynamic obstacle marker detection (maze)
-    if "obstacle" in low_name and (model_el.find("plugin") is not None or "dqn" in low_name):
+    # Dynamic obstacle marker detection (maze, dynamic_gauntlet, dynamic_crossfire_alley)
+    if ("obstacle" in low_name or "dyn_obs" in low_name) and (model_el.find("plugin") is not None or "dqn" in low_name):
         inc = model_el.find("include")
         inc_pose = _pose_matrix(inc.findtext("pose")) if inc is not None else np.eye(4)
         m_dyn = m_model @ inc_pose
-        fp.dynamic_markers.append((name, float(m_dyn[0, 3]), float(m_dyn[1, 3]), 0.12))
+        rad = 0.12
+        rad_text = model_el.findtext(".//cylinder/radius")
+        if rad_text:
+            try:
+                rad = float(rad_text)
+            except ValueError:
+                pass
+        fp.dynamic_markers.append((name, float(m_dyn[0, 3]), float(m_dyn[1, 3]), rad))
         return
 
     # Recursive nested <include> inside <model> (e.g., turtlebot3_house, turtlebot3_dqn_world)

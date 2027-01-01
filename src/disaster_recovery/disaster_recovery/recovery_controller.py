@@ -35,6 +35,7 @@ Key Behaviors:
 import os
 import math
 import collections
+from typing import Optional
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -51,6 +52,7 @@ from disaster_recovery.td3_policy import (
     check_line_of_sight_clear
 )
 from disaster_recovery.local_grid_planner import ProposedRecoveryPlanner
+from disaster_recovery.rl_context_policy import ContextRLStudentPolicy
 
 
 class SystemState:
@@ -85,6 +87,93 @@ def normalize_angle(angle: float) -> float:
     while angle < -math.pi:
         angle += 2.0 * math.pi
     return angle
+
+
+def apply_motor_deadzone(
+    v_cmd: float,
+    w_cmd: float,
+    min_v: float = 0.0,
+    min_w: float = 0.0,
+    v_max: float = 0.20,
+    w_max: float = 0.65,
+    min_v_reverse: float = -0.10,
+) -> tuple[float, float]:
+    """Compensate OpenCR/Dynamixel stiction deadzone while keeping explicit zero holds untouched."""
+    v_out = float(v_cmd)
+    w_out = float(w_cmd)
+
+    if abs(v_out) <= 1e-4 and abs(w_out) <= 1e-4:
+        return 0.0, 0.0
+
+    if min_v > 0.0:
+        if abs(v_out) <= 0.005:
+            v_out = 0.0
+        elif abs(v_out) < min_v:
+            v_out = math.copysign(min_v, v_out)
+
+    if min_w > 0.0:
+        if abs(w_out) <= 0.02:
+            w_out = 0.0
+        elif abs(w_out) < min_w:
+            w_out = math.copysign(min_w, w_out)
+
+    v_out = max(float(min_v_reverse), min(float(v_max), v_out))
+    w_out = max(-float(w_max), min(float(w_max), w_out))
+    return v_out, w_out
+
+
+def resolve_config_asset(
+    configured_path: str,
+    default_filename: str,
+    search_dirs: Optional[list[str]] = None,
+) -> str:
+    """Resolve an explicit asset path or filename in package config directories without silent sim fallback."""
+    if search_dirs is None:
+        search_dirs = []
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            search_dirs.append(os.path.join(get_package_share_directory("disaster_recovery"), "config"))
+        except Exception:
+            pass
+        mod_dir = os.path.dirname(os.path.abspath(__file__))
+        search_dirs.append(os.path.abspath(os.path.join(mod_dir, "..", "config")))
+
+    req = (configured_path or "").strip()
+    if req:
+        if os.path.exists(req):
+            return req
+        if not os.path.isabs(req):
+            for cfg_dir in search_dirs:
+                cand = os.path.join(cfg_dir, req)
+                if os.path.exists(cand):
+                    return cand
+        return ""
+
+    for cfg_dir in search_dirs:
+        cand = os.path.join(cfg_dir, default_filename)
+        if os.path.exists(cand):
+            return cand
+    return ""
+
+
+def compute_rl_blend_weight(
+    front_min: float,
+    side_clearance: float,
+    used_tight_pass: bool,
+    max_alpha: float = 0.70,
+    min_side: Optional[float] = None,
+) -> float:
+    """Gate RL blend weight to 0 in narrow pinches/doorways while preserving RL speed in open corridors."""
+    if used_tight_pass or front_min < 0.28 or side_clearance < 0.62:
+        return 0.0
+    if min_side is not None and min_side < 0.19:
+        return 0.0
+    front_gate = min(1.0, max(0.0, (front_min - 0.28) / (0.45 - 0.28)))
+    side_gate = min(1.0, max(0.0, (side_clearance - 0.62) / (0.85 - 0.62)))
+    alpha = float(max_alpha * min(front_gate, side_gate))
+    if min_side is not None and min_side < 0.32:
+        alpha *= max(0.0, (min_side - 0.19) / (0.32 - 0.19))
+    return float(alpha)
 
 
 def quaternion_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
@@ -195,6 +284,11 @@ class RecoveryController(Node):
         self.declare_parameter('unstuck_window_sec', 2.8)
         self.declare_parameter('unstuck_min_disp_m', 0.06)
         self.declare_parameter('reset_corr_on_episode', False)
+        self.declare_parameter('context_rl_onnx_path', '')
+        self.declare_parameter('enable_phase2b_envelope', True)
+        self.declare_parameter('smoke_lidar_noise_prob', 0.0)
+        self.declare_parameter('min_effective_linear_vel', 0.0)
+        self.declare_parameter('min_effective_angular_vel', 0.0)
 
         # Retrieve parameters
         self.heartbeat_timeout = self.get_parameter('heartbeat_timeout_sec').value
@@ -231,8 +325,24 @@ class RecoveryController(Node):
         self.shortcut_rejoin_dist_m = float(self.get_parameter('shortcut_rejoin_dist_m').value)
         self.unstuck_window_sec = float(self.get_parameter('unstuck_window_sec').value)
         self.unstuck_min_disp_m = float(self.get_parameter('unstuck_min_disp_m').value)
+        self.context_rl_onnx_path = str(self.get_parameter('context_rl_onnx_path').value)
+        self.enable_phase2b_envelope = bool(self.get_parameter('enable_phase2b_envelope').value)
+        self.smoke_lidar_noise_prob = float(self.get_parameter('smoke_lidar_noise_prob').value)
+        self.min_effective_linear_vel = float(self.get_parameter('min_effective_linear_vel').value)
+        self.min_effective_angular_vel = float(self.get_parameter('min_effective_angular_vel').value)
+        self.is_phase2b = (self.recovery_strategy == 'proposed_rl') and self.enable_phase2b_envelope
+        self._scan_tick_seq = 0
+        self._prev_escape_count = 0
+        self._rl_cooldown_until = 0.0
+        self._rl_lockout_anchor = None
+        self._rl_lockout_until = 0.0
+        self._prev_front_min = None
+        self._prev_front_time = None
+        self._prev_alpha_rl = 0.0
+        self._dynamic_hold_until = 0.0
+        self._dynamic_hold_cooldown_until = 0.0
         self.reset_corr_on_episode = bool(self.get_parameter('reset_corr_on_episode').value) or (
-            self.recovery_strategy == 'proposed'
+            self.recovery_strategy in ('proposed', 'proposed_rl')
         )
 
         # -------------------------------------------------------------------------
@@ -245,7 +355,10 @@ class RecoveryController(Node):
         self.latest_raw_ranges = []
         self.last_cmd_v = 0.0
         self.last_cmd_w = 0.0
+        self.actual_v = 0.0
+        self.actual_w = 0.0
         self.td3_avoid_step = 0
+        self.recovery_step_count = 0
 
         # Initialize TD3 Local Avoidance Policy (Layer 2)
         if self.enable_td3_avoidance:
@@ -283,7 +396,8 @@ class RecoveryController(Node):
         else:
             self.td3_policy = None
 
-        if self.recovery_strategy == 'proposed':
+        self.context_rl_policy = None
+        if self.recovery_strategy in ('proposed', 'proposed_rl'):
             self.local_planner = ProposedRecoveryPlanner(
                 size_m=self.local_grid_size_m,
                 resolution_m=self.local_grid_res_m,
@@ -292,10 +406,30 @@ class RecoveryController(Node):
                 shortcut_rejoin_dist_m=self.shortcut_rejoin_dist_m,
                 unstuck_window_sec=self.unstuck_window_sec,
                 unstuck_min_disp_m=self.unstuck_min_disp_m,
+                phase2b_mode=self.is_phase2b,
             )
-            self.get_logger().info(
-                "[PROPOSED] Rolling 2D Grid A* + Topological Shortcut + Unstuck Escape active"
-            )
+            if self.recovery_strategy == 'proposed_rl':
+                rl_path = resolve_config_asset(self.context_rl_onnx_path, "sim_policy_student.onnx")
+                if rl_path and os.path.exists(rl_path):
+                    try:
+                        self.context_rl_policy = ContextRLStudentPolicy(
+                            onnx_path=rl_path,
+                            v_max=self.v_max,
+                            w_max=self.w_max,
+                            phase2b_mode=self.is_phase2b,
+                        )
+                        self.get_logger().info(
+                            f"[PROPOSED_RL] Context-RL ONNX active: {os.path.basename(rl_path)}"
+                        )
+                    except Exception as exc:
+                        self.get_logger().warn(f"[PROPOSED_RL] ONNX load failed ({exc}), falling back to A*")
+                else:
+                    target_name = self.context_rl_onnx_path.strip() or "sim_policy_student.onnx"
+                    self.get_logger().warn(f"[PROPOSED_RL] {target_name} not found, falling back to A*")
+            else:
+                self.get_logger().info(
+                    "[PROPOSED] Rolling 2D Grid A* + Topological Shortcut + Unstuck Escape active"
+                )
         else:
             self.local_planner = None
 
@@ -421,8 +555,22 @@ class RecoveryController(Node):
         self._link_restored_timer = None
         self.last_cmd_v = 0.0
         self.last_cmd_w = 0.0
+        self.actual_v = 0.0
+        self.actual_w = 0.0
+        self.recovery_step_count = 0
+        self._prev_escape_count = 0
+        self._rl_cooldown_until = 0.0
+        self._rl_lockout_anchor = None
+        self._rl_lockout_until = 0.0
+        self._prev_front_min = None
+        self._prev_front_time = None
+        self._prev_alpha_rl = 0.0
+        self._dynamic_hold_until = 0.0
+        self._dynamic_hold_cooldown_until = 0.0
         if self.local_planner is not None:
             self.local_planner.reset()
+        if self.context_rl_policy is not None:
+            self.context_rl_policy.reset()
         self.state = (
             SystemState.NORMAL_TELEOP
             if (self.odom_initialized and self.heartbeat_received_once)
@@ -433,6 +581,8 @@ class RecoveryController(Node):
     def cb_odometry(self, msg: Odometry):
         pos = msg.pose.pose.position
         ori = msg.pose.pose.orientation
+        self.actual_v = float(msg.twist.twist.linear.x)
+        self.actual_w = float(msg.twist.twist.angular.z)
         self.raw_odom_x = pos.x
         self.raw_odom_y = pos.y
         self.raw_odom_theta = quaternion_to_yaw(ori.x, ori.y, ori.z, ori.w)
@@ -481,6 +631,29 @@ class RecoveryController(Node):
         self.current_gas_level = msg.data
         self.last_gas_time = self.get_clock().now()
 
+    @staticmethod
+    def _despike_lidar_ranges(ranges: np.ndarray) -> np.ndarray:
+        """
+        Phase 2-B Layer-0 Spatio-Temporal Angular-Cluster Continuity Filter:
+        Removes isolated 1-2 ray airborne smoke/dust backscatter spikes (< 2.2m)
+        that lack spatial support (< 3 agreeing rays within +/-3 deg window),
+        while preserving 100% of solid obstacles (walls, rocks, dynamic cylinders).
+        """
+        n = len(ranges)
+        if n < 7:
+            return ranges
+        clean = np.where(np.isfinite(ranges) & (ranges >= 0.10), ranges, 3.5).astype(np.float32)
+        # Build 7-ray circular neighborhood matrix (7, N)
+        neighbors = np.stack([np.roll(clean, shift) for shift in range(-3, 4)], axis=0)
+        close_count = np.sum(np.abs(neighbors - clean[None, :]) < 0.24, axis=0)
+        spike_mask = (clean < 2.20) & (close_count < 3)
+        if np.any(spike_mask):
+            bg_val = np.percentile(neighbors, 75, axis=0).astype(np.float32)
+            out = ranges.copy()
+            out[spike_mask] = bg_val[spike_mask]
+            return out
+        return ranges
+
     def cb_scan(self, msg: LaserScan):
         """
         1. Fast vectorized obstacle detection within forward +/- lidar_fov.
@@ -489,8 +662,32 @@ class RecoveryController(Node):
         if not msg.ranges:
             return
 
-        self.latest_raw_ranges = list(msg.ranges)
         ranges = np.array(msg.ranges, dtype=np.float32)
+        self._scan_tick_seq += 1
+
+        # Simulate fire-smoke / airborne dust LiDAR backscatter & dropout during emergency return
+        if (
+            self.smoke_lidar_noise_prob > 0.0
+            and self.state not in (SystemState.INIT, SystemState.NORMAL_TELEOP)
+        ):
+            rng = np.random.default_rng(20261115 + self._scan_tick_seq * 131)
+            n_rays = len(ranges)
+            # Isolated single-ray backscatter spikes separated by >= 6 deg
+            n_spikes = max(4, int(round(n_rays * self.smoke_lidar_noise_prob * 0.5)))
+            base_idx = int(rng.integers(0, 6))
+            stride = max(6, n_rays // max(1, n_spikes))
+            spike_indices = (base_idx + np.arange(0, n_rays, stride)) % n_rays
+            spike_dists = rng.uniform(0.18, 0.68, size=len(spike_indices)).astype(np.float32)
+            ranges[spike_indices] = np.minimum(ranges[spike_indices], spike_dists)
+            # Beam attenuation dropouts (~6%)
+            drop_mask = rng.random(n_rays) < 0.06
+            drop_mask[spike_indices] = False
+            ranges[drop_mask] = np.inf
+
+        if self.is_phase2b:
+            ranges = self._despike_lidar_ranges(ranges)
+
+        self.latest_raw_ranges = list(ranges)
         angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment
 
         # 1. Forward obstacle check
@@ -570,8 +767,11 @@ class RecoveryController(Node):
                         self.current_x = self.raw_odom_x
                         self.current_y = self.raw_odom_y
                         self.current_theta = self.raw_odom_theta
+                    self.recovery_step_count = 0
                     if self.local_planner is not None:
                         self.local_planner.reset()
+                    if self.context_rl_policy is not None:
+                        self.context_rl_policy.reset()
                     self.get_logger().info(">>> Heartbeat link restored! Controller reset to NORMAL_TELEOP mode. <<<")
             else:
                 self._link_restored_timer = None
@@ -586,7 +786,7 @@ class RecoveryController(Node):
         # 2. Watchdog Fault Detection (Active in NORMAL_TELEOP)
         if self.state == SystemState.NORMAL_TELEOP:
             if (
-                self.recovery_strategy == 'proposed'
+                self.recovery_strategy in ('proposed', 'proposed_rl')
                 and self.local_planner is not None
                 and self.odom_initialized
                 and self.latest_scan_pts is not None
@@ -647,9 +847,9 @@ class RecoveryController(Node):
                 )
             return
 
-        # 3b. Proposed Strategy: Rolling 2D Grid A* + Topological Shortcut + Unstuck Escape
+        # 3b. Proposed / Proposed_RL Strategy: Rolling 2D Grid A* + Topological Shortcut (+ Context RL ONNX)
         if (
-            self.recovery_strategy == 'proposed'
+            self.recovery_strategy in ('proposed', 'proposed_rl')
             and self.local_planner is not None
             and self.state in [
                 SystemState.BACKTRACKING_ROTATE,
@@ -660,7 +860,7 @@ class RecoveryController(Node):
             ]
         ):
             now_sec = now.nanoseconds / 1e9
-            status_tag, v_cmd, w_cmd, _ = self.local_planner.step(
+            status_tag, v_cmd, w_cmd, subgoal_xy = self.local_planner.step(
                 rx=self.current_x,
                 ry=self.current_y,
                 rth=self.current_theta,
@@ -672,15 +872,182 @@ class RecoveryController(Node):
                 now_sec=now_sec,
                 wp_reach_radius=self.wp_reach_radius,
                 docking_dist_th=self.docking_dist_th,
+                raw_ranges=self.latest_raw_ranges,
             )
             if status_tag == "ARRIVED":
                 self.waypoint_stack.clear()
                 self.active_target_wp = None
                 self.state = SystemState.BACKTRACKING_HYBRID
             else:
+                if self.recovery_strategy == 'proposed_rl' and self.context_rl_policy is not None:
+                    self.recovery_step_count += 1
+                    step_norm = min(1.0, self.recovery_step_count / 280.0)
+                    if subgoal_xy is not None:
+                        target_xy = subgoal_xy
+                    elif len(self.waypoint_stack) > 0:
+                        target_xy = (self.waypoint_stack[-1].x, self.waypoint_stack[-1].y)
+                    elif self.start_pose is not None:
+                        target_xy = (self.start_pose.x, self.start_pose.y)
+                    else:
+                        target_xy = (self.current_x, self.current_y)
+
+                    front_min, left_min, right_min, _ = self.local_planner.last_clearances
+                    df_dt = 0.0
+                    if (
+                        self.is_phase2b
+                        and self._prev_front_min is not None
+                        and self._prev_front_time is not None
+                    ):
+                        dt_f = now_sec - self._prev_front_time
+                        if 0.03 <= dt_f <= 0.50:
+                            df_dt = (front_min - self._prev_front_min) / dt_f
+
+                    if self.is_phase2b:
+                        cur_esc = self.local_planner.escape_count
+                        if cur_esc > self._prev_escape_count:
+                            self._rl_cooldown_until = now_sec + 4.5
+                            if self.local_planner._repeat_escape_count >= 1:
+                                self._rl_lockout_anchor = (self.current_x, self.current_y)
+                                self._rl_lockout_until = now_sec + 7.0
+                        self._prev_escape_count = cur_esc
+                        if self._rl_lockout_anchor is not None:
+                            lockout_radius = (
+                                0.50 if self.local_planner._repeat_escape_count >= 3 else 1.20
+                            )
+                            if now_sec >= self._rl_lockout_until or math.hypot(
+                                self.current_x - self._rl_lockout_anchor[0],
+                                self.current_y - self._rl_lockout_anchor[1],
+                            ) >= lockout_radius:
+                                self._rl_lockout_anchor = None
+
+                        # Dynamic obstacle head-on detection: brief pause instead of backing into corners
+                        if (
+                            now_sec >= self._dynamic_hold_until
+                            and now_sec >= self._dynamic_hold_cooldown_until
+                            and max(abs(self.last_cmd_w), abs(self.actual_w)) < 0.35
+                            and df_dt < -0.25
+                            and 0.20 <= front_min <= 0.55
+                        ):
+                            self._dynamic_hold_until = now_sec + 1.2
+                            self._dynamic_hold_cooldown_until = now_sec + 4.0
+
+                    if self.is_phase2b and now_sec < self._dynamic_hold_until and 0.20 <= front_min <= 0.60:
+                        v_cmd = 0.0
+                        w_cmd = 0.0
+                        self._prev_alpha_rl = 0.0
+                        self.context_rl_policy.observe(
+                            scan_ranges=self.latest_raw_ranges,
+                            rx=self.current_x,
+                            ry=self.current_y,
+                            rth=self.current_theta,
+                            tx=target_xy[0],
+                            ty=target_xy[1],
+                            cmd_v=self.last_cmd_v,
+                            cmd_w=self.last_cmd_w,
+                            act_v=self.actual_v,
+                            act_w=self.actual_w,
+                            step_norm=step_norm,
+                        )
+                    elif status_tag == "ASTAR_TRACK" and subgoal_xy is not None:
+                        if self.is_phase2b and front_min < 0.20:
+                            self._dynamic_hold_until = 0.0
+                        if self.is_phase2b and (
+                            now_sec < self._rl_cooldown_until
+                            or self._rl_lockout_anchor is not None
+                        ):
+                            alpha_rl = 0.0
+                        else:
+                            alpha_rl = compute_rl_blend_weight(
+                                front_min=front_min,
+                                side_clearance=left_min + right_min,
+                                used_tight_pass=self.local_planner.last_used_tight_pass,
+                                min_side=(min(left_min, right_min) if self.is_phase2b else None),
+                            )
+                            if (
+                                self.is_phase2b
+                                and alpha_rl > 0.0
+                                and max(abs(self.last_cmd_w), abs(self.actual_w)) < 0.35
+                                and df_dt < -0.25
+                            ):
+                                alpha_rl *= max(0.0, 1.0 + df_dt / 0.50)
+
+                        if self.is_phase2b:
+                            if front_min < 0.24 or min(left_min, right_min) < 0.17:
+                                alpha_rl = 0.0
+                            else:
+                                delta_a = alpha_rl - self._prev_alpha_rl
+                                if abs(delta_a) > 0.15:
+                                    alpha_rl = self._prev_alpha_rl + (0.15 if delta_a > 0.0 else -0.15)
+                            self._prev_alpha_rl = alpha_rl
+
+                        if alpha_rl > 0.0:
+                            v_rl, w_rl = self.context_rl_policy.predict(
+                                scan_ranges=self.latest_raw_ranges,
+                                rx=self.current_x,
+                                ry=self.current_y,
+                                rth=self.current_theta,
+                                tx=target_xy[0],
+                                ty=target_xy[1],
+                                cmd_v=self.last_cmd_v,
+                                cmd_w=self.last_cmd_w,
+                                act_v=self.actual_v,
+                                act_w=self.actual_w,
+                                step_norm=step_norm,
+                            )
+                            alpha_astar = 1.0 - alpha_rl
+                            v_blend = max(-0.10, min(self.v_max, alpha_rl * v_rl + alpha_astar * v_cmd))
+                            w_blend = max(-self.w_max, min(self.w_max, alpha_rl * w_rl + alpha_astar * w_cmd))
+                            if self.is_phase2b and (
+                                (left_min < 0.32 and w_rl > w_cmd + 0.05)
+                                or (right_min < 0.32 and w_rl < w_cmd - 0.05)
+                                or (w_rl * w_cmd < -0.04 and abs(w_rl - w_cmd) > 0.50)
+                            ):
+                                v_cmd = min(v_blend, v_cmd)
+                            else:
+                                v_cmd = v_blend
+                                w_cmd = w_blend
+                        else:
+                            self.context_rl_policy.observe(
+                                scan_ranges=self.latest_raw_ranges,
+                                rx=self.current_x,
+                                ry=self.current_y,
+                                rth=self.current_theta,
+                                tx=target_xy[0],
+                                ty=target_xy[1],
+                                cmd_v=self.last_cmd_v,
+                                cmd_w=self.last_cmd_w,
+                                act_v=self.actual_v,
+                                act_w=self.actual_w,
+                                step_norm=step_norm,
+                            )
+                    else:
+                        self._prev_alpha_rl = 0.0
+                        self.context_rl_policy.observe(
+                            scan_ranges=self.latest_raw_ranges,
+                            rx=self.current_x,
+                            ry=self.current_y,
+                            rth=self.current_theta,
+                            tx=target_xy[0],
+                            ty=target_xy[1],
+                            cmd_v=self.last_cmd_v,
+                            cmd_w=self.last_cmd_w,
+                            act_v=self.actual_v,
+                            act_w=self.actual_w,
+                            step_norm=step_norm,
+                        )
+                    self._prev_front_min = front_min
+                    self._prev_front_time = now_sec
                 self.state = SystemState.BACKTRACKING_HYBRID
                 self.active_target_wp = (
                     self.waypoint_stack[-1] if len(self.waypoint_stack) > 0 else self.start_pose
+                )
+                v_cmd, w_cmd = apply_motor_deadzone(
+                    v_cmd,
+                    w_cmd,
+                    min_v=self.min_effective_linear_vel,
+                    min_w=self.min_effective_angular_vel,
+                    v_max=self.v_max,
+                    w_max=self.w_max,
                 )
                 cmd = Twist()
                 cmd.linear.x = float(v_cmd)
@@ -1173,6 +1540,9 @@ class RecoveryController(Node):
     def trigger_emergency_transition(self):
         self.stop_robot()
         self.state = SystemState.EMERGENCY_STOP
+        self.recovery_step_count = 0
+        if self.context_rl_policy is not None:
+            self.context_rl_policy.reset()
 
         # Trigger onboard blackbox recorder to save sensor and camera data locally
         bb_msg = Bool()

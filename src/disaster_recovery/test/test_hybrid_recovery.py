@@ -14,7 +14,13 @@ import math
 import numpy as np
 import pytest
 
-from disaster_recovery.recovery_controller import icp_match_2d, normalize_angle
+from disaster_recovery.recovery_controller import (
+    apply_motor_deadzone,
+    compute_rl_blend_weight,
+    icp_match_2d,
+    normalize_angle,
+    resolve_config_asset,
+)
 from disaster_recovery.td3_policy import (
     TD3LocalAvoidancePolicy,
     extract_state_vector,
@@ -142,3 +148,140 @@ def test_hybrid_pure_pursuit_curvature_and_blending():
     # In clear zone: tracking dominance
     w_blend_clear = 0.55 * w_pp + 0.45 * w_td3
     assert abs(w_blend_clear - (0.55 * w_pp + 0.45 * 0.40)) < 1e-4
+
+
+def test_context_rl_student_onnx_inference_and_latency():
+    """Verify distilled Phase 2 ContextRLStudentPolicy ONNX tracks load, stay bounded, and run <1.5ms on CPU."""
+    from disaster_recovery.rl_context_policy import ContextRLStudentPolicy, TB3_MIN_V, TB3_MAX_V, TB3_MAX_W
+
+    cfg_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "config"))
+    scan_ranges = [2.4] * 360
+    scan_ranges[0] = 0.55  # obstacle straight ahead
+
+    for fname in ("sim_policy_student.onnx", "real_tb3_policy_student.onnx"):
+        onnx_path = os.path.join(cfg_dir, fname)
+        assert os.path.exists(onnx_path), f"Missing distilled ONNX model: {onnx_path}"
+
+        policy = ContextRLStudentPolicy(onnx_path=onnx_path, v_max=TB3_MAX_V, w_max=TB3_MAX_W)
+        # Warm-up
+        for _ in range(10):
+            policy.predict(scan_ranges, 0.0, 0.0, 0.0, 1.2, 0.2, 0.10, 0.0, 0.09, 0.0)
+
+        t0 = time.perf_counter()
+        for _ in range(200):
+            v, w = policy.predict(scan_ranges, 0.0, 0.0, 0.0, 1.2, 0.2, 0.10, 0.0, 0.09, 0.0)
+        avg_ms = ((time.perf_counter() - t0) / 200.0) * 1000.0
+
+        assert TB3_MIN_V <= v <= TB3_MAX_V, f"{fname}: v out of bounds ({v})"
+        assert -TB3_MAX_W <= w <= TB3_MAX_W, f"{fname}: w out of bounds ({w})"
+        assert avg_ms < 1.5, f"{fname}: latency too high ({avg_ms:.3f} ms)"
+
+        policy.reset()
+        v2, w2 = policy.predict(None, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0)
+        assert TB3_MIN_V <= v2 <= TB3_MAX_V
+        assert -TB3_MAX_W <= w2 <= TB3_MAX_W
+
+        # Verify observe() advances rolling context window with live step_norm without running ONNX
+        policy.reset()
+        prev_last = policy.hist[-1].copy()
+        patch = policy.observe(scan_ranges, 0.0, 0.0, 0.0, 1.0, 0.0, 0.12, 0.1, 0.11, 0.08, step_norm=0.75)
+        assert patch.ndim == 2
+        assert not np.allclose(policy.hist[-1], prev_last)
+        assert abs(float(policy.hist[-1][-1]) - 0.75) < 1e-5
+
+
+def test_clearance_gated_rl_blend_weight():
+    """Verify RL blend smoothly ramps down to 0 in tight corridors/doorways and hits 0.70 in open lanes."""
+    # Tight pass or close front obstacle or narrow lateral pinch -> pure A* (0.0)
+    assert compute_rl_blend_weight(front_min=0.80, side_clearance=1.20, used_tight_pass=True) == 0.0
+    assert compute_rl_blend_weight(front_min=0.25, side_clearance=1.20, used_tight_pass=False) == 0.0
+    assert compute_rl_blend_weight(front_min=0.80, side_clearance=0.58, used_tight_pass=False) == 0.0
+
+    # Wide open corridor -> full max_alpha (0.70)
+    w_open = compute_rl_blend_weight(front_min=0.60, side_clearance=1.05, used_tight_pass=False)
+    assert abs(w_open - 0.70) < 1e-6
+
+    # Intermediate transition -> strictly between 0 and 0.70
+    w_mid = compute_rl_blend_weight(front_min=0.365, side_clearance=0.90, used_tight_pass=False)
+    assert 0.0 < w_mid < 0.70
+
+
+def test_real_tb3_deadzone_and_asset_resolution():
+    """Verify real-robot stiction deadzone compensation and strict ONNX asset resolution."""
+    # Exact hold commands must stay untouched at (0.0, 0.0)
+    assert apply_motor_deadzone(0.0, 0.0, min_v=0.025, min_w=0.08, v_max=0.15, w_max=0.55) == (0.0, 0.0)
+
+    # Micro jitter inside deadband zeros cleanly while actionable commands overcome stiction
+    v_buzz, w_buzz = apply_motor_deadzone(0.003, -0.01, min_v=0.025, min_w=0.08, v_max=0.15, w_max=0.55)
+    assert v_buzz == 0.0 and w_buzz == 0.0
+
+    v_boost, w_boost = apply_motor_deadzone(0.012, -0.04, min_v=0.025, min_w=0.08, v_max=0.15, w_max=0.55)
+    assert abs(v_boost - 0.025) < 1e-6
+    assert abs(w_boost + 0.08) < 1e-6
+
+    v_cap, w_cap = apply_motor_deadzone(0.20, 0.65, min_v=0.025, min_w=0.08, v_max=0.15, w_max=0.55)
+    assert abs(v_cap - 0.15) < 1e-6 and abs(w_cap - 0.55) < 1e-6
+
+    cfg_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "config"))
+    real_resolved = resolve_config_asset(
+        "real_tb3_policy_student.onnx", "sim_policy_student.onnx", search_dirs=[cfg_dir]
+    )
+    assert real_resolved == os.path.join(cfg_dir, "real_tb3_policy_student.onnx")
+
+    # Explicit non-existent model must return "" instead of silently loading sim weights
+    missing_resolved = resolve_config_asset(
+        "nonexistent_real_model.onnx", "sim_policy_student.onnx", search_dirs=[cfg_dir]
+    )
+    assert missing_resolved == ""
+
+    default_resolved = resolve_config_asset("", "sim_policy_student.onnx", search_dirs=[cfg_dir])
+    assert default_resolved == os.path.join(cfg_dir, "sim_policy_student.onnx")
+
+
+def test_real_robot_profile_and_lds01_zero_dropouts():
+    """Validate conservative recovery_params_real.yaml settings and LDS-01 0.0 dropout stability."""
+    import yaml
+    from disaster_recovery.rl_context_policy import ContextRLStudentPolicy
+
+    cfg_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "config"))
+    real_yaml = os.path.join(cfg_dir, "recovery_params_real.yaml")
+    real_launch = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "launch", "robot_onboard_real.launch.py")
+    )
+    assert os.path.exists(real_yaml)
+    assert os.path.exists(real_launch)
+
+    with open(real_yaml, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+
+    rc = data["recovery_controller"]["ros__parameters"]
+    assert rc["recovery_strategy"] == "proposed_rl"
+    assert rc["enable_phase2b_envelope"] is True
+    assert rc["context_rl_onnx_path"] == "real_tb3_policy_student.onnx"
+    assert rc["smoke_lidar_noise_prob"] == 0.0
+    assert rc["linear_speed_max"] <= 0.16
+    assert rc["angular_speed_max"] <= 0.60
+    assert rc["min_effective_linear_vel"] > 0.0
+    assert rc["min_effective_angular_vel"] > 0.0
+    assert rc["use_aruco_docking"] is True
+
+    aruco = data["aruco_docking"]["ros__parameters"]
+    assert aruco["marker_id"] == 0
+    assert abs(aruco["marker_size_m"] - 0.05) < 1e-6
+    assert aruco["camera_rotation_deg"] == 270
+
+    # Ensure Track B ONNX handles LDS-01 zero-range dropouts cleanly under real speed caps
+    onnx_path = os.path.join(cfg_dir, rc["context_rl_onnx_path"])
+    assert os.path.exists(onnx_path)
+    policy = ContextRLStudentPolicy(
+        onnx_path=onnx_path,
+        v_max=rc["linear_speed_max"],
+        w_max=rc["angular_speed_max"],
+        phase2b_mode=True,
+    )
+    lds_ranges = np.full(360, 2.2, dtype=np.float32)
+    lds_ranges[::9] = 0.0  # Real LDS-01 no-return / out-of-range beams
+    lds_ranges[0] = 0.45
+    v, w = policy.predict(lds_ranges, 0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0, 0.06, 0.0, step_norm=0.2)
+    assert math.isfinite(v) and math.isfinite(w)
+    assert -0.10 <= v <= 0.20 and -0.65 <= w <= 0.65
