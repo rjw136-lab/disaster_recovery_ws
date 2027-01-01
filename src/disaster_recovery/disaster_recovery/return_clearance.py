@@ -25,6 +25,9 @@ class ReturnClearance:
         self.blocked = False
         self.camera_best = math.inf
         self.camera_since = self.camera_last = -math.inf
+        self._covered = None
+        self._covered_since = math.inf
+        self._camera_leg_taken = False
         self.restart_progress()
 
     def restart_progress(self) -> None:
@@ -54,19 +57,53 @@ class ReturnClearance:
         self.blocked = now - self.since >= max(36., 8 * window) and now - self.near_since >= 2.
         return self.blocked
 
-    def camera_stalled(self, now, distance, along_route, window):
+    @staticmethod
+    def _camera_timeout(window: float) -> float:
+        return max(36., 8 * window)
+
+    def camera_detour_goal(self, now: float, window: float) -> Optional[Tuple[float, float]]:
+        """Offer a local retry for one continuously blocked waypoint, never a prior observation."""
+        if (self.blocked or self.camera_last != now or self._covered is None
+                or not math.isfinite(self.camera_best)):
+            return None
+        # Let ordinary escape and rejoining run for half the existing deadline first.
+        if now - max(self._covered_since, self.camera_since) < .5 * self._camera_timeout(window):
+            return None
+        return self._covered[:2]
+
+    def camera_leg_selected(self, now: float, window: float) -> None:
+        """Continue only a detour selected for the current observation."""
+        if self.camera_detour_goal(now, window) is not None:
+            self._camera_leg_taken = True
+
+    def camera_stalled(self, now, distance, along_route, window, *, covered=None, needs_detour=True):
         """Bound repeated escapes while a box blocks the direct return corridor."""
-        if not along_route or now < self.camera_last or now - self.camera_last > 2.:
+        continuous = 0. <= now - self.camera_last <= 2.
+        # The bearing home can clear briefly alongside a box. Keep the existing
+        # deadline only for the same ongoing detour, never start one on the side.
+        same = continuous and covered is not None and covered == self._covered
+        if same and self._camera_leg_taken:
+            along_route = True
+        elif not needs_detour:
+            # The previous manoeuvre already found room beside the obstacle.
+            # Do not reset the normal no-progress deadline or override that route.
+            covered, same = None, False
+        if not along_route or not continuous:
             self.camera_best = math.inf
+        if not same or not along_route:
+            self._covered_since = now
+            self._camera_leg_taken = False
+        self._covered = covered if along_route else None
         self.camera_last = now
         if not along_route:
             return False
         if distance <= self.camera_best - 1.5 * self.resolution:
             self.camera_best, self.camera_since = distance, now
+            self._camera_leg_taken = False
         elapsed = now - self.camera_since
         # As for laser-only blockage, allow the planner the full detour window.
         # Stop earlier if escape keeps backing well beyond the previous approach.
-        if elapsed >= max(36., 8 * window) or (elapsed >= window and distance - self.camera_best > .30):
+        if elapsed >= self._camera_timeout(window) or (elapsed >= window and distance - self.camera_best > .30):
             self.blocked = True
         return self.blocked
 

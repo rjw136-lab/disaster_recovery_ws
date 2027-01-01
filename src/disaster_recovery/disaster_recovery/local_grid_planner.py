@@ -949,6 +949,7 @@ class ProposedRecoveryPlanner:
         self.last_subgoal: Optional[Tuple[float, float]] = None
         self.last_clearances: Tuple[float, float, float, float] = (3.5, 3.5, 3.5, 3.5)
         self.last_used_tight_pass: bool = False
+        self.last_used_camera_leg: bool = False
         self.planner_mode: str = "NORMAL"
         self.last_stuck_reason: str = "NONE"
         self.last_min_lidar_dist: float = 3.5
@@ -1034,6 +1035,7 @@ class ProposedRecoveryPlanner:
         self._escape_escalation_level = 0
         self._escape_ext_used = 0.0
         self._last_chosen_idx = None
+        self.last_used_camera_leg = False
         self._no_shortcut_until = 0.0
         self._virtual_obstacles.clear()
         self._last_fwd_pose_dir = None
@@ -1290,6 +1292,7 @@ class ProposedRecoveryPlanner:
         expansion_budget: int,
         fallback_expansion_budget: int,
         expansion_counter: List[int],
+        camera_detour: bool = False,
     ) -> Tuple[Optional[List[Tuple[int, int]]], Optional[int]]:
         """Wall-clock-free deterministic topological A* using fixed expansion budgets."""
         if not waypoint_list:
@@ -1331,7 +1334,7 @@ class ProposedRecoveryPlanner:
         path, idx = self._astar_pass_a_deterministic(
             rx, ry, waypoint_list, hard_blocked, soft_cost, start_ij, m, hard_flat, soft_flat,
             astar_budget, axial_core_mask, astar_hw, pass_a_det_groups, blocked_top_candidates,
-            start_exp, expansion_counter,
+            start_exp, expansion_counter, camera_detour,
         )
         if path is not None:
             return path, idx
@@ -1444,6 +1447,56 @@ class ProposedRecoveryPlanner:
             astar_budget, astar_hw, free_search_r, hard_deadline
         )
 
+    def _observed_chord(
+        self, rx: float, ry: float, target: Tuple[int, int], hard: np.ndarray
+    ) -> bool:
+        """Visit every cell crossed from the actual axle to the cell centre, including corner neighbours."""
+        grid = self.grid
+        ix, iy = grid.world_to_grid(rx, ry)
+        gx, gy = target
+        x, y = rx / grid.res - grid.origin_ix, ry / grid.res - grid.origin_iy
+        dx, dy = gx + .5 - x, gy + .5 - y
+        sx, sy = (1 if dx >= 0 else -1), (1 if dy >= 0 else -1)
+
+        def known(i: int, j: int) -> bool:
+            return (grid.in_bounds(i, j) and not hard[i, j]
+                    and .25 < float(grid.observed_free[i, j]) <= 1.)
+
+        # The closed segment includes cells touched just at the starting edge or corner.
+        xs = (round(x) - 1, round(x)) if abs(x - round(x)) < 1e-10 else (ix,)
+        ys = (round(y) - 1, round(y)) if abs(y - round(y)) < 1e-10 else (iy,)
+        if not all(known(i, j) for i in xs for j in ys):
+            return False
+        while known(ix, iy):
+            if (ix, iy) == target:
+                return True
+            # Distance along the chord to the next vertical and horizontal grid lines.
+            tx = (ix + (sx > 0) - x) / dx if ix != gx else math.inf
+            ty = (iy + (sy > 0) - y) / dy if iy != gy else math.inf
+            if abs(tx - ty) < 1e-10:
+                if not known(ix + sx, iy) or not known(ix, iy + sy):
+                    return False
+                ix, iy = ix + sx, iy + sy
+            elif tx < ty:
+                ix += sx
+            else:
+                iy += sy
+        return False
+
+    def _observed_box_leg(
+        self, rx: float, ry: float, path: List[Tuple[int, int]], hard: np.ndarray, soft: np.ndarray
+    ) -> Optional[List[Tuple[int, int]]]:
+        """Keep only a verified local detour, never the unobserved destination."""
+        steps = max(2, int(round(self.lookahead_m / self.grid.res)))
+        if len(path) <= steps + 1:
+            return None
+        leg = path[:steps + 1]
+        seen = self.grid.observed_free
+        if any(hard[pt] or not .25 < float(seen[pt]) <= 1. for pt in leg):
+            return None
+        target = self.grid.world_to_grid(*self._extract_safe_subgoal(leg, hard, soft))
+        return leg if self._observed_chord(rx, ry, target, hard) else None
+
     def _astar_pass_a_deterministic(
         self,
         rx: float,
@@ -1462,8 +1515,10 @@ class ProposedRecoveryPlanner:
         blocked_top_candidates: List[int],
         start_exp: int,
         counter: List[int],
+        camera_detour: bool = False,
     ) -> _AstarResult:
         """Wall-clock-free deterministic Pass A using fixed expansion budgets."""
+        observed_leg = None
         for grp_cands, grp_cum_budget in pass_a_det_groups:
             n_cands = len(grp_cands)
             grp_limit = start_exp + grp_cum_budget
@@ -1511,9 +1566,18 @@ class ProposedRecoveryPlanner:
                     min_obs = 0.80 if is_deep_jump else 0.65
                     max_stretch = (1.40 * dist_euclid + 0.45) if is_deep_jump else (1.75 * dist_euclid + 0.6)
                     if obs_ratio < min_obs or path_len_m > max_stretch:
+                        if camera_detour and path_len_m <= max_stretch:
+                            leg = self._observed_box_leg(rx, ry, path, hard_blocked, soft_cost)
+                            if leg is not None:
+                                observed_leg = leg
                         continue
 
                 return path, idx
+        # Do not send the robot back to a projection of a buried breadcrumb
+        # when a verified short leg is available. None forbids pruning the stack.
+        if blocked_top_candidates and observed_leg is not None:
+            self.last_used_camera_leg = True
+            return observed_leg, None
         return None, None
 
     def _astar_pass_b_deterministic(
@@ -1939,6 +2003,40 @@ class ProposedRecoveryPlanner:
         applied_w: Optional[float] = None,
         map_scan: Optional[Tuple[Optional[np.ndarray], Optional[np.ndarray], Tuple[float, float]]] = None,
     ) -> Tuple[str, float, float, Optional[Tuple[float, float]]]:
+        """Run an ordinary tick with the original scan and waypoint interface."""
+        return self.step_with_camera_detour(
+            rx, ry, rth, waypoint_stack, start_pose, scan_pts, v_max, w_max, now_sec,
+            wp_reach_radius, docking_dist_th, raw_ranges, semantic_obstacles, semantic_hazards,
+            dynamic_obstacles, cbf_intervened, cbf_max_slack, cbf_singularity, applied_v, applied_w,
+            map_scan, camera_detour_goal=None,
+        )
+
+    def step_with_camera_detour(
+        self,
+        rx: float,
+        ry: float,
+        rth: float,
+        waypoint_stack,
+        start_pose,
+        scan_pts: Optional[np.ndarray],
+        v_max: float,
+        w_max: float,
+        now_sec: float,
+        wp_reach_radius: float,
+        docking_dist_th: float,
+        raw_ranges: Optional[Sequence[float]] = None,
+        semantic_obstacles: Optional[Sequence[Tuple[float, float, float]]] = None,
+        semantic_hazards: Optional[Sequence[Tuple[float, float, float]]] = None,
+        dynamic_obstacles: Optional[Sequence[object]] = None,
+        cbf_intervened: bool = False,
+        cbf_max_slack: float = 0.0,
+        cbf_singularity: float = 0.0,
+        applied_v: Optional[float] = None,
+        applied_w: Optional[float] = None,
+        map_scan: Optional[Tuple[Optional[np.ndarray], Optional[np.ndarray], Tuple[float, float]]] = None,
+        *,
+        camera_detour_goal: Optional[Tuple[float, float]],
+    ) -> Tuple[str, float, float, Optional[Tuple[float, float]]]:
         """
         Run one control tick for Proposed Layer-2 backtracking.
 
@@ -1951,6 +2049,7 @@ class ProposedRecoveryPlanner:
           - status_tag == "ASTAR_TRACK": tracking A* subgoal smoothly.
           - status_tag == "ROTATE_ALIGN": large heading alignment turn in place.
         """
+        self.last_used_camera_leg = False
         map_pts, ray_angles, lidar = map_scan if map_scan is not None else (scan_pts, None, (0.0, 0.0))
         self._visibility_scan = map_pts
         self._visibility_heading = rth
@@ -2001,7 +2100,8 @@ class ProposedRecoveryPlanner:
 
         # 2. Rolling 2D A* + Topological Breadcrumb Shortcut (2-pass adaptive inflation)
         wp_list, allow_shortcuts, path_ij, chosen_idx, hard_blocked, soft_cost = self._step_plan_path(
-            rx, ry, waypoint_stack, now_sec, semantic_obstacles, semantic_hazards, dynamic_obstacles
+            rx, ry, waypoint_stack, now_sec, semantic_obstacles, semantic_hazards, dynamic_obstacles,
+            camera_detour_goal=camera_detour_goal,
         )
 
         # Prune immediate rock-buried breadcrumbs when a downstream WP is already safely targeted
@@ -2509,8 +2609,10 @@ class ProposedRecoveryPlanner:
         semantic_obstacles: Optional[Sequence[Tuple[float, float, float]]],
         semantic_hazards: Optional[Sequence[Tuple[float, float, float]]],
         dynamic_obstacles: Optional[Sequence[object]],
+        camera_detour_goal: Optional[Tuple[float, float]] = None,
     ) -> Tuple[List[Any], bool, Optional[List[Tuple[int, int]]], Optional[int], np.ndarray, np.ndarray]:
         """A*: cached path and maps inside the replan window, else a normal pass, a tight one if it fails; cached."""
+        self.last_used_camera_leg = False
         self._virtual_obstacles = [vo for vo in self._virtual_obstacles if vo[2] > now_sec]
         extra_pts = [(vo[0], vo[1]) for vo in self._virtual_obstacles] if self._virtual_obstacles else None
         wp_list = list(waypoint_stack)
@@ -2532,7 +2634,8 @@ class ProposedRecoveryPlanner:
             and self._astar_cache[0] is not None
             and self._astar_cache_maps is not None
             and getattr(self, "_astar_plan_origin", None) == cur_origin
-            and (now_sec - self._astar_plan_time) < self.replan_period_sec
+            and 0.0 <= now_sec - self._astar_plan_time < self.replan_period_sec
+            and camera_detour_goal is None
             and math.hypot(rx - self._astar_plan_x, ry - self._astar_plan_y) < self.replan_displacement_m
             and len(waypoint_stack) == self._astar_plan_wp_len
             and allow_shortcuts == self._astar_plan_shortcuts
@@ -2576,6 +2679,12 @@ class ProposedRecoveryPlanner:
                     expansion_budget=pass1_exp_budget,
                     fallback_expansion_budget=fb_pass1,
                     expansion_counter=exp_counter,
+                    camera_detour=bool(
+                        camera_detour_goal is not None and wp_list and not has_confirmed_dyn and not semantic_hazards
+                        and (wp_list[-1].x, wp_list[-1].y) == camera_detour_goal
+                        and any(wp_list[-1].distance_to(x, y) <= r + self.grid.inflation_radius_m
+                                for x, y, r in (semantic_obstacles or ()))
+                    ),
                 )
                 if (path_ij is None or len(path_ij) == 0) and exp_counter[0] < total_exp_budget:
                     hard_tight, soft_tight = self.grid.build_cost_maps(
@@ -2648,7 +2757,8 @@ class ProposedRecoveryPlanner:
                         self.last_used_tight_pass = True
                 self.last_astar_expansions = 0
             self._astar_obstacles_key = obstacles_key
-            self._astar_cache = (path_ij, chosen_idx)
+            # A partial leg must be checked again against fresh observations on the next tick.
+            self._astar_cache = None if camera_detour_goal is not None else (path_ij, chosen_idx)
             self._astar_cache_maps = (hard_blocked, soft_cost)
             self._astar_cache_tight = self.last_used_tight_pass
             self._astar_cache_axial_band = bool(getattr(self.grid, "_last_axial_band_active", False))

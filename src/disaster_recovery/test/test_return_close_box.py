@@ -373,3 +373,73 @@ def test_unmeasured_crop_protects_the_previous_braking_lane_only_during_return(r
     assert request(real, .22, .0) == (.22, 0.)
     m.prune(t0+1.4, (-.027, 0.), returning=False)
     assert not real._box_geometry()[0]
+
+
+@pytest.mark.parametrize('case', ['active', 'early', 'new_tail', 'scheduler', 'hazard', 'mover', 'spikes',
+                                  'gas', 'missing_scan', 'reset', 'manual', 'chosen', 'rejected'])
+def test_camera_retry_only_reaches_the_planner_during_a_current_clear_return(real, case):
+    from disaster_recovery.recovery_controller import SystemState, Waypoint
+
+    scan(real)
+    camera(real, .60)
+    real.fault_reason = 'HEARTBEAT_TIMEOUT'
+    real.start_pose = Waypoint(2.7, 0., 0.)
+    real.waypoint_stack.clear()
+    real.waypoint_stack.extend([Waypoint(1.2, 0., 0.), Waypoint(.7, 0., 0.)])
+    assert len(real._low_boxes.footprint_centers()) == 1
+    now = real.get_clock().now()
+    stamp = now.nanoseconds / 1e9
+    ticks = 17 if case == 'early' else 18
+    for ago in range(ticks, 0, -1):
+        assert not real._return_stalled(stamp - ago)
+    real.perform_scan_matching_correction = lambda: None
+    real._update_dynamic_tracker = lambda _: None
+    real.crossing_scheduler = SimpleNamespace(active=(case == 'scheduler'))
+    real.enable_semantic_astar_cost = True
+    hazards = [(.8, .3, .2)] if case == 'hazard' else []
+    real.semantic_cache.get_channel_tuples = lambda: ([], hazards)
+    real.latest_dynamic_tracks = [SimpleNamespace(is_confirmed=True)] if case == 'mover' else []
+    if case == 'spikes':
+        real.latest_scan_spike_ratio = .03
+    if case == 'new_tail':
+        real.waypoint_stack[-1] = Waypoint(.71, 0., 0.)
+    if case == 'gas':
+        real.fault_reason = 'GAS_DANGER_EXCEEDED'
+    if case == 'missing_scan':
+        real.latest_scan_stamp_sec = None
+    if case == 'reset':
+        real._return_clearance.reset()
+    if case == 'manual':
+        real.state = SystemState.NORMAL_TELEOP
+    plans = []
+
+    class Planned(Exception):
+        pass
+
+    def record(**kwargs):
+        plans.append(kwargs)
+        if case in ('chosen', 'rejected'):
+            real.local_planner.last_used_camera_leg = case == 'chosen'
+            return 'ASTAR_TRACK', .0, .0, (.3, .0)
+        raise Planned
+
+    real.local_planner.step = record
+    real.local_planner.step_with_camera_detour = record
+    if case in ('missing_scan', 'manual'):
+        real._tick_proposed_recovery(now)
+        assert plans == []
+    elif case in ('chosen', 'rejected'):
+        real._tick_proposed_recovery(now)
+        assert plans[0]['camera_detour_goal'] == (.7, 0.)
+        guard = real._return_clearance
+        assert not guard.camera_stalled(stamp + .1, 2.7, False, 4.5, covered=guard._covered, needs_detour=False)
+        assert guard.camera_detour_goal(stamp + .1, 4.5) == ((.7, .0) if case == 'chosen' else None)
+    else:
+        with pytest.raises(Planned):
+            real._tick_proposed_recovery(now)
+        assert len(plans) == 1
+        if case == 'active':
+            assert plans[0]['camera_detour_goal'] == (.7, 0.)
+        else:
+            assert 'camera_detour_goal' not in plans[0]
+        assert plans[0]['semantic_obstacles'] == real._box_geometry()[0]

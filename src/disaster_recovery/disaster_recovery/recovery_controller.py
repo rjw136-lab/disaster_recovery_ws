@@ -39,6 +39,7 @@ import threading
 import time
 import collections
 from contextlib import nullcontext
+from functools import partial
 from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, cast
 import numpy as np
 try:
@@ -2526,16 +2527,41 @@ class RecoveryController(Node):
         distance = self.start_pose.distance_to(self.current_x, self.current_y)
         if getattr(self, '_low_boxes', None) is not None:
             discs, _ = self._box_geometry()
-            obstructed = False
+            obstructed = needs_detour = False
+            covered = None
             if discs and distance > self.wp_reach_radius and not getattr(self.crossing_scheduler, 'active', False):
                 ux, uy = (self.start_pose.x-self.current_x)/distance, (self.start_pose.y-self.current_y)/distance
-                for x, y, r in discs:
+                blockers = set()
+                for i, (x, y, r) in enumerate(discs):
                     dx, dy = x-self.current_x, y-self.current_y
                     if (0 < dx*ux + dy*uy < min(1.45, distance+r)
                             and abs(dy*ux - dx*uy) < r + guard.radius):
-                        obstructed = True
-                        break
-            if guard.camera_stalled(now_sec, distance, obstructed, self.unstuck_window_sec):
+                        blockers.add(i)
+                obstructed = bool(blockers)
+                if self.waypoint_stack:
+                    centers = self._low_boxes.footprint_centers()
+                    tail = self.waypoint_stack[-1]
+                    covering = tuple(i for i, (x, y, r) in enumerate(discs)
+                                     if tail.distance_to(x, y) <= r + self.local_grid_inflation_m)
+                    # A separate obstacle or an unmeasured braking lane cannot start the retry.
+                    if (covering and len(centers) == len(discs)
+                            and (not blockers or not blockers.isdisjoint(covering))):
+                        following = self.waypoint_stack[-2] if len(self.waypoint_stack) >= 2 else self.start_pose
+                        tx, ty = following.x - tail.x, following.y - tail.y
+                        length = math.hypot(tx, ty)
+                        if length > 1e-6:
+                            covered = (tail.x, tail.y, following.x, following.y, centers, covering)
+                            # A diagonal toward home may still cross the box after a sideways escape.
+                            # Check the direction of the recorded route through the buried waypoint.
+                            for i in covering:
+                                x, y, r = discs[i]
+                                dx, dy = x - self.current_x, y - self.current_y
+                                if (i in blockers and dx*tx + dy*ty > 0
+                                        and abs(dy*tx - dx*ty) < length * (r + guard.radius)):
+                                    needs_detour = True
+                                    break
+            if guard.camera_stalled(now_sec, distance, obstructed, self.unstuck_window_sec,
+                                    covered=covered, needs_detour=needs_detour):
                 return True
         if (distance > self.shortcut_rejoin_dist_m or distance <= self.wp_reach_radius
                 or getattr(self.crossing_scheduler, "active", False)):
@@ -2620,12 +2646,20 @@ class RecoveryController(Node):
             near_pts = self.latest_scan_pts if self.latest_scan_pts is not None else getattr(
                 self, "_sparse_scan_pts", None
             )
+            camera_detour_goal = None
             if getattr(self, '_low_boxes', None) is not None:
                 discs, edges = self._box_geometry()
+                guard = self._return_clearance
+                if (discs and not astar_sem_obs and not astar_sem_haz and not confirmed_dyn_tracks
+                        and not scan_corrupted and guard is not None):
+                    camera_detour_goal = guard.camera_detour_goal(now_sec, self.unstuck_window_sec)
                 if discs:
                     astar_sem_obs = list(astar_sem_obs or ()) + discs
                     near_pts = edges if near_pts is None else np.vstack((near_pts, edges))
-            status_tag, v_cmd, w_cmd, subgoal_xy = self.local_planner.step(
+            plan = self.local_planner.step
+            if camera_detour_goal is not None:
+                plan = partial(self.local_planner.step_with_camera_detour, camera_detour_goal=camera_detour_goal)
+            status_tag, v_cmd, w_cmd, subgoal_xy = plan(
                 rx=self.current_x,
                 ry=self.current_y,
                 rth=self.current_theta,
@@ -2652,6 +2686,8 @@ class RecoveryController(Node):
                 applied_w=float(self.last_cmd_w),
                 map_scan=map_scan,
             )
+            if camera_detour_goal is not None and self.local_planner.last_used_camera_leg:
+                guard.camera_leg_selected(now_sec, self.unstuck_window_sec)
             _sec_ms = (time.perf_counter() - _sec_t0) * 1e3
             self._icp_section_ms_total += _sec_ms
             if _sec_ms > self._icp_section_ms_max:

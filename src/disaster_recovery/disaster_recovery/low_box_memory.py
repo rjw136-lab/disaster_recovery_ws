@@ -241,6 +241,10 @@ class LowBoxMemory:
              (returning and math.hypot(d.x-pose[0], d.y-pose[1]) < d.radius + .48))
         ]
 
+    def footprint_centers(self):
+        """Raw odometry anchors, independent of map correction and new width measurements."""
+        return tuple((d.x, d.y) for d in self._fixed)
+
     def discs(self, pose):
         """Confirmed discs in the robot frame at the current control tick."""
         if not self._fixed:
