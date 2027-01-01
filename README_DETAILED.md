@@ -1741,7 +1741,7 @@ ros2 pkg executables disaster_recovery
 
 #### 3) 단계별 수동 실행 및 상태 모니터링
 
-**실험실의 통합 실행 경로.** 현장의 SSH 계정과 호스트 주소를 사용한다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`를 사용하면 [통합 스크립트](scripts/rpi/start_all.sh)가 `$HOME/ros_tailscale.sh`를 읽는다. 이 외부 설정 파일은 저장소에 없다. 기존 프로세스를 정리한 뒤 아래 1–3단계를 시작하며 기본값은 `robot_onboard_real.launch.py enable_phase4:=true`다. Tailscale은 프레임 간격 100,000 µs(목표 10 FPS)·JPEG 품질 40, 로컬 링크는 66,666 µs(약 15 FPS)·70을 요청한다.
+**실험실의 통합 실행 경로.** 현장의 SSH 계정과 호스트 주소를 사용한다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`를 사용하면 [통합 스크립트](scripts/rpi/start_all.sh)가 `$HOME/ros_tailscale.sh`를 읽는다. 이 외부 설정 파일은 저장소에 없다. 기존 프로세스를 정리한 뒤 아래 1–3단계를 시작하며 기본값은 `robot_onboard_real.launch.py enable_phase4:=true`다. 상자 모델을 쓰지 않을 때 Tailscale은 프레임 간격 100,000 µs(목표 10 FPS)·JPEG 품질 40, 로컬 링크는 66,666 µs(약 15 FPS)·70을 요청한다. [Pi 저상 상자 검출](docs/LOW_BOX.md)을 활성화하면 카메라 주기는 두 경우 모두 50,000 µs다. 호스트 전송은 기존 주기와 품질을 유지한다. 실물 시험에 앞서 두 모델의 적재 여부와 유효 사진 수를 확인한다.
 
 **LiDAR 자동 복구.** 이 스크립트는 LiDAR를 켠 뒤 15초 안에 `/scan`이 없으면 Pi의 USB 전원을 10초 동안 껐다 켜고 다시 확인한다(최대 두 번). 그래도 스캔이 없으면 경고를 남기고 나머지 노드를 시작한다. 이때는 조종만 가능하고, 통신이 끊기면 로봇은 멈춘 채 복귀하지 않는다(`#119`). Raspberry Pi 4 전용이며 Pi마다 아래 설정이 한 번 필요하다. USB 전원을 끄고 켜는 명령 네 개만 비밀번호 없이 허용한다.
 
@@ -3541,7 +3541,7 @@ disaster_recovery_ws/
 │   │   └── drive_view_requirements.txt  # 필요한 Python 패키지 (#129)
 │   └── rpi/                             # RPi 4 온보드 실행·보조 스크립트
 │       ├── start.py / stop.py           # 로봇 기본 장치·마커 보조 노드 기동 / 종료 스크립트(stop.py는 stop_all.sh를 실행) (Full-FOV 1640:1232 · camera_info_url · 카메라 리매핑 · stream_gate_node · 10.0 cm 마커)
-│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 및 조건부 온보드 YOLO) 일괄 실행/종료 · 종료는 남은 프로그램이 없는지 확인 · SSH가 끊겨도 계속 실행, 출력 /tmp/start_all.log
+│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 전송 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, 상자 모델 사용 시 Pi 내부 20 FPS, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 및 조건부 온보드 YOLO) 일괄 실행/종료 · 종료는 남은 프로그램이 없는지 확인 · SSH가 끊겨도 계속 실행, 출력 /tmp/start_all.log
 │       ├── start_camera.sh              # camera_ros (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local 리매핑 + stream_gate_node 연동)
 │       ├── start_audio.sh               # AB13X USB 마이크 캡처 노드 (/robot_local/audio/raw + stream_gate_node 연동)
 │       ├── aruco_detector.py            # ArUco 3D 포즈 추정 (기본 10.0 cm) & 웹 스트리밍 보조 스크립트

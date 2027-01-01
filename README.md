@@ -1,6 +1,6 @@
 <h1 align="center">통신 단절 환경에서 재난 탐사 로봇의<br/>온보드 자율 복귀 시스템</h1>
 
-> **2026-12-31 통합 브랜치**  [전륜 기준 설정](docs/FRONT_DRIVE.md) · [시험 결과와 알려진 제한](docs/INTEGRATION.md) · [운용 지침](docs/OPERATION_GUIDE.md)
+> **2027-01-01 통합 브랜치**  [Pi 저상 상자 검출과 복귀 시험](docs/LOW_BOX.md) · [전륜 기준 설정](docs/FRONT_DRIVE.md) · [시험 결과와 알려진 제한](docs/INTEGRATION.md) · [운용 지침](docs/OPERATION_GUIDE.md)
 >
 > 기본 설정은 이전 장착 방향의 실험을 재현한다. 카메라가 구동 바퀴를 향하는 기체는 구동부와 두 좌표 파일을 함께 확인해야 한다. 보드 교체 후에도 라이다 수신에 최대 3.61초의 공백이 남았다.
 
