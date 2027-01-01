@@ -1,6 +1,9 @@
 # TurtleBot3 재난 탐사와 자율 복귀
 
-![흰색 외피와 전방 카메라, 상단 라이다를 갖춘 전륜 TurtleBot3와 파란색 복귀 경로](docs/images/turtlebot3_return_concept.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/TurtleBot3-KNU-dark.webp">
+  <img alt="경북대학교 TurtleBot3 Burger 재난 탐사와 자율 복귀 프로젝트 가상 렌더링 · JONG WOO RO(rjw136-lab)" src="docs/images/TurtleBot3-KNU-light.webp" width="100%">
+</picture>
 
 <p align="center"><sub>TurtleBot3 Burger · 전륜 구동 기체에 보호 외피를 씌운 가상 렌더링</sub></p>
 
