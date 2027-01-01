@@ -12,6 +12,8 @@ Description:
   to the local MicroSD. The images are appended as they come (incident_video.mjpeg): compressing the raw ones
   again took more than half a Pi 4 core (#122), and an MP4 cut off by a power loss cannot be opened.
   One CSV row per image; scripts/host/blackbox_to_mp4.py makes an MP4 with the time in the picture on a PC.
+  Every LiDAR scan is kept with all its beams (incident_scans.bin, 14 MB in one hour, #128); the PC tool
+  scripts/host/blackbox_scans_to_map.py draws them.
   Outbound Wi-Fi camera/audio stream gating during link loss is handled separately by stream_gate_node.
 =================================================================================================
 """
@@ -31,6 +33,7 @@ from sensor_msgs.msg import CompressedImage, LaserScan
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, Float32
 
+from disaster_recovery.blackbox_scans import pack_scan
 from disaster_recovery.recovery_math import scan_range_limits
 
 MIN_FREE_BYTES = 500_000_000    # the video stops here so that a full card cannot take the rest of the robot down
@@ -52,6 +55,7 @@ class BlackboxRecorderNode(Node):
         self.is_recording = False
         self.images = 0
         self.video_file = None
+        self.scan_file = None
         self.csv_file = None
         self.csv_writer = None
 
@@ -59,6 +63,7 @@ class BlackboxRecorderNode(Node):
         self.curr_x = 0.0
         self.curr_y = 0.0
         self.curr_yaw = 0.0
+        self.curr_odom_stamp = 0.0
         self.curr_lin_vel = 0.0
         self.curr_ang_vel = 0.0
         self.curr_gas = 0.0
@@ -104,6 +109,9 @@ class BlackboxRecorderNode(Node):
         if self.video_file is not None:
             self.video_file.close()
             self.video_file = None
+        if self.scan_file is not None:
+            self.scan_file.close()
+            self.scan_file = None
         if self.csv_file is not None:
             self.csv_file.close()
             self.csv_file = None
@@ -124,6 +132,7 @@ class BlackboxRecorderNode(Node):
         self.images = 0
         # Unbuffered: every image is handed to the system at once and does not wait in this process
         self.video_file = open(video_path, mode='wb', buffering=0)
+        self.scan_file = open(os.path.join(target_dir, "incident_scans.bin"), mode='wb', buffering=0)
 
         # Initialize Telemetry CSV
         self.csv_file = open(csv_path, mode='w', newline='')
@@ -137,6 +146,7 @@ class BlackboxRecorderNode(Node):
         self.get_logger().warn(f">>> [BLACKBOX ACTIVE] Logging video to {video_path} and data to {csv_path} <<<")
 
     def cb_odom(self, msg: Odometry):
+        self.curr_odom_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         self.curr_x = msg.pose.pose.position.x
         self.curr_y = msg.pose.pose.position.y
         ori = msg.pose.pose.orientation
@@ -157,6 +167,15 @@ class BlackboxRecorderNode(Node):
         lo, hi = limits if limits is not None else (0.0, math.inf)
         valid = [r for r in msg.ranges if math.isfinite(r) and r > 0.05 and lo <= r <= hi]
         self.curr_min_scan = min(valid) if valid else 99.0
+        if self.scan_file is None:
+            return
+        try:
+            self.scan_file.write(pack_scan(
+                time.time(), msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, self.curr_odom_stamp,
+                (self.curr_x, self.curr_y, math.radians(self.curr_yaw)), msg.angle_min, msg.angle_increment,
+                msg.range_min, msg.range_max, msg.ranges))
+        except OSError as e:
+            self.get_logger().error(f"Blackbox write error: {e}", throttle_duration_sec=5.0)
 
     def cb_image(self, msg: CompressedImage):
         csv_writer, csv_file = self.csv_writer, self.csv_file
@@ -186,6 +205,8 @@ class BlackboxRecorderNode(Node):
     def destroy_node(self):
         if self.video_file is not None:
             self.video_file.close()
+        if self.scan_file is not None:
+            self.scan_file.close()
         if self.csv_file is not None:
             self.csv_file.close()
         super().destroy_node()

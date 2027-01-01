@@ -25,12 +25,19 @@ import argparse
 import subprocess
 import threading
 
-_HOST_DIR = os.path.dirname(os.path.abspath(__file__))
+_HOST_DIR = os.path.dirname(os.path.realpath(__file__))
+_WORKSPACE = os.path.dirname(os.path.dirname(_HOST_DIR))
+if not os.path.isdir(os.path.join(_WORKSPACE, "src", "disaster_recovery")):
+    _WORKSPACE = os.path.expanduser("~/disaster_recovery_ws")
+_AI_ENV = os.path.expanduser("~/ros2_ai_venv")
 if _HOST_DIR not in sys.path:
     sys.path.insert(0, _HOST_DIR)
 
 from debris_utils import (
+    TUNNEL_WORLD,
     delete_debris_entities,
+    few_rocks_warning,
+    loose_things,
     select_random_debris_positions,
     spawn_random_debris_cluster,
 )
@@ -145,11 +152,11 @@ class GazeboSimulationRunner:
         print(f"{Colors.MAGENTA}{Colors.BOLD}▶ [1/5] Gazebo 시뮬레이션 환경 기동 중... (맵: {self.world} / 가속: {accel_mode} / 화면: {view_mode}){Colors.RESET}")
         
         gui_flag = "gui:=false" if self.headless else "gui:=true"
-        disaster_world = "/home/lab/disaster_recovery_ws/src/disaster_recovery/worlds/disaster_world.world"
-        disaster_house_world = "/home/lab/disaster_recovery_ws/src/disaster_recovery/worlds/disaster_house_world.world"
-        disaster_maze_world = "/home/lab/disaster_recovery_ws/src/disaster_recovery/worlds/disaster_maze_world.world"
-        disaster_tunnel_world = "/home/lab/disaster_recovery_ws/src/disaster_recovery/worlds/disaster_tunnel_world.world"
-        disaster_collapsed_world = "/home/lab/disaster_recovery_ws/src/disaster_recovery/worlds/disaster_collapsed_building.world"
+        disaster_world = f"{_WORKSPACE}/src/disaster_recovery/worlds/disaster_world.world"
+        disaster_house_world = f"{_WORKSPACE}/src/disaster_recovery/worlds/disaster_house_world.world"
+        disaster_maze_world = f"{_WORKSPACE}/src/disaster_recovery/worlds/disaster_maze_world.world"
+        disaster_tunnel_world = f"{_WORKSPACE}/src/disaster_recovery/worlds/disaster_tunnel_world.world"
+        disaster_collapsed_world = f"{_WORKSPACE}/src/disaster_recovery/worlds/disaster_collapsed_building.world"
         if self.world in ["collapsed", "building", "collapsed_building"]:
             launch_cmd = f"ros2 launch disaster_recovery disaster_world.launch.py x_pose:=0.0 y_pose:=-4.0 yaw_pose:=1.5708 world:={disaster_collapsed_world} {gui_flag}"
         elif self.world in ["tunnel", "gazebo_tunnel", "tunnel_world"]:
@@ -186,7 +193,7 @@ class GazeboSimulationRunner:
             )
 
         p_gazebo = subprocess.Popen(
-            f"bash -c '{env_prefix}source /opt/ros/humble/setup.bash && source /home/lab/disaster_recovery_ws/install/setup.bash && {launch_cmd}'",
+            f"bash -c '{env_prefix}source /opt/ros/humble/setup.bash && source {_WORKSPACE}/install/setup.bash && {launch_cmd}'",
             shell=True,
             stdout=self.log_gz,
             stderr=subprocess.STDOUT,
@@ -200,7 +207,7 @@ class GazeboSimulationRunner:
         # 3. Start Cartographer SLAM (Mapping + RViz2)
         if self.use_slam:
             print(f"\n{Colors.MAGENTA}{Colors.BOLD}▶ [2/5] Cartographer SLAM 실시간 맵핑 및 RViz2 관제창 기동 중 (GPU 하드웨어 가속)...{Colors.RESET}")
-            rviz_cfg = "/home/lab/disaster_recovery_ws/src/disaster_recovery/config/disaster_cartographer.rviz"
+            rviz_cfg = f"{_WORKSPACE}/src/disaster_recovery/config/disaster_cartographer.rviz"
             carto_cmd = (
                 f"{env_prefix}source /opt/ros/humble/setup.bash && "
                 "ros2 launch turtlebot3_cartographer cartographer.launch.py use_sim_time:=true use_rviz:=false"
@@ -233,9 +240,9 @@ class GazeboSimulationRunner:
         print(f"\n{Colors.MAGENTA}{Colors.BOLD}▶ [3/5] 재난 복귀 제어기 (recovery_controller) 기동 중... (ArUco 도킹: {use_aruco_str}){Colors.RESET}")
         recovery_cmd = (
             "source /opt/ros/humble/setup.bash && "
-            "source /home/lab/disaster_recovery_ws/install/setup.bash && "
+            f"source {_WORKSPACE}/install/setup.bash && "
             "ros2 run disaster_recovery recovery_controller "
-            "--ros-args --params-file /home/lab/disaster_recovery_ws/src/disaster_recovery/config/recovery_params.yaml "
+            f"--ros-args --params-file {_WORKSPACE}/src/disaster_recovery/config/recovery_params.yaml "
             f"-p use_sim_time:=true -p use_aruco_docking:={use_aruco_str}"
         )
         p_recovery = subprocess.Popen(
@@ -251,8 +258,8 @@ class GazeboSimulationRunner:
             print(f"\n{Colors.MAGENTA}{Colors.BOLD}▶ [4/5] YOLO26n 비전 AI 파이프라인 기동 중 (/camera/image_raw)...{Colors.RESET}")
             yolo_cmd = (
                 "source /opt/ros/humble/setup.bash && "
-                "source /home/lab/disaster_recovery_ws/install/setup.bash && "
-                "source /home/lab/ros2_ai_venv/bin/activate && "
+                f"source {_WORKSPACE}/install/setup.bash && "
+                f"source {_AI_ENV}/bin/activate && "
                 "ros2 launch disaster_recovery host_station.launch.py "
                 "image_topic:=/camera/image_raw use_compressed:=false show_window:=true rotation_angle:=0 use_rviz:=false"
             )
@@ -438,18 +445,24 @@ class GazeboSimulationRunner:
                                 min_spacing=1.2,
                                 end_margin=1.0,
                                 fallback_pose=(cur_x, cur_y, cur_yaw),
+                                things=(loose_things(TUNNEL_WORLD)
+                                        if self.world in ("tunnel", "gazebo_tunnel", "tunnel_world") else ()),
                             )
+                            few = few_rocks_warning(len(debris_pts), 3)
+                            if few:
+                                sys.stdout.write(f"\r\n>>> [OBSTACLE] {few}\r\n")
                             spawned_debris_names = spawn_random_debris_cluster(
                                 debris_pts, wait=False
                             )
                             coords_str = ", ".join(
                                 f"({px:.2f}, {py:.2f})" for px, py in debris_pts
                             )
-                            sys.stdout.write(
-                                f"\r\n>>> {Colors.BG_RED}{Colors.WHITE}[OBSTACLE]{Colors.RESET} "
-                                f"{Colors.RED}{Colors.BOLD}⚠️ 랜덤 붕괴 암석 {len(debris_pts)}개 투하! "
-                                f"위치: [{coords_str}] - 복귀 경로 장애물 생성!{Colors.RESET}\r\n"
-                            )
+                            if debris_pts:
+                                sys.stdout.write(
+                                    f"\r\n>>> {Colors.BG_RED}{Colors.WHITE}[OBSTACLE]{Colors.RESET} "
+                                    f"{Colors.RED}{Colors.BOLD}⚠️ 랜덤 붕괴 암석 {len(debris_pts)}개 투하! "
+                                    f"위치: [{coords_str}] - 복귀 경로 장애물 생성!{Colors.RESET}\r\n"
+                                )
                             sys.stdout.flush()
                         else:
                             delete_debris_entities(spawned_debris_names, wait=False)

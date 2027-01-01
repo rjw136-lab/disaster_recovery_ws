@@ -26,13 +26,22 @@ Publishes:
 Serves on http://127.0.0.1:8080 by default:
   - GET  /            -> phase4_telemetry_hud.html
   - GET  /hud.css     -> offline styles
-  - GET  /api/map.png -> latest occupancy grid image
+  - GET  /view3d.js   -> the view from behind the robot
+  - GET  /api/map.png, /api/walls.json    -> the map as a smooth picture and as wall outlines (?rev=)
+  - GET  /api/floor/<i>_<j>.webp          -> 4 m x 4 m of the photographed floor
+  - GET  /api/pins/<id>.jpg               -> a picture taken on the way
+  - GET  /api/camera.json, /api/shape.bin, /api/shape.jpg -> the present picture and its depth (with depth_url)
   - GET  /api/events  -> 10 Hz Server-Sent Events (SSE) JSON stream
-  - GET  /video/yolo  -> MJPEG stream of /detection/image (up to 15 FPS)
+  - GET  /video/yolo  -> MJPEG stream of /detection/image at the source rate. As a WebSocket, for the page: while the GPU
+                         server (drive_view_url) names what it sees, the photo itself and before it, as text, its boxes
+  - GET  /video/drive -> WebSocket: JPEG pictures of the view from behind, drawn by the GPU server (drive_view_url)
   - POST /api/teleop  -> {"v": float, "w": float} clamped to the web command limits
   - POST /api/heartbeat -> {"enable": bool}
+  - POST /api/reset_scene -> {"target": "ai" or "photos"}: preserve the map and trail
+  - POST /api/drive_view -> {"turn": rad, "tilt": rad, "dist": m}: where the viewer of /video/drive stands
 """
 
+import contextlib
 import hmac
 import json
 import math
@@ -42,31 +51,44 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections import deque
+from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import rclpy
+import tf2_ros
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid, Odometry
+from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image, LaserScan
+from rclpy.time import Time
+from sensor_msgs.msg import CompressedImage, Image, LaserScan
 from std_msgs.msg import Bool, Float32, Header, String
 
-from disaster_recovery.recovery_math import (
-    quaternion_to_yaw,
-    scan_angles_finite_f32,
-    scan_range_limits,
+from disaster_recovery.camera_mount import default_mount_path, load_camera_mount
+from disaster_recovery.drive_view import DriveView, PeopleSeen, boxes_now, on_the_map, person_text, way_ahead
+from disaster_recovery.map_alignment import (
+    ROBOT_CLOCK_LUA,
+    Pose2D,
+    PoseHistory,
+    apply_pose,
+    map_was_replaced,
+    map_with_true_lidar,
 )
+from disaster_recovery.picture_socket import send_pictures
+from disaster_recovery.recovery_math import quaternion_to_yaw
 from disaster_recovery.recovery_types import _POSE_ABS_LIMIT_M
+from disaster_recovery.scan_points import Ghosts, nearest_of_each, points_on_the_way, read_scan
+from disaster_recovery.scene_worker import DepthClient, SceneWorker
 
 ONBOARD_MARKER_ID_MIN = 90000
 _LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '::1')
 HUD_HTML_FILENAME = 'phase4_telemetry_hud.html'
+_PAGE_FILES = {'/hud.css': ('hud.css', 'text/css'), '/view3d.js': ('view3d.js', 'text/javascript')}
 
 # Host receive-age limits for the display only. Gate and onboard status are sent at 1 Hz.
 TOPIC_TIMEOUTS_S = {
@@ -82,6 +104,14 @@ CBF_FIELDS = (
 )
 LATENCY_STAGES = ('decode', 'infer', 'post', 'total')
 DROP_REASONS = ('stale_frame', 'tf', 'decode', 'horizon', 'range', 'error')
+
+
+def resolve_config_dir() -> str:
+    """The folder with the map settings, next to this file in the source tree or installed."""
+    here = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config'))
+    if os.path.isfile(os.path.join(here, ROBOT_CLOCK_LUA)):
+        return here
+    return os.path.join(get_package_share_directory('disaster_recovery'), 'config')
 
 
 def resolve_html_path() -> str:
@@ -137,6 +167,13 @@ def _usable_pose(x: float, y: float, yaw: float) -> bool:
     return abs(x) <= _POSE_ABS_LIMIT_M and abs(y) <= _POSE_ABS_LIMIT_M and math.isfinite(yaw)
 
 
+ROUTE_REASONS = {
+    'LOST_SEARCH': '복귀 위치 탐색 중',
+    'LOST_HOLD': '위치 상실로 정지, 위치 확인 또는 조종 필요',
+    'HOME_UNCONFIRMED': '출발점 도착 미확인',
+}
+
+
 def parse_recovery_status(raw: str) -> Dict[str, Any]:
     """Parse recovery_controller /recovery/status pipe-delimited diagnostic string."""
     out: Dict[str, Any] = {}
@@ -152,6 +189,8 @@ def parse_recovery_status(raw: str) -> Dict[str, Any]:
             out['state'] = val
         elif key == 'FAULTS':
             out['fault'] = val
+        elif key == 'ROUTE' and val in ROUTE_REASONS:
+            out['route_hold'] = val
         elif key in ('STACK', 'DYN'):
             count = _optional_count(val)
             if count is not None:
@@ -317,7 +356,9 @@ def parse_semantic_cached_objects(
             marker_id = int(raw_mid) if raw_mid is not None and not isinstance(raw_mid, bool) else (idx + 1)
         except (TypeError, ValueError, OverflowError):
             marker_id = idx + 1
+        last_seen = _finite_float(obj.get('last_seen_s'))
         out.append({
+            **({} if last_seen is None else {'last_seen_s': last_seen}),
             'marker_id': marker_id,
             'class_name': cls_name,
             'x': round(ox, 3),
@@ -339,6 +380,7 @@ class SemanticTelemetryBuffer:
         self._onboard_ttl_s = max(0.5, float(onboard_ttl_s))
         self._max_objects = max(1, int(max_objects))
         self._host: List[Dict[str, Any]] = []
+        self._display: Optional[List[Dict[str, Any]]] = None
         self._onboard: List[Dict[str, Any]] = []
         self._onboard_ts: float = 0.0
 
@@ -359,57 +401,41 @@ class SemanticTelemetryBuffer:
             self._onboard_ts = now_s
         return True
 
-    def snapshot(self, now_s: float) -> List[Dict[str, Any]]:
+    def ingest_display(self, raw: str) -> bool:
+        """What semantic_map_node shows: all it sends to the robot, and what it only shows (#127)."""
+        parsed = parse_semantic_cached_objects(raw, max_objects=self._max_objects)
+        if parsed is None:
+            return False
+        self._display = [o for o in parsed if o['source'] == 'host']
+        return True
+
+    def snapshot(self, now_s: float, clock_s: float = 0.0) -> List[Dict[str, Any]]:
+        """clock_s: the time by the clock that the pictures are stamped with. seen_s: so long ago a thing was seen."""
         if self._onboard and (now_s - self._onboard_ts) > self._onboard_ttl_s:
             self._onboard = []
-        merged = list(self._host) + list(self._onboard)
+        merged = list(self._host if self._display is None else self._display) + list(self._onboard)
         merged.sort(key=lambda o: int(o['marker_id']))
-        return merged[: self._max_objects]
+        out = []
+        for o in merged[: self._max_objects]:
+            o = dict(o)
+            last_seen = o.pop('last_seen_s', None)
+            out.append(o if last_seen is None else {**o, 'seen_s': round(max(clock_s - last_seen, 0.0))})
+        return out
 
 
-def extract_scan_points(
-    msg: Any,
-    rx: float,
-    ry: float,
-    ryaw: float,
-    scan_downsample: int = 3,
-    max_range_m: float = 3.5,
-) -> Tuple[List[Dict[str, float]], float]:
-    """Convert LaserScan ranges to world XY points with REP-117 (#57) and non-finite (#58/#63) guards."""
-    if not (math.isfinite(rx) and math.isfinite(ry) and math.isfinite(ryaw)):
-        return [], max_range_m
-    ranges = getattr(msg, 'ranges', None)
-    if ranges is None:
-        return [], max_range_m
-    n_rays = len(ranges)
-    if n_rays == 0:
-        return [], max_range_m
-    angle_min = float(getattr(msg, 'angle_min', math.nan))
-    angle_inc = float(getattr(msg, 'angle_increment', math.nan))
-    if not scan_angles_finite_f32(n_rays, angle_min, angle_inc):
-        return [], max_range_m
-
-    limits = scan_range_limits(msg)
-    if limits is None:
-        r_min, r_max = 0.0, max_range_m
-    else:
-        r_min, r_max = limits[0], min(max_range_m, limits[1])
-
-    downsample = max(1, int(scan_downsample))
-    pts: List[Dict[str, float]] = []
-    min_d = max_range_m
-    for idx, raw_r in enumerate(ranges):
-        r = float(raw_r)
-        if math.isfinite(r) and r_min < r < r_max:
-            if r < min_d:
-                min_d = r
-            if idx % downsample == 0:
-                ang = ryaw + angle_min + idx * angle_inc
-                wx = rx + r * math.cos(ang)
-                wy = ry + r * math.sin(ang)
-                if math.isfinite(wx) and math.isfinite(wy):
-                    pts.append({'x': round(wx, 3), 'y': round(wy, 3)})
-    return pts, min_d
+def parse_urdf_lidar(urdf_xml: str) -> Pose2D:
+    """Where the robot's URDF says the LiDAR sits: x, y (m) and yaw (rad) on the robot."""
+    try:
+        for joint in ET.fromstring(urdf_xml).findall('joint'):
+            origin = joint.find('origin')
+            if 'scan' in joint.attrib.get('name', '').lower() and origin is not None:
+                x, y, _ = map(float, origin.attrib.get('xyz', '0 0 0').split())
+                _, _, yaw = map(float, origin.attrib.get('rpy', '0 0 0').split())
+                if all(map(math.isfinite, (x, y, yaw))):
+                    return x, y, yaw
+    except (ET.ParseError, ValueError):
+        pass
+    return -0.032, 0.0, 0.0
 
 
 def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
@@ -464,6 +490,8 @@ def parse_urdf_dimensions(urdf_xml: str) -> Dict[str, object]:
 
 class WebTelemetryNode(Node):
     """ROS 2 Humble telemetry + YOLO26n MJPEG + Web D-Pad teleop bridge."""
+    UNHEARD_S = 5.0                     # the control PC tells of a person again only after this time
+    LATE_S = 0.5                        # a movement that was this long on its way counts no more
 
     def __init__(self, **node_kwargs: Any):
         super().__init__('web_telemetry_node', **node_kwargs)
@@ -480,6 +508,12 @@ class WebTelemetryNode(Node):
         self.declare_parameter('auto_launch_stack', True)
         self.declare_parameter('auto_launch_cartographer', True)
         self.declare_parameter('whisper_device', 'cuda')
+        # Address of scripts/server/depth_server.py; empty: no camera picture leaves this PC
+        self.declare_parameter('depth_url', os.environ.get('DEPTH_URL', ''))
+        self.declare_parameter('depth_token', os.environ.get('DEPTH_TOKEN', ''))
+        # The view from behind, drawn by scripts/server/drive_view_server.py. Empty: the page draws its own 3D view
+        self.declare_parameter('drive_view_url', os.environ.get('DRIVE_VIEW_URL', ''))
+        self.declare_parameter('drive_view_token', os.environ.get('DRIVE_VIEW_TOKEN', ''))
 
         self.bind_host = str(self.get_parameter('host').value)
         self.bind_port = int(self.get_parameter('port').value)
@@ -508,6 +542,7 @@ class WebTelemetryNode(Node):
         self._state: Dict[str, Any] = {
             'state': 'UNKNOWN',
             'fault': 'NONE',
+            'route_hold': '',
             'stack': 0,
             'cbf_intv': 0,
             'cbf_ms': 0.0,
@@ -528,7 +563,6 @@ class WebTelemetryNode(Node):
             'yolo_fps': 0.0,
             'victim_alert': '',
             'audio_alert': '',
-            'map_meta': {'rev': 0, 'width': 0, 'height': 0, 'resolution': 0.05, 'origin_x': 0.0, 'origin_y': 0.0},
             'robot_model': {
                 'loaded': False,
                 'name': 'turtlebot3_burger',
@@ -568,23 +602,72 @@ class WebTelemetryNode(Node):
         }
         self._semantic_buf = SemanticTelemetryBuffer(onboard_ttl_s=6.5, max_objects=64)
         self._victim_alert_until = 0.0
+        self._unheard = (-math.inf, '')                     # an alarm of the control PC that the GPU server overruled
+        self._people, self._ghosts = PeopleSeen(), Ghosts()
         self._audio_alert_until = 0.0
         self._event_queue: Deque[Tuple[int, Dict[str, str]]] = deque(maxlen=64)
         self._event_seq: int = 0
         self._trail_seq: int = 0
         self._placeholder_jpeg = self._make_placeholder_jpeg()
         self._latest_jpeg = self._placeholder_jpeg
-        self._latest_map_png: Optional[bytes] = None
-        self._map_rev: int = 0
+        self._detection_there = threading.Condition(self._lock)
+        self._detection_seq = 0
         self._frame_times: List[float] = []
+        self._photo_there = threading.Condition()           # guards the photo for the camera window
+        self._photo: Tuple[int, bytes, float] = 0, b'', 0.0     # number, JPEG, stamp
 
+        self._teleop_lock = threading.Lock()                # order of commands = order of publishing
         self._teleop_active = False
         self._teleop_last_ts = 0.0
+        self._teleop_seq: 'OrderedDict[str, int]' = OrderedDict()   # page -> its newest command
+        self._teleop_halted = -math.inf                     # when the watchdog stopped the robot last
+        self._teleop_stops: 'OrderedDict[str, float]' = OrderedDict()   # page -> when it stopped the robot last
+        self._closing = False
         self._heartbeat_enabled = True
         self._heartbeat_seq = 0
         self._managed_procs: List[subprocess.Popen] = []
         self._last_rx: Dict[str, float] = {}
         self._last_pose_rx: Optional[float] = None
+        self._last_pose_known = False
+        self._poses = PoseHistory()
+        self._map_from_odom: Optional[Pose2D] = None
+        self._map_tf_stamp: Optional[Tuple[int, int]] = None
+        self._map_tf_rx = 0.0
+        self._trail_odom: List[Tuple[float, float]] = []    # the points of _state['trail'] as the robot reported them
+        self._tf_buffer = tf2_ros.Buffer(cache_time=Duration(seconds=10.0))
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+        self.create_timer(0.1, self._poll_map_tf)
+
+        depth_url = str(self.get_parameter('depth_url').value).strip()
+        mount = load_camera_mount(default_mount_path())
+        self._urdf_lidar: Pose2D = (-0.032, 0.0, 0.0)
+        self._lidar: Optional[Pose2D] = mount.lidar         # as it was measured; None: the URDF is right
+        if mount.lidar is not None:
+            self._state['robot_model']['scan_x'] = mount.lidar[0]
+        depth: Optional[DepthClient] = None
+        if depth_url:
+            try:
+                depth = DepthClient(depth_url, str(self.get_parameter('depth_token').value).strip())
+            except ValueError as err:               # a typing error must not take the controls away
+                self.get_logger().error(f'no depth in the 3D view: {err}')
+        self.scene = SceneWorker(
+            mount, self._pose_at, lambda: self._map_from_odom,
+            lambda text: self.get_logger().warning(text, throttle_duration_sec=10.0), depth)
+        self.scene.start()
+        drive_url = str(self.get_parameter('drive_view_url').value).strip()
+        self._smooth: Optional[Tuple[float, Pose2D]] = None
+        self.drive: Optional[DriveView] = None
+        if drive_url:
+            try:
+                self.drive = DriveView(
+                    drive_url, str(self.get_parameter('drive_view_token').value).strip(), self.scene.camera(),
+                    self._pose_at, self._robot_for_view,
+                    lambda text: self.get_logger().warning(text, throttle_duration_sec=10.0), self._server_looked,
+                    sweep_at=None if mount.lidar is None else self.scene.sweep_at)
+            except ValueError as err:               # a typing error must not take the controls away
+                self.get_logger().error(f'the drawn view stays off: {err}')
+        if self.drive is not None:
+            self.drive.start()
 
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -614,12 +697,14 @@ class WebTelemetryNode(Node):
         self.create_subscription(Bool, '/aruco/dock_trigger', self._cb_dock_trigger, 10)
         self.create_subscription(Bool, '/aruco/dock_complete', self._cb_dock_complete, 10)
         self.create_subscription(Image, '/detection/image', self._cb_detection_image, qos_sensor)
+        self.create_subscription(CompressedImage, '/host/camera_upright/compressed', self._cb_upright, qos_sensor)
         self.create_subscription(String, '/detection/objects', self._cb_detection_objects, 10)
         self.create_subscription(String, '/disaster/victim_alert', self._cb_victim_alert, 10)
         self.create_subscription(String, '/disaster/audio_alert', self._cb_audio_alert, 10)
         self.create_subscription(String, '/stream_gate/status', self._cb_stream_gate_status, qos_reliable)
         self.create_subscription(String, '/onboard_yolo/status', self._cb_onboard_yolo_status, qos_reliable)
         self.create_subscription(String, '/semantic_map/cached_objects', self._cb_semantic_objects, qos_reliable)
+        self.create_subscription(String, '/semantic_map/display_objects', self._cb_display_objects, qos_reliable)
 
         qos_latched = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
@@ -698,6 +783,8 @@ class WebTelemetryNode(Node):
                 'ros2', 'launch', 'turtlebot3_cartographer', 'cartographer.launch.py',
                 f'use_sim_time:={use_sim}',
                 'use_rviz:=false',
+                f'cartographer_config_dir:={resolve_config_dir()}',
+                f'configuration_basename:={ROBOT_CLOCK_LUA}',
             ]
             try:
                 p_c = subprocess.Popen(cmd_carto, env=env, start_new_session=True,
@@ -737,29 +824,55 @@ class WebTelemetryNode(Node):
                 'tone': 'rose' if not flag else 'emerald',
             })
 
-    def publish_teleop(self, v: float, w: float):
-        """Clamp and publish web D-Pad command to /cmd_vel_remote."""
+    def publish_teleop(self, v: float, w: float, page: str = '', seq: int = 0, at: float = math.inf,
+                       since: float = math.inf) -> str:
+        """Clamp and publish web D-Pad command to /cmd_vel_remote. Returns why a movement was refused, or ''.
+
+        The browser sends over several connections, so a command may overtake another one. Each page numbers its
+        commands (seq from 1): a movement older than what the page has already sent is dropped, a stop never is.
+        at, since: when the key was held, and since when, by the clock that the page is told (clock_s). After a pause
+        of the network old movements arrive all at once, and the robot, stopped meanwhile by the watchdog, would start
+        again (#142): what was held before that counts no more. When another page has stopped it, the key must be
+        pressed anew.
+        """
         v_num = float(v)
         w_num = float(w)
         v_safe = max(-0.22, min(0.22, v_num)) if math.isfinite(v_num) else 0.0
         w_safe = max(-1.82, min(1.82, w_num)) if math.isfinite(w_num) else 0.0
-        msg = Twist()
-        msg.linear.x = v_safe
-        msg.angular.z = w_safe
-        self.pub_teleop.publish(msg)
-        with self._lock:
+        with self._teleop_lock:
+            moves = abs(v_safe) > 1e-4 or abs(w_safe) > 1e-4
+            if seq > 0:
+                last = self._teleop_seq.pop(page, 0)
+                self._teleop_seq[page] = max(last, seq)
+                while len(self._teleop_seq) > 32:
+                    self._teleop_seq.popitem(last=False)
+                if moves and seq <= last:
+                    return ''
+            if moves and at <= max(self._teleop_halted, time.monotonic() - self.LATE_S):
+                return 'late'
+            if moves and any(since <= when for who, when in self._teleop_stops.items() if who != page):
+                return 'stopped'
+            if self._closing or not moves:                      # closing: nothing would stop the robot any more
+                v_safe, w_safe, moves = 0.0, 0.0, False
+            msg = Twist()
+            msg.linear.x = v_safe
+            msg.angular.z = w_safe
+            self.pub_teleop.publish(msg)
             self._teleop_last_ts = time.monotonic()
-            self._teleop_active = (abs(v_safe) > 1e-4 or abs(w_safe) > 1e-4)
+            self._teleop_active = moves
+            if not moves:
+                self._teleop_stops.pop(page, None)
+                self._teleop_stops[page] = self._teleop_last_ts
+                while len(self._teleop_stops) > 32:
+                    self._teleop_stops.popitem(last=False)
+        return ''
 
     def _teleop_watchdog(self):
         """Dead-man safety switch: stop robot if browser disconnects while holding a key."""
-        should_stop = False
-        with self._lock:
+        with self._teleop_lock:
             if self._teleop_active and (time.monotonic() - self._teleop_last_ts) > self.teleop_timeout_sec:
-                self._teleop_active = False
-                should_stop = True
-        if should_stop:
-            self.pub_teleop.publish(Twist())
+                self._teleop_active, self._teleop_halted = False, time.monotonic()
+                self.pub_teleop.publish(Twist())
 
     def _cb_odom(self, msg: Odometry):
         px = float(msg.pose.pose.position.x)
@@ -772,15 +885,136 @@ class WebTelemetryNode(Node):
             self._last_rx['/odom'] = time.monotonic()
             self._last_pose_rx = self._last_rx['/odom']
             robot = self._state['robot']
+            jumped = self._last_pose_known and math.hypot(px - robot['x'], py - robot['y']) > 0.5
+            self._last_pose_known = True
             robot['x'] = px
             robot['y'] = py
             robot['yaw'] = yaw
-            trail: List[Dict[str, Any]] = self._state['trail']
-            if not trail or math.hypot(px - trail[-1]['x'], py - trail[-1]['y']) > 0.06:
+            if jumped:
+                self._poses = PoseHistory()         # a photo from before must not be placed between the two places
+            self._poses.add(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, (px, py, yaw))
+            trail, trail_odom = self._state['trail'], self._trail_odom
+            if not trail_odom or math.hypot(px - trail_odom[-1][0], py - trail_odom[-1][1]) > 0.06:
                 self._trail_seq += 1
-                trail.append({'x': round(px, 3), 'y': round(py, 3), 'seq': self._trail_seq})
+                trail_odom.append((px, py))
+                trail.append({**self._in_map_locked(px, py), 'seq': self._trail_seq})
                 if len(trail) > 300:
-                    del trail[0]
+                    del trail[0], trail_odom[0]
+            if jumped:
+                self._people.forget()
+                self._unheard = -math.inf, ''
+                if self.drive is not None:              # under the lock: see _server_looked
+                    self.drive.start_again()
+
+    def _robot_for_view(self) -> Optional[Dict[str, Any]]:
+        """The robot's place and way for the drawn view, in the frame of the wheels; eased like the page does it."""
+        with self._lock:                            # two threads ask; the time must not run backwards between them
+            now = time.monotonic()
+            if not self._last_pose_known or not self._fresh_locked('/odom', now):
+                return None                         # no picture at all, instead of one that shows an old place
+            r = self._state['robot']
+            pose, v, w = (float(r['x']), float(r['y']), float(r['yaw'])), float(r['v']), float(r['w'])
+            commanded = self._fresh_locked('/cmd_vel', now)
+            if self._smooth is not None and math.dist(pose[:2], self._smooth[1][:2]) < 0.5:
+                then, (x, y, yaw) = self._smooth
+                k = 1.0 - math.exp(-(now - then) / 0.09)
+                pose = (x + k * (pose[0] - x), y + k * (pose[1] - y),
+                        yaw + k * math.remainder(pose[2] - yaw, 2.0 * math.pi))
+            self._smooth = now, pose
+        return {'robot': [round(p, 5) for p in pose], 'ahead': way_ahead(pose, v, w) if commanded else []}
+
+    def _in_map_locked(self, x: float, y: float) -> Dict[str, float]:
+        if self._map_from_odom is not None:
+            x, y = apply_pose(self._map_from_odom, x, y)
+        return {'x': round(x, 3), 'y': round(y, 3)}
+
+    def _poll_map_tf(self):
+        """Where odom lies in the map. A new stamp, not its age, shows that Cartographer runs: the clocks differ."""
+        try:
+            tf = self._tf_buffer.lookup_transform('map', 'odom', Time())
+        except tf2_ros.TransformException:
+            return
+        t, q = tf.transform.translation, tf.transform.rotation
+        new = (float(t.x), float(t.y), quaternion_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w)))
+        if not _usable_pose(*new):
+            return
+        stamp = (tf.header.stamp.sec, tf.header.stamp.nanosec)
+        with self._lock:
+            robot = self._state['robot']
+            if stamp == self._map_tf_stamp:
+                return                              # nothing new: the robot may have turned since, the map has not
+            when, newest = stamp[0] + stamp[1] * 1e-9, self._poses.newest()
+            if newest is not None and 0.0 < when - newest[0] < 0.5:
+                return                              # the odometry of that moment is still on its way: next time
+            self._map_tf_stamp, self._map_tf_rx = stamp, time.monotonic()
+            if self._lidar is not None:             # with the robot at the moment of this transform
+                then = self._poses.at(when) or (robot['x'], robot['y'], robot['yaw'])
+                new = map_with_true_lidar(new, then, self._urdf_lidar, self._lidar)
+            old, self._map_from_odom = self._map_from_odom, new
+            replaced = old is None or map_was_replaced(old, new, (robot['x'], robot['y']))
+            if replaced:
+                for point, (ox, oy) in zip(self._state['trail'], self._trail_odom):
+                    point.update(self._in_map_locked(ox, oy))
+        if replaced:
+            self.scene.map_replaced(new)
+
+    def _pose_at(self, stamp_s: float) -> Optional[Pose2D]:
+        with self._lock:
+            return self._poses.at(stamp_s)
+
+    def _cb_upright(self, msg: CompressedImage):
+        jpeg, stamp_s = bytes(msg.data), msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.scene.offer_picture(jpeg, stamp_s)
+        if self.drive is not None:
+            self.drive.offer_photo(jpeg, stamp_s)
+            with self._photo_there:
+                self._photo = self._photo[0] + 1, jpeg, stamp_s
+                self._photo_there.notify_all()
+
+    # ---- what the GPU server sees in the photos (#130) ----
+    def _server_names(self) -> Optional[Dict[str, Any]]:
+        """What it has found lately. None: no answer from it, then the YOLO26n of the control PC counts."""
+        names = None if self.drive is None else self.drive.names()
+        with self._lock:
+            return None if names is None or self._gate_blocked_locked(time.monotonic()) else names
+
+    def _server_looked(self, names: Dict[str, Any]) -> None:
+        """Runs in the thread that sends the photos."""
+        alarm = person_text(names)
+        self.scene.offer_people(names['stamp'], bool(alarm))
+        with self._lock:
+            now = time.monotonic()
+            if self.drive is not None and names.get('run', self.drive.run) != self.drive.run:
+                return                                      # the wheels count from another place since
+            self._people.saw(names['things'], now)
+            if not alarm or self._gate_blocked_locked(now):
+                return
+            self._unheard = -math.inf, ''                   # this is the newer word
+            if now > self._victim_alert_until:
+                self._append_event_locked({'msg': alarm, 'tone': 'rose'})
+            self._state['victim_alert'], self._victim_alert_until = alarm, now + self.alert_hold_sec
+
+    def camera_window(self, after: int, seconds: float) -> Tuple[int, bytes, str]:
+        """The next picture for the camera window and, as text, what the page draws over it.
+
+        The newest photo, with the boxes that the GPU server has found, moved to where the things are in it now. Without
+        the server: /detection/image, into which the control PC has drawn its own."""
+        names = self._server_names()
+        if names is None:
+            return self._local_window(after, seconds)
+        with self._photo_there:
+            if not self._photo_there.wait_for(lambda: self._photo[0] > after, min(seconds, 0.3)):
+                return after, b'', ''
+            number, jpeg, stamp_s = self._photo
+        names = self._server_names() or names               # there may be newer ones by now
+        with self._lock:
+            newest = self._poses.newest()
+            pose = self._poses.at(stamp_s) or (None if newest is None else newest[1])
+        camera, wanted = self.scene.camera(), ('name', 'word', 'box', 'distance_m', 'low', 'height_m')
+        boxes = [] if pose is None else boxes_now(names, pose, camera)
+        return number, jpeg, json.dumps({'size': [camera['width'], camera['height']],
+                                         'boxes': [{k: b[k] for k in wanted} for b in boxes]},
+                                        separators=(',', ':'), allow_nan=False)
 
     def _cb_cmd_vel(self, msg: Twist):
         v = float(msg.linear.x)
@@ -842,24 +1076,31 @@ class WebTelemetryNode(Node):
                 self._append_event_locked({'msg': 'ArUco 도킹 완료 신호 수신', 'tone': 'sky'})
 
     def _cb_scan(self, msg: LaserScan):
+        scan, drawn, near = read_scan(msg), np.zeros((0, 2)), 3.5
+        stamp_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         with self._lock:
-            rx = float(self._state['robot']['x'])
-            ry = float(self._state['robot']['y'])
-            ryaw = float(self._state['robot']['yaw'])
-
-        pts, min_d = extract_scan_points(
-            msg,
-            rx,
-            ry,
-            ryaw,
-            scan_downsample=self.scan_downsample,
-            max_range_m=3.5,
-        )
+            robot, newest = self._state['robot'], self._poses.newest()
+            pose = self._poses.at(stamp_s)
+            if pose is None and newest is None:                 # only the status message has told where the robot is
+                pose = (float(robot['x']), float(robot['y']), float(robot['yaw']))
+            elif pose is None and newest is not None and abs(stamp_s - newest[0]) <= 0.25:
+                pose = newest[1]                                # its odometry is still on the way
+            if scan is not None:
+                lidar = self._lidar or self._urdf_lidar
+                points = points_on_the_way(scan.ranges, scan.angles, lidar, scan.times, self._poses.at,
+                                           pose or (0.0, 0.0, 0.0))
+                scan = scan._replace(ranges=np.where(self._ghosts.find(scan.ranges, points, scan.step), np.nan,
+                                                     scan.ranges))
+                near = float(np.nanmin(scan.ranges)) if np.isfinite(scan.ranges).any() else near
+                drawn = points[nearest_of_each(scan.ranges, self.scan_downsample)]
         with self._lock:
             self._last_rx['/scan'] = time.monotonic()
-            self._state['scan_pts'] = pts
-            self._state['scan_has_return'] = min_d < 3.5
-            self._state['min_lidar'] = round(min_d, 3)
+            self._state['scan_pts'] = [] if pose is None else [         # better none than in the wrong place
+                {'x': x, 'y': y} for x, y in np.round(drawn, 3).tolist()]
+            self._state['scan_has_return'] = near < 3.5
+            self._state['min_lidar'] = round(near, 3)
+        if pose is not None and scan is not None:
+            self.scene.offer_scan(stamp_s, scan, lidar)         # placed once more when the last odometry has come
 
     def _cb_status(self, msg: String):
         parsed = parse_recovery_status(msg.data)
@@ -868,11 +1109,14 @@ class WebTelemetryNode(Node):
         with self._lock:
             self._last_rx['/recovery/status'] = time.monotonic()
             prev_state = self._state.get('state')
+            prev_hold = self._state.get('route_hold', '')
+            hold = parsed.get('route_hold', '')
             # Each status is a complete snapshot. In particular, CBF is optional.
             pose = parsed.pop('pose', None)
-            self._state.update(fault='', stack=0, cbf=None, cbf_intv=0, cbf_ms=0.0, dyn_tracks=0, cross_mode='NONE')
+            self._state.update(fault='', stack=0, cbf=None, cbf_intv=0, cbf_ms=0.0, dyn_tracks=0, cross_mode='NONE',
+                               route_hold=hold)
             self._state.update(parsed)
-            if pose is not None:
+            if pose is not None and not self._fresh_locked('/odom', self._last_rx['/recovery/status']):
                 px, py, pth = pose
                 self._last_pose_rx = self._last_rx['/recovery/status']
                 self._state['robot']['x'] = px
@@ -883,6 +1127,12 @@ class WebTelemetryNode(Node):
                     'msg': f"상태 전환 → {parsed['state']} ({self._state['fault'] or 'NONE'})",
                     'tone': 'amber' if self._state['fault'] not in ('', 'NONE') else 'sky',
                 })
+            # The recovery state need not change while the robot is waiting. Use the HUD's existing event stream.
+            if hold != prev_hold:
+                self._append_event_locked({
+                    'msg': f"{ROUTE_REASONS[hold]} ({hold})" if hold else '위치 확인 대기 해제',
+                    'tone': 'amber' if hold else 'sky',
+                })
 
     def _cb_detection_objects(self, msg: String):
         try:
@@ -891,18 +1141,34 @@ class WebTelemetryNode(Node):
             return
         if not isinstance(data, dict) or not isinstance(data.get('detections'), list):
             return
+        self._offer_detections(data)
         with self._lock:
             now = time.monotonic()
             if not self._gate_blocked_locked(now):
                 self._last_rx['/detection/objects'] = now
                 self._state['yolo_count'] = len(data['detections'])
 
+    def _offer_detections(self, data: Dict[str, Any]) -> None:
+        stamp, found = data.get('stamp'), []
+        if not isinstance(stamp, dict):
+            return
+        for d in data['detections']:
+            box = d.get('bbox_xyxy') if isinstance(d, dict) else None
+            if isinstance(box, list) and len(box) >= 4 and all(_finite_float(v) is not None for v in box[:4]):
+                found.append({'box': [float(v) for v in box[:4]], 'person': d.get('class_name') == 'person'})
+        self.scene.offer_detections(_nonneg_int(stamp.get('sec')) + _nonneg_int(stamp.get('nanosec')) * 1e-9, found)
+
     def _cb_victim_alert(self, msg: String):
-        now = time.monotonic()
+        overruled, now = self._server_names() is not None, time.monotonic()
         with self._lock:
-            self._state['victim_alert'] = msg.data
-            self._victim_alert_until = now + self.alert_hold_sec
-            self._append_event_locked({'msg': msg.data, 'tone': 'rose'})
+            if overruled:                                   # its word counts, see _server_looked
+                self._unheard = now, msg.data
+            else:
+                self._victim_alarm_locked(msg.data, now)
+
+    def _victim_alarm_locked(self, text: str, now: float) -> None:
+        self._state['victim_alert'], self._victim_alert_until = text, now + self.alert_hold_sec
+        self._append_event_locked({'msg': text, 'tone': 'rose'})
 
     def _cb_audio_alert(self, msg: String):
         now = time.monotonic()
@@ -927,6 +1193,7 @@ class WebTelemetryNode(Node):
                 self._last_rx.pop('/detection/objects', None)
                 self._frame_times.clear()
                 self._latest_jpeg = self._placeholder_jpeg
+                self._detection_there.notify_all()
             if prev_state in ('OPEN', 'BLOCKED') and new_state != prev_state:
                 self._append_event_locked({
                     'msg': (
@@ -969,6 +1236,10 @@ class WebTelemetryNode(Node):
         with self._lock:
             self._semantic_buf.ingest(msg.data, now)
 
+    def _cb_display_objects(self, msg: String):
+        with self._lock:
+            self._semantic_buf.ingest_display(msg.data)
+
     def _cb_detection_image(self, msg: Image):
         try:
             if msg.encoding not in ('bgr8', 'rgb8', 'mono8') or not msg.width or not msg.height:
@@ -979,7 +1250,7 @@ class WebTelemetryNode(Node):
             if stride < row_bytes or len(msg.data) < msg.height * stride:
                 return
             arr = np.frombuffer(msg.data, dtype=np.uint8, count=msg.height * stride)
-            frame = arr.reshape(msg.height, stride)[:, :row_bytes]
+            frame: np.ndarray = arr.reshape(msg.height, stride)[:, :row_bytes]
             if channels == 3:
                 frame = frame.reshape(msg.height, msg.width, channels)
             if msg.encoding == 'rgb8':
@@ -993,6 +1264,8 @@ class WebTelemetryNode(Node):
                     return
                 self._last_rx['/detection/image'] = now
                 self._latest_jpeg = buf.tobytes()
+                self._detection_seq -= 1
+                self._detection_there.notify_all()
                 self._frame_times.append(now)
                 cutoff = now - 2.0
                 self._frame_times = [t for t in self._frame_times if t >= cutoff]
@@ -1015,8 +1288,17 @@ class WebTelemetryNode(Node):
         # Graph queries run before lock acquisition so discovery storms cannot block ROS callbacks.
         whisper_online = self.count_publishers('/disaster/audio_alert') > 0
         yolo_pub_online = self.count_publishers('/detection/image') > 0
+        # Read before the lock too: the scene may be busy with a picture for some milliseconds
+        map_meta, scene = self.scene.map_meta, self.scene.state(time.monotonic())
+        drive, names = None if self.drive is None else self.drive.state(), self._server_names()
+        clock_s = self.get_clock().now().nanoseconds * 1e-9
         with self._lock:
             now = time.monotonic()
+            heard, unheard = self._unheard
+            blocked = self._gate_blocked_locked(now)
+            if names is None and not blocked and now - heard < self.UNHEARD_S:
+                self._unheard = -math.inf, ''                   # the server has just gone; the PC tells only every 5 s
+                self._victim_alarm_locked(unheard, now)
             if now > self._victim_alert_until:
                 self._state['victim_alert'] = ''
             if now > self._audio_alert_until:
@@ -1029,8 +1311,18 @@ class WebTelemetryNode(Node):
             }
             payload = dict(self._state)
             payload['topics'] = topics
-            payload['semantic_objects'] = self._semantic_buf.snapshot(now)
+            m = self._map_from_odom
+            payload['map_from_odom'] = None if m is None else {
+                'x': round(m[0], 4), 'y': round(m[1], 4), 'yaw': round(m[2], 5), 'online': now - self._map_tf_rx < 3.0}
+            newest = self._poses.newest()                       # the photos carry the time of the robot's clock
+            if newest is not None and '/odom' in self._last_rx:
+                clock_s = newest[0] + now - self._last_rx['/odom']
+            payload['semantic_objects'] = self._semantic_buf.snapshot(now, clock_s)
             payload['uptime_s'] = round(now - self._start_time, 1)
+            payload['clock_s'] = round(now, 3)                  # the page dates its commands with it (publish_teleop)
+            payload['map_meta'] = map_meta
+            payload['scene'] = scene
+            payload['drive_view'] = drive
             status_online = topics['/recovery/status']['online']
             payload['robot_online'] = status_online or topics['/odom']['online']
             last_robot_rx = max((self._last_rx[k] for k in ('/odom', '/recovery/status') if k in self._last_rx),
@@ -1041,7 +1333,7 @@ class WebTelemetryNode(Node):
                 self._last_pose_rx is not None and now - self._last_pose_rx < TOPIC_TIMEOUTS_S['/odom']
             )
             if not status_online:
-                payload.update(cbf=None, cbf_intv=0, cbf_ms=0.0)
+                payload.update(cbf=None, cbf_intv=0, cbf_ms=0.0, route_hold='')
             for name, key in (('/gas/sensor_ok', 'gas_sensor_ok'), ('/gas/voltage', 'gas_voltage'),
                               ('/gas/rs_ro', 'gas_rs_ro')):
                 if not topics[name]['online']:
@@ -1053,6 +1345,15 @@ class WebTelemetryNode(Node):
                 payload['yolo_fps'] = 0.0
             if not topics['/detection/objects']['online']:
                 payload['yolo_count'] = 0
+            payload['yolo_by'] = []                         # the models of the GPU server; none: the control PC's
+            if names is not None:
+                payload.update(
+                    yolo_by=names['models'] or ['GPU'], yolo_online=True, yolo_fps=names['per_s'] or 0.0,
+                    yolo_count=len(names['boxes']),
+                    semantic_objects=on_the_map(names, payload['semantic_objects']))
+            there = [(o['x'], o['y']) for o in payload['semantic_objects'] if o['class_name'] == 'person']
+            payload['semantic_objects'] = [
+                *payload['semantic_objects'], *on_the_map({'things': self._people.out_of_sight(there, now)}, [])]
             payload['stream_gate_online'] = topics['/stream_gate/status']['online']
             payload['onboard_yolo_online'] = topics['/onboard_yolo/status']['online']
             payload['heartbeat_enabled'] = self._heartbeat_enabled
@@ -1066,35 +1367,14 @@ class WebTelemetryNode(Node):
             if w <= 0 or h <= 0 or len(msg.data) < w * h:
                 return
             grid = np.asarray(msg.data[:w * h], dtype=np.int16).reshape((h, w))
-            # BGR image: unknown=#0b0b0e, free=#2d3039 (SLAM gray), occupied=#f4f4f5
-            img = np.empty((h, w, 3), dtype=np.uint8)
-            img[:] = (14, 11, 11)
-            free_mask = (grid >= 0) & (grid < 50)
-            occ_mask = grid >= 50
-            img[free_mask] = (57, 48, 45)
-            img[occ_mask] = (245, 244, 244)
-            img_flipped = np.flipud(img)
-            ok, buf = cv2.imencode('.png', img_flipped)
-            if not ok:
-                return
             res = float(msg.info.resolution)
             ox = float(msg.info.origin.position.x)
             oy = float(msg.info.origin.position.y)
             if not (math.isfinite(res) and res > 0.0 and math.isfinite(ox) and math.isfinite(oy)):
                 return
-            with self._lock:
-                self._map_rev += 1
-                self._latest_map_png = buf.tobytes()
-                self._state['map_meta'] = {
-                    'rev': self._map_rev,
-                    'width': w,
-                    'height': h,
-                    'resolution': res,
-                    'origin_x': ox,
-                    'origin_y': oy,
-                }
+            self.scene.offer_map(grid, res, (ox, oy))
         except Exception as exc:
-            self.get_logger().debug(f'Map encode error: {exc}')
+            self.get_logger().warning(f'/map could not be read: {exc}', throttle_duration_sec=10.0)
 
     def _cb_robot_description(self, msg: String):
         if not msg.data:
@@ -1107,15 +1387,14 @@ class WebTelemetryNode(Node):
         length_mm = length_raw * 1000 if isinstance(length_raw, (int, float)) else 0.0
         width_mm = width_raw * 1000 if isinstance(width_raw, (int, float)) else 0.0
         with self._lock:
+            self._urdf_lidar = parse_urdf_lidar(msg.data)
+            if self._lidar is not None:
+                parsed['scan_x'] = self._lidar[0]           # the page draws the LiDAR where it is
             self._state['robot_model'] = parsed
             self._append_event_locked({
                 'msg': f"URDF 로드 완료: {parsed.get('name')} ({length_mm:.0f}×{width_mm:.0f} mm)",
                 'tone': 'emerald',
             })
-
-    def get_latest_map_png(self) -> bytes:
-        with self._lock:
-            return self._latest_map_png or b''
 
     def get_latest_jpeg(self) -> bytes:
         with self._lock:
@@ -1123,171 +1402,220 @@ class WebTelemetryNode(Node):
                 return self._placeholder_jpeg
             return self._latest_jpeg
 
-    def _start_http_server(self) -> ThreadingHTTPServer:
-        node = self
-
-        class TelemetryHandler(BaseHTTPRequestHandler):
-            def log_message(self, format, *args):
-                return
-
-            def _request_authorized(self) -> bool:
-                if not node.auth_token:
-                    return True
-                provided = self.headers.get('X-Auth-Token', '')
-                return hmac.compare_digest(node.auth_token.encode('utf-8'), provided.encode('utf-8'))
-
-            def _send_json_error(self, status: int, message: str) -> None:
-                body = json.dumps({'error': message}).encode('utf-8')
-                self.send_response(status)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_POST(self):
-                if self.path == '/api/teleop':
-                    if not self._request_authorized():
-                        self._send_json_error(401, 'unauthorized')
-                        return
-                    try:
-                        length = int(self.headers.get('Content-Length', '0'))
-                        raw = self.rfile.read(min(length, 1024))
-                        data = json.loads(raw.decode('utf-8'))
-                        node.publish_teleop(float(data.get('v', 0.0)), float(data.get('w', 0.0)))
-                        self.send_response(204)
-                        self.end_headers()
-                    except Exception:
-                        self.send_error(400, 'Invalid teleop payload')
+    def _events(self):
+        period = 1.0 / self.publish_hz
+        last = self.current_event_seq()
+        while not self._http_stop.is_set() and rclpy.ok():
+            try:
+                snapshot = self.snapshot_json()
+            except (ValueError, TypeError) as exc:
+                self.get_logger().warning(f'SSE snapshot serialization skipped: {exc}')
+                self._http_stop.wait(period)
+                continue
+            except RuntimeError:
+                if self._http_stop.is_set() or not rclpy.ok():
                     return
-                if self.path == '/api/heartbeat':
-                    if not self._request_authorized():
-                        self._send_json_error(401, 'unauthorized')
-                        return
-                    try:
-                        length = int(self.headers.get('Content-Length', '0'))
-                        raw = self.rfile.read(min(length, 1024))
-                        data = json.loads(raw.decode('utf-8'))
-                        node.set_heartbeat_enabled(bool(data.get('enable', True)))
-                        self.send_response(204)
-                        self.end_headers()
-                    except Exception:
-                        self.send_error(400, 'Invalid heartbeat payload')
-                    return
-                self.send_error(404, 'Not Found')
+                raise
+            yield f'data: {snapshot}\n\n'.encode()
+            for last, event in self.pending_events_after(last):
+                line = json.dumps({'new_event': event}, separators=(',', ':'))
+                yield f'data: {line}\n\n'.encode()
+            self._http_stop.wait(period)
 
-            def do_GET(self):
-                if self.path in ('/', '/index.html'):
-                    try:
-                        with open(node.html_path, 'rb') as f:
-                            body = f.read()
-                        self.send_response(200)
-                        self.send_header('Content-Type', 'text/html; charset=utf-8')
-                        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
-                        self.send_header('Content-Length', str(len(body)))
-                        self.end_headers()
-                        self.wfile.write(body)
-                    except OSError as err:
-                        self.send_error(500, f'HUD HTML not found: {err}')
-                    return
+    def _post(self, path, headers, body):
+        def error(code, text):
+            return code, {'Content-Type': 'application/json'}, json.dumps({'error': text}).encode()
 
-                if self.path == '/hud.css':
-                    css_path = os.path.join(os.path.dirname(node.html_path), 'hud.css')
-                    try:
-                        with open(css_path, 'rb') as f:
-                            body = f.read()
-                        self.send_response(200)
-                        self.send_header('Content-Type', 'text/css; charset=utf-8')
-                        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
-                        self.send_header('Content-Length', str(len(body)))
-                        self.end_headers()
-                        self.wfile.write(body)
-                    except FileNotFoundError:
-                        self.send_error(404, 'HUD CSS not found')
-                    except OSError as err:
-                        self.send_error(500, f'HUD CSS read failed: {err}')
-                    return
+        if path not in ('/api/teleop', '/api/heartbeat', '/api/reset_scene', '/api/drive_view'):
+            return 404, {}, b''
+        if self.auth_token and not hmac.compare_digest(self.auth_token.encode(),
+                                                       headers.get('x-auth-token', '').encode()):
+            return error(401, 'unauthorized')
+        if not 0 < len(body) <= 1024:
+            return error(400, 'invalid request')
+        try:
+            data = json.loads(body.decode('utf-8'))
+            if not isinstance(data, dict):
+                return error(400, 'invalid request')
+            if path == '/api/teleop':
+                at, since = _finite_float(data.get('at')), _finite_float(data.get('since'))
+                if at is None or at > time.monotonic() + 0.1:
+                    at = -math.inf
+                why = self.publish_teleop(float(data.get('v', 0.0)), float(data.get('w', 0.0)),
+                                          str(data.get('page', '')), int(data.get('seq', 0)), at,
+                                          -math.inf if since is None else since)
+                return 409 if why else 204, {'X-Why': why, 'X-Clock': f'{time.monotonic():.3f}'}, b''
+            if path == '/api/heartbeat':
+                self.set_heartbeat_enabled(bool(data.get('enable', True)))
+            elif path == '/api/reset_scene':
+                mime = headers.get('content-type', '').split(';', 1)[0].strip().lower()
+                if len(body) > 128 or mime != 'application/json':
+                    return error(400, 'invalid request')
+                if data == {'target': 'ai'}:
+                    if self.drive is None:
+                        return error(409, 'AI view unavailable')
+                    with self._lock:
+                        self.drive.start_again(keep_trail=True)
+                elif data == {'target': 'photos'}:
+                    self.scene.reset_photos()
+                else:
+                    return error(400, 'invalid target')
+            elif self.drive is not None:
+                self.drive.look(data)
+            else:
+                return 404, {}, b''
+        except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+            return error(400, 'invalid request')
+        return 204, {}, b''
 
-                if self.path == '/api/events':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/event-stream')
-                    self.send_header('Cache-Control', 'no-cache')
-                    # The response lasts for the stream's lifetime. Do not await another request on shutdown.
-                    self.send_header('Connection', 'close')
-                    self.end_headers()
-                    period = 1.0 / node.publish_hz
-                    # Cursor starts at the queue head so reconnects do not replay stale events.
-                    last_event_seq = node.current_event_seq()
-                    try:
-                        while not node._http_stop.is_set() and rclpy.ok():
-                            try:
-                                data = node.snapshot_json()
-                            except (ValueError, TypeError) as exc:
-                                node.get_logger().warning(f'SSE snapshot serialization skipped: {exc}')
-                                node._http_stop.wait(period)
-                                continue
-                            except RuntimeError:
-                                # Context shutdown can race a ROS graph query already in progress.
-                                if node._http_stop.is_set() or not rclpy.ok():
-                                    break
-                                raise
-                            self.wfile.write(f'data: {data}\n\n'.encode('utf-8'))
-                            for seq, ev in node.pending_events_after(last_event_seq):
-                                ev_line = json.dumps({'new_event': ev}, separators=(',', ':'))
-                                self.wfile.write(f'data: {ev_line}\n\n'.encode('utf-8'))
-                                last_event_seq = seq
-                            self.wfile.flush()
-                            node._http_stop.wait(period)
-                    except (BrokenPipeError, ConnectionResetError, OSError):
-                        pass
-                    return
+    def _resource(self, path):
+        if path in ('/', '/index.html') or path in _PAGE_FILES:
+            filename, kind = self.html_path, 'text/html'
+            if path in _PAGE_FILES:
+                name, kind = _PAGE_FILES[path]
+                filename = os.path.join(os.path.dirname(self.html_path), name)
+            try:
+                with open(filename, 'rb') as f:
+                    return 200, {'Content-Type': f'{kind}; charset=utf-8',
+                                 'Cache-Control': 'no-store, no-cache, must-revalidate'}, f.read()
+            except OSError:
+                return (404 if path in _PAGE_FILES else 500), {}, b''
+        if path == '/api/events':
+            return 200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'}, self._events()
+        if path.startswith('/api/'):
+            found = self.scene.fetch(path)
+            if found is None:
+                return 204, {}, b''
+            return 200, {'Content-Type': found[0], 'Cache-Control': 'no-cache'}, found[1]
+        if path == '/video/yolo':
+            return 200, {'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+                         'Cache-Control': 'no-cache'}, self._mjpeg()
+        return 404, {}, b''
 
-                if self.path.startswith('/api/map.png'):
-                    png = node.get_latest_map_png()
-                    if not png:
-                        self.send_response(204)
-                        self.send_header('Content-Length', '0')
-                        self.end_headers()
-                        return
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'image/png')
-                    self.send_header('Cache-Control', 'no-cache')
-                    self.send_header('Content-Length', str(len(png)))
-                    self.end_headers()
-                    self.wfile.write(png)
-                    return
+    def _local_window(self, after, seconds):
+        # Negative sequence numbers keep the fallback cursor separate from GPU camera frames.
+        with self._detection_there:
+            self._detection_there.wait_for(lambda: self._detection_seq != after or self._http_stop.is_set(),
+                                           min(seconds, 0.15))
+            if self._latest_jpeg is self._placeholder_jpeg or not self._fresh_locked('/detection/image', time.monotonic()):
+                return self._detection_seq, self._placeholder_jpeg, '{}'
+            if after == self._detection_seq:
+                return after, b'', ''
+            return self._detection_seq, self._latest_jpeg, '{}'
 
-                if self.path == '/video/yolo':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
-                    self.send_header('Cache-Control', 'no-cache')
-                    self.end_headers()
-                    try:
-                        while not node._http_stop.is_set() and rclpy.ok():
-                            jpg = node.get_latest_jpeg()
-                            if jpg:
-                                header = (
-                                    b'--frame\r\n'
-                                    b'Content-Type: image/jpeg\r\n'
-                                    + f'Content-Length: {len(jpg)}\r\n\r\n'.encode('ascii')
-                                )
-                                self.wfile.write(header + jpg + b'\r\n')
-                                self.wfile.flush()
-                            node._http_stop.wait(0.067)
-                    except (BrokenPipeError, ConnectionResetError, OSError):
-                        pass
-                    return
+    def _mjpeg(self):
+        after = 0
+        while not self._http_stop.is_set() and rclpy.ok():
+            after, jpg, _ = self._local_window(after, 0.15)
+            if jpg:
+                yield jpg
 
-                self.send_error(404, 'Not Found')
+    def _pictures(self, drive):
+        from contextlib import nullcontext
+        with self.drive.watched() if drive else nullcontext(True) as welcome:
+            yield welcome
+            fetch = self.drive.next_picture if drive else self.camera_window
+            after = 0
+            while welcome and not self._http_stop.is_set() and rclpy.ok():
+                after, jpeg, *text = fetch(after, 0.3)
+                yield (text[0] if text else None, jpeg)
 
-        server = ThreadingHTTPServer((self.bind_host, self.bind_port), TelemetryHandler)
-        self.bind_port = server.server_port  # port:=0 asks the OS for a free port
-        server.daemon_threads = True
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    def _http_request(self, method, path, headers, body, received):
+        if method == 'POST':
+            return self._post(path, headers, body)
+        if method != 'GET':
+            return 501, {}, b''
+        drive = path.partition('?')[0] == '/video/drive' and self.drive is not None
+        if drive or (path == '/video/yolo' and 'upgrade' in headers):
+            pictures = self._pictures(drive)
+            if not next(pictures):
+                pictures.close()
+                return 503, {}, b''
+            return 101, {}, pictures
+        return self._resource(path)
+
+    def _start_http_server(self):
+        try:
+            from disaster_recovery._tb3_http import Server
+        except ImportError as exc:
+            self.get_logger().warning(f'C++ HTTP unavailable ({exc}), using Python transport')
+            server = self._python_http()
+        else:
+            server = Server(self.bind_host, self.bind_port, self._http_request)
+            self.get_logger().info('HUD: using native HTTP server (_tb3_http)')
+        self.bind_port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
+    def _python_http(self):
+        """Fallback on machines without the optional extension. Same routes and ROS callbacks."""
+        node = self
+
+        class Handler(BaseHTTPRequestHandler):
+            timeout = 10
+
+            def log_message(self, format, *args):
+                pass
+
+            def serve(self, body=b''):
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                status, fields, data = node._http_request(self.command, self.path, headers, body, time.monotonic())
+                if status == 101:
+                    with contextlib.closing(data):
+                        def frame(after, seconds):
+                            meta, jpeg = next(data, (None, b''))
+                            return (after + 1, jpeg) if meta is None else (after + 1, jpeg, meta)
+                        send_pictures(self, frame, lambda: node._http_stop.is_set() or not rclpy.ok())
+                    return
+                try:
+                    self.send_response(status)
+                    for k, v in fields.items():
+                        self.send_header(k, v)
+                    if isinstance(data, bytes):
+                        self.send_header('Content-Length', str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    for packet in data:
+                        if self.path == '/video/yolo':
+                            self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '
+                                             + str(len(packet)).encode() + b'\r\n\r\n' + packet + b'\r\n')
+                        else:
+                            self.wfile.write(packet)
+                except OSError:
+                    pass
+
+            def do_POST(self):
+                length = self.headers.get('Content-Length', '')
+                if not length.isascii() or not length.isdigit() or len(length) > 8 or int(length) > 1024:
+                    self.send_error(400)
+                    return
+                self.serve(self.rfile.read(int(length)))
+
+            def do_GET(self):
+                self.serve()
+
+        server = ThreadingHTTPServer((self.bind_host, self.bind_port), Handler)
+        server.daemon_threads = True
+        return server
+
+
     def destroy_node(self):
+        with self._teleop_lock:                 # the stop timer runs no more: from here on every command is a stop
+            self._closing = True
+            if rclpy.ok():
+                self.pub_teleop.publish(Twist())
         self._http_stop.set()
+        with self._detection_there:
+            self._detection_there.notify_all()
+        if self._http_server is not None:
+            self._http_server.shutdown()
+            self._http_server.server_close()
+        self.scene.stop()
+        if self.drive is not None:
+            self.drive.stop()
         for p in getattr(self, '_managed_procs', []):
             try:
                 if p.poll() is None:
@@ -1298,9 +1626,6 @@ class WebTelemetryNode(Node):
             if rclpy.ok():
                 self.pub_teleop.publish(Twist())
         finally:
-            if self._http_server is not None:
-                self._http_server.shutdown()
-                self._http_server.server_close()
             super().destroy_node()
 
 

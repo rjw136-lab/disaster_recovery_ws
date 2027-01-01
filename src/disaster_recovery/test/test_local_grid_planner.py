@@ -968,6 +968,8 @@ def test_astar_budget_with_ticking_clock(monkeypatch):
     points = [(1.5, 0.0), (-0.6, 0.3)]
     assert _path_summary(_plan(planner, hard, soft, points)) == (0, 139, (75, 75), (112, 75))  # precondition
     clock = _TickingClock(0.001)
+    # C uses CLOCK_MONOTONIC. test_fast_paths_identical covers real deadlines in both implementations.
+    monkeypatch.setattr(lgp.recovery_math, "FAST_PATHS", None)
     monkeypatch.setattr(lgp, "time", types.SimpleNamespace(perf_counter=clock))
     result = planner._plan_topological_astar(0.0, 0.0, _waypoints(points), hard, soft)
     assert _path_summary(result) == (1, 16, (75, 75), (60, 82))
@@ -1338,6 +1340,8 @@ def test_step_budget_with_ticking_clock(monkeypatch):
     """
     planner, _, _ = _planner_at_origin(walls=[(0.25, 0.35, -3.0, -0.09), (0.25, 0.35, 0.09, 3.0)])
     clock = _TickingClock(0.001)
+    # C uses CLOCK_MONOTONIC. test_fast_paths_identical covers real deadlines in both implementations.
+    monkeypatch.setattr(lgp.recovery_math, "FAST_PATHS", None)
     monkeypatch.setattr(lgp, "time", types.SimpleNamespace(perf_counter=clock))
     stack = collections.deque([Waypoint(0.7, 0.0, 0.0)])
     result = _tick(planner, stack, 10.0, start_pose=Waypoint(-5.0, 0.0, 0.0))

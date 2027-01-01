@@ -12,6 +12,7 @@ Regression unit tests for physical TurtleBot3 Burger field-test fixes:
 import collections
 import math
 from types import SimpleNamespace
+from typing import Any, cast
 import numpy as np
 
 from std_msgs.msg import Bool
@@ -361,8 +362,8 @@ def test_open_corner_rl_astar_steering_cancellation_guard():
         predict=lambda **kwargs: (0.15, -0.10),
         observe=lambda **kwargs: None,
     )
-    ctrl.local_planner = stub_planner
-    ctrl.context_rl_policy = stub_rl
+    ctrl.local_planner = cast(Any, stub_planner)
+    ctrl.context_rl_policy = cast(Any, stub_rl)
 
     ctrl.control_loop()
     assert len(ctrl.pub_cmd_vel.msgs) == 1
@@ -373,6 +374,7 @@ def test_open_corner_rl_astar_steering_cancellation_guard():
 
 def _make_minimal_recovery_controller_for_aruco(state: str):
     ctrl = object.__new__(RecoveryController)
+    ctrl._route_localizer = None      # as __init__ leaves it when enable_route_localizer is off
     clk = _FakeClock(200.0)
     ctrl._fake_clock = clk
     ctrl.get_clock = lambda: clk

@@ -1,0 +1,44 @@
+--- a/src/disaster_recovery/config/recovery_params_real.yaml
++++ b/src/disaster_recovery/config/recovery_params_real.yaml
+@@ -1,3 +1,3 @@
+-# 2026-12-24 caster-first reference. For the wheel-first build read docs/FRONT_DRIVE.md before deployment.
++# 2026-12-31 wheel-first geometry. See docs/FRONT_DRIVE.md for the associated driver and camera settings.
+ # Conservative physical-robot profile for TurtleBot3 Burger (RPi 4 + LDS-01 + OpenCR + IMX219 + MQ-2)
+ # Separates Track B (real_tb3_policy_student.onnx) and hardware safety limits from Gazebo simulation defaults.
+@@ -28,6 +28,6 @@
+     enable_cbf_safety_shield: false
+     cbf_inner_loop_hz: 10.0
+-    cbf_front_offset_m: 0.060         # the real robot drives with the ball caster in front: the model's 0.020 and
+-    cbf_rear_offset_m: 0.020          # 0.060 the other way round (#144). Its cables must not stick out of the plates
++    cbf_front_offset_m: 0.020
++    cbf_rear_offset_m: 0.060
+     cbf_circle_radius_m: 0.098
+     cbf_v_min: -0.08
+@@ -73,10 +73,8 @@
+     lidar_max_danger_range_m: 0.28    # Slightly wider safety stop margin than sim (0.25 m)
+     lidar_fov_half_deg: 22.0
+-    # Our robot drives with the camera and the LiDAR in front, so the LiDAR is not 3.2 cm behind the axle as in the URDF
+-    # and the simulator. Measured with the robot turning on the spot, 2026-12-24 (#140). Used by the position correction,
+-    # the grid map, the dynamic tracker and the soft CBF (#144).
+-    pre_disconnect_scan_offset_x_m: 0.025
+-    lidar_offset_y_m: -0.006
+-    lidar_yaw_deg: 2.6                # to the left
++    # The LiDAR is behind the axle when the wheels lead.
++    pre_disconnect_scan_offset_x_m: -0.032
++    lidar_offset_y_m: 0.0
++    lidar_yaw_deg: 0.0
+     local_grid_size_m: 6.0
+     local_grid_res_m: 0.04
+--- a/src/disaster_recovery/config/lidar_mount.yaml
++++ b/src/disaster_recovery/config/lidar_mount.yaml
+@@ -1,6 +1,6 @@
+-# 2026-12-24 caster-first reference. For the wheel-first build read docs/FRONT_DRIVE.md before deployment.
++# 2026-12-31 wheel-first geometry. See docs/FRONT_DRIVE.md for the associated driver and camera settings.
+ # Host LiDAR pose in base_footprint. Keep this in sync with the scan pose in recovery_params_real.yaml.
+ lidar:
+-  x_m: 0.025
+-  y_m: -0.006
+-  yaw_deg: 2.6
++  x_m: -0.032
++  y_m: 0.0
++  yaw_deg: 0.0

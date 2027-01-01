@@ -66,5 +66,5 @@
 * **카메라 구동 프로파일**: `640×480 @ 15 FPS`, Full-FOV 2×2 비닝 (`sensor_mode:=1640:1232`), `jpeg_quality:=70`
 * **카메라 유효 초점거리 ($f_x, f_y$)**: `530.0 px` (`imx219_640x480_fullfov.yaml` 및 fallback 기본값; 구 크롭 모드 보정값 `1,325.0 px` 대체)
 * **실기 제어/플래너 주요 파라미터 (`recovery_params_real.yaml`)**: `cbf_w_w: 0.12`, `shortcut_rejoin_dist_m: 1.6`, `unstuck_window_sec: 4.5` (2-Circle 측면 특이점 조건화 및 데드존 후 CBF 재검증 포함)
-* **네트워크 환경**: 공유기 로컬 Wi-Fi 직접 통신 (`192.168.0.135`)
-* **실시간 모니터링 주소**: `http://192.168.0.135:8080/`
+* **네트워크 환경**: 공유기 로컬 Wi-Fi 직접 통신 (`<lan-ip>`)
+* **실시간 모니터링 주소**: `http://<lan-ip>:8080/`

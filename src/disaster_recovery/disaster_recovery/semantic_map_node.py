@@ -20,13 +20,16 @@ Reference:
 """
 
 from collections import deque
+import copy
 import json
+import math
 import os
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
 import rclpy
+from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -41,6 +44,9 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 import tf2_ros
 
+from disaster_recovery.camera_mount import CameraMount, default_mount_path, load_camera_mount
+from disaster_recovery.map_alignment import Pose2D, map_was_replaced
+from disaster_recovery.scan_points import points_on_the_way, read_scan, seen_from
 from disaster_recovery.semantic_mapper_core import (
     CameraIntrinsics,
     DEFAULT_CLASS_PALETTE,
@@ -54,6 +60,7 @@ from disaster_recovery.semantic_mapper_core import (
     default_t_cam_scan,
     find_closest_timed_item,
     pose_to_matrix,
+    rpy_to_matrix,
     save_semantic_map_bundle,
     transform_point,
     unrotate_bbox_xyxy,
@@ -162,14 +169,22 @@ class SemanticMapNode(Node):
             center_ratio=self.bbox_horizontal_inner_ratio,
             foreground_margin_m=self.foreground_cluster_margin_m,
         )
-        self.marker_manager = SemanticMarkerManager(
-            cluster_radius_m=self.cluster_radius_m,
-            merge_radius_m=self.merge_radius_m,
-            min_hits=self.min_hits,
-            min_span_sec=self.min_span_sec,
-            temp_ttl_sec=self.temp_ttl_sec,
-            max_angular_vel_rad_s=self.max_angular_vel_rad_s,
-        )
+
+        def new_manager(first_marker_id: int) -> SemanticMarkerManager:
+            return SemanticMarkerManager(
+                cluster_radius_m=self.cluster_radius_m,
+                merge_radius_m=self.merge_radius_m,
+                min_hits=self.min_hits,
+                min_span_sec=self.min_span_sec,
+                temp_ttl_sec=self.temp_ttl_sec,
+                max_angular_vel_rad_s=self.max_angular_vel_rad_s,
+                first_marker_id=first_marker_id,
+            )
+        self.marker_manager = new_manager(1)
+        # Objects placed with the measured camera position are only shown (#127). The return controller of the robot
+        # avoids what is on /semantic_map/cached_objects, and that needs a test on the floor first. They are kept
+        # apart from the first sighting on, so that they never help to confirm an object for the robot.
+        self.display_manager = new_manager(50000)
 
         self.scan_buffer: Deque[Tuple[float, LaserScan]] = deque(maxlen=self.scan_buffer_size)
         self.latest_depth_image: Optional[np.ndarray] = None
@@ -178,6 +193,13 @@ class SemanticMapNode(Node):
         self.latest_odom_xy: Tuple[float, float] = (0.0, 0.0)
         self.active_target_frame: str = self.map_frame
         self._saved_on_shutdown: bool = False
+
+        # The real robot sends no TF for its camera, so its measured position is used (#127). Gazebo sends one.
+        self.camera_mount: Optional[CameraMount] = None
+        if not bool(self.get_parameter('use_sim_time').value):
+            self.camera_mount = load_camera_mount(default_mount_path())
+        self._map_from_odom: Optional[np.ndarray] = None
+        self._put_right: Tuple[Optional[Tuple[int, int]], np.ndarray] = None, np.eye(4)     # see _map_from_odom_now
 
         # -------------------------------------------------------------------------
         # TF2 Buffer & Listener
@@ -241,6 +263,7 @@ class SemanticMapNode(Node):
         # -------------------------------------------------------------------------
         self.pub_markers = self.create_publisher(MarkerArray, '/semantic_map/markers', 10)
         self.pub_cached_objects = self.create_publisher(String, '/semantic_map/cached_objects', 10)
+        self.pub_display_objects = self.create_publisher(String, '/semantic_map/display_objects', 10)
         self.srv_save_map = self.create_service(Trigger, '/semantic_map/save_map', self.handle_save_map)
 
         self.timer_markers = self.create_timer(
@@ -359,7 +382,8 @@ class SemanticMapNode(Node):
         # Step 2 Motion Gating: Suspend permanent marker registration during fast turns (|omega| > 0.5 rad/s)
         if self.marker_manager.is_motion_gated(self.current_angular_vel):
             self.get_logger().debug(
-                f"Motion gating active: |omega|={abs(self.current_angular_vel):.2f} > {self.max_angular_vel_rad_s} rad/s"
+                f"Motion gating active: |omega|={abs(self.current_angular_vel):.2f} > "
+                f"{self.max_angular_vel_rad_s} rad/s"
             )
             return
 
@@ -401,17 +425,36 @@ class SemanticMapNode(Node):
             seconds=int(stamp_dict.get('sec', 0)),
             nanoseconds=int(stamp_dict.get('nanosec', 0)),
         )
-        t_map_cam, target_frame = self._lookup_map_from_cam(query_time)
-        if t_map_cam is None:
-            return
-        self.active_target_frame = target_frame
-
-        t_cam_scan = self._lookup_transform_matrix(
-            self.camera_optical_frame, self.scan_frame, query_time, fallback=default_t_cam_scan()
-        )
-        t_base_cam = self._lookup_transform_matrix(
-            self.base_frame, self.camera_optical_frame, query_time, fallback=default_t_base_cam()
-        )
+        # Without a timeout this only looks; waiting here would hold up the one thread that also receives the TF
+        mount = None
+        if not self.tf_buffer.can_transform(self.base_frame, self.camera_optical_frame, Time()):
+            mount = self.camera_mount
+        t_cam_scan: Optional[np.ndarray]
+        t_base_cam: Optional[np.ndarray]
+        if mount is not None:
+            if rotation_angle % 360 != mount.rotation_deg or (orig_width, orig_height) != self._raw_size(mount):
+                self.get_logger().warn(
+                    f'Detections of a {orig_width}x{orig_height} picture turned by {rotation_angle} do not fit the '
+                    'measured camera position', throttle_duration_sec=10.0)
+                return
+            t_map_foot, target_frame = self._map_from_foot(query_time)
+            if t_map_foot is None:
+                return
+            intrinsics, t_base_cam, t_map_cam = mount.intrinsics, mount.t_foot_cam, t_map_foot @ mount.t_foot_cam
+            scan_points = self._scan_at(query_time, matched_scan)
+            t_cam_scan, matched_scan = np.linalg.inv(mount.t_foot_cam), None
+        else:
+            scan_points = None
+            t_map_cam, target_frame = self._lookup_map_from_cam(query_time)
+            if t_map_cam is None:
+                return
+            t_cam_scan = self._lookup_transform_matrix(
+                self.camera_optical_frame, self.scan_frame, query_time, fallback=default_t_cam_scan()
+            )
+            t_base_cam = self._lookup_transform_matrix(
+                self.base_frame, self.camera_optical_frame, query_time, fallback=default_t_base_cam()
+            )
+        self._use_target_frame(target_frame)
 
         ranges_np: Optional[np.ndarray] = None
         angle_min = 0.0
@@ -430,13 +473,16 @@ class SemanticMapNode(Node):
             cls_name = str(det.get('class_name', 'object'))
             conf = float(det.get('conf', 0.5))
 
-            # Unrotate bounding box from rotated YOLO frame back to original camera frame
-            bbox_orig = unrotate_bbox_xyxy(
-                (float(bbox_rot[0]), float(bbox_rot[1]), float(bbox_rot[2]), float(bbox_rot[3])),
-                orig_width=orig_width,
-                orig_height=orig_height,
-                rotation_angle=rotation_angle,
-            )
+            if mount is not None:
+                bbox_orig = mount.straight_box(bbox_rot)
+            else:
+                # Unrotate bounding box from rotated YOLO frame back to original camera frame
+                bbox_orig = unrotate_bbox_xyxy(
+                    (float(bbox_rot[0]), float(bbox_rot[1]), float(bbox_rot[2]), float(bbox_rot[3])),
+                    orig_width=orig_width,
+                    orig_height=orig_height,
+                    rotation_angle=rotation_angle,
+                )
 
             # Estimate 3D position P_camera in camera_rgb_optical_frame
             depth_est: Optional[DepthEstimate] = self.depth_estimator.estimate(
@@ -446,6 +492,7 @@ class SemanticMapNode(Node):
                 ranges=ranges_np,
                 angle_min=angle_min,
                 angle_increment=angle_inc,
+                scan_points=scan_points,    # None: the floor under the box still gives a distance
                 T_base_cam=t_base_cam,
                 depth_image=self.latest_depth_image,
             )
@@ -466,9 +513,8 @@ class SemanticMapNode(Node):
                 low_confidence=bool(depth_est.low_confidence),
                 method=str(depth_est.method),
             )
-            self.marker_manager.add_observation(
-                obs, angular_vel_rad_s=self.current_angular_vel
-            )
+            manager = self.marker_manager if mount is None else self.display_manager
+            manager.add_observation(obs, angular_vel_rad_s=self.current_angular_vel)
             updated = True
 
         if updated:
@@ -494,12 +540,100 @@ class SemanticMapNode(Node):
                 continue
         return fallback
 
+    @staticmethod
+    def _raw_size(mount: CameraMount) -> Tuple[int, int]:
+        k = mount.intrinsics
+        return (k.height, k.width) if mount.rotation_deg in (90, 270) else (k.width, k.height)
+
+    def _transform_now(self, target: str, source: str, at: Optional[Time] = None) -> Optional[np.ndarray]:
+        """What TF knows at this moment, without waiting."""
+        try:
+            return transform_stamped_to_matrix(self.tf_buffer.lookup_transform(target, source, at or Time()))
+        except tf2_ros.TransformException:
+            return None
+
+    def _true_scan(self, believed: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        """The LiDAR on the robot (base_footprint <- base_scan) as it was measured, not as the URDF says (#134)."""
+        lidar = None if self.camera_mount is None else self.camera_mount.lidar
+        if believed is None or lidar is None:
+            return believed
+        return rpy_to_matrix(lidar[0], lidar[1], float(believed[2, 3]), 0.0, 0.0, lidar[2])
+
+    def _map_from_odom_now(self) -> Optional[np.ndarray]:
+        """Cartographer finds the LiDAR in the map and takes the robot's place from the URDF: that is put right here."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.map_frame, self.odom_frame, Time())
+        except tf2_ros.TransformException:
+            return None
+        t_map_odom = transform_stamped_to_matrix(tf)
+        # the robot at the moment of this transform, which may be old
+        t_odom_foot = self._transform_now(self.odom_frame, 'base_footprint', Time.from_msg(tf.header.stamp))
+        stamp, known = (tf.header.stamp.sec, tf.header.stamp.nanosec), t_odom_foot is not None
+        if not known and stamp == self._put_right[0]:       # TF has forgotten where the robot was; this has not
+            return t_map_odom @ self._put_right[1]
+        if t_odom_foot is None:
+            t_odom_foot = self._transform_now(self.odom_frame, 'base_footprint')
+        believed = self._transform_now('base_footprint', self.scan_frame)
+        true = self._true_scan(believed)
+        if t_odom_foot is None or believed is None or true is None:
+            return t_map_odom
+        right = t_odom_foot @ believed @ np.linalg.inv(true) @ np.linalg.inv(t_odom_foot)
+        if known:
+            self._put_right = stamp, right
+        return t_map_odom @ right
+
+    def _map_from_foot(self, query_time: Time) -> Tuple[Optional[np.ndarray], str]:
+        """The robot when the picture was taken. The map part of TF comes later than the picture: take the newest."""
+        t_odom_foot = self._transform_now(self.odom_frame, 'base_footprint', query_time)
+        if t_odom_foot is None:
+            return None, self.map_frame
+        t_map_odom = self._map_from_odom_now()
+        if t_map_odom is None:
+            return (t_odom_foot, self.odom_frame) if self.use_odom_fallback else (None, self.map_frame)
+        return t_map_odom @ t_odom_foot, self.map_frame
+
+    def _scan_at(self, query_time: Time, msg: Optional[LaserScan]) -> Optional[np.ndarray]:
+        """Where the rays ended, for the robot at the moment of the picture (base_footprint; x, y, z). The robot moved
+        between them: each ray is placed from where the robot was at its own moment (scan_points)."""
+        scan = None if msg is None else read_scan(msg)
+        lidar = self._true_scan(self._transform_now('base_footprint', self.scan_frame))
+
+        def place(m: Optional[np.ndarray]) -> Optional[Pose2D]:
+            return None if m is None else (float(m[0, 3]), float(m[1, 3]), math.atan2(m[1, 0], m[0, 0]))
+
+        def pose_at(t: float) -> Optional[Pose2D]:
+            at = Time(seconds=int(t), nanoseconds=int((t - int(t)) * 1e9), clock_type=ClockType.ROS_TIME)
+            return place(self._transform_now(self.odom_frame, 'base_footprint', at))
+        at_picture = place(self._transform_now(self.odom_frame, 'base_footprint', query_time))
+        newest = place(self._transform_now(self.odom_frame, 'base_footprint'))     # for rays newer than the odometry
+        on_robot = place(lidar)
+        if scan is None or lidar is None or on_robot is None or at_picture is None or newest is None:
+            return None
+        xy = points_on_the_way(scan.ranges, scan.angles, on_robot, scan.times, pose_at, newest)
+        xy = seen_from(at_picture, xy[np.isfinite(xy).all(1)])
+        return np.column_stack([xy, np.full(len(xy), lidar[2, 3])])
+
+    def _use_target_frame(self, frame: str) -> None:
+        """Carry the known objects over when they change from odom to the map, or the map itself is replaced."""
+        old = self._map_from_odom if self.active_target_frame == self.map_frame else np.eye(4)
+        new = self._map_from_odom_now() if frame == self.map_frame else np.eye(4)
+        if old is not None and new is not None:
+            def pose(m: np.ndarray) -> Tuple[float, float, float]:
+                return float(m[0, 3]), float(m[1, 3]), math.atan2(m[1, 0], m[0, 0])
+            if frame != self.active_target_frame or map_was_replaced(pose(old), pose(new), self.latest_odom_xy):
+                for manager in (self.marker_manager, self.display_manager):
+                    manager.move_all(new @ np.linalg.inv(old))
+        if frame == self.map_frame and new is not None:
+            self._map_from_odom = new
+        self.active_target_frame = frame
+
     def _lookup_map_from_cam(self, query_time: Time) -> Tuple[Optional[np.ndarray], str]:
-        mat = self._lookup_transform_matrix(
-            self.map_frame, self.camera_optical_frame, query_time, fallback=None
+        t_map_odom = self._map_from_odom_now()
+        mat = None if t_map_odom is None else self._lookup_transform_matrix(
+            self.odom_frame, self.camera_optical_frame, query_time, fallback=None
         )
-        if mat is not None:
-            return mat, self.map_frame
+        if mat is not None and t_map_odom is not None:
+            return t_map_odom @ mat, self.map_frame
 
         if self.use_odom_fallback:
             mat_odom = self._lookup_transform_matrix(
@@ -511,11 +645,13 @@ class SemanticMapNode(Node):
         return None, self.map_frame
 
     def _lookup_robot_position(self) -> Tuple[float, float, float]:
-        for target in (self.map_frame, self.odom_frame):
-            mat = self._lookup_transform_matrix(target, self.base_frame, Time(), fallback=None)
-            if mat is not None:
-                self.active_target_frame = target
-                return float(mat[0, 3]), float(mat[1, 3]), float(mat[2, 3])
+        for target, onto in ((self.map_frame, self._map_from_odom_now()), (self.odom_frame, np.eye(4))):
+            mat = self._lookup_transform_matrix(self.odom_frame, self.base_frame, Time(), fallback=None)
+            if mat is not None and onto is not None:
+                self._use_target_frame(target)
+                x, y, z = (onto @ mat)[:3, 3]
+                return float(x), float(y), float(z)
+        self._use_target_frame(self.odom_frame)             # no TF yet: /odom gives a place in odom, not in the map
         return float(self.latest_odom_xy[0]), float(self.latest_odom_xy[1]), 0.0
 
     # -----------------------------------------------------------------------------
@@ -530,9 +666,12 @@ class SemanticMapNode(Node):
         return self.class_palette.get('default', (100, 200, 0))
 
     def publish_markers(self):
-        perm_markers: List[PermanentMarker] = list(self.marker_manager.perm_markers)
+        perm_markers: List[PermanentMarker] = self.marker_manager.perm_markers + self.display_manager.perm_markers
         arr = MarkerArray()
         now_msg = self.get_clock().now().to_msg()
+        map_known = self._transform_now(self.map_frame, self.odom_frame) is not None
+        if self.active_target_frame == self.map_frame and map_known:
+            self._use_target_frame(self.map_frame)      # also notices a replaced map while nothing is detected
         frame_id = self.active_target_frame or self.map_frame
 
         for idx, pm in enumerate(perm_markers):
@@ -541,7 +680,6 @@ class SemanticMapNode(Node):
             mx = float(pm.x)
             my = float(pm.y)
             mz = float(pm.z)
-            conf = float(pm.conf)
             hits = int(pm.hits)
             low_conf = bool(pm.low_confidence)
             marker_id = int(pm.marker_id if pm.marker_id is not None else idx + 1)
@@ -593,11 +731,10 @@ class SemanticMapNode(Node):
             arr.markers.append(txt)
 
         self.pub_markers.publish(arr)
-        self.publish_cached_objects(perm_markers, source_frame=frame_id)
+        self.publish_cached_objects(source_frame=frame_id)
 
     def publish_cached_objects(
         self,
-        perm_markers: Optional[List[PermanentMarker]] = None,
         source_frame: Optional[str] = None,
     ):
         """
@@ -605,19 +742,20 @@ class SemanticMapNode(Node):
         frame on `/semantic_map/cached_objects` so RPi 4 onboard `recovery_controller` can
         cache Ch 1 (low/indoor obstacles) and Ch 2 (gas/survivor/audio zones) across comm loss.
         """
-        if perm_markers is None:
-            perm_markers = list(self.marker_manager.perm_markers)
+        for_robot = self.marker_manager.perm_markers
         src_frame = source_frame or self.active_target_frame or self.map_frame
 
         if src_frame == self.odom_frame:
             t_odom_src = np.eye(4, dtype=np.float64)
         else:
-            t_odom_src = self._lookup_transform_matrix(
-                self.odom_frame, src_frame, Time(), fallback=np.eye(4, dtype=np.float64)
-            )
+            t_known = (self._transform_now(self.odom_frame, src_frame) if src_frame != self.map_frame
+                       else self._map_from_odom_now())
+            if t_known is None:
+                return              # sending map coordinates under the name odom would put them in a wrong place
+            t_odom_src = t_known if src_frame != self.map_frame else np.linalg.inv(t_known)
 
         objects_list: List[Dict[str, Any]] = []
-        for idx, pm in enumerate(perm_markers):
+        for idx, pm in enumerate(for_robot + self.display_manager.perm_markers):
             cls_name = str(pm.class_name)
             p_odom = transform_point((float(pm.x), float(pm.y), float(pm.z)), t_odom_src)
             is_ch2 = cls_name in ('person', 'GAS_HAZARD', 'AUDIO_DISTRESS') or cls_name.lower() in (
@@ -640,13 +778,17 @@ class SemanticMapNode(Node):
                 'hits': int(pm.hits),
                 'low_confidence': bool(pm.low_confidence),
             })
+        # The page tells a person who is there now from a place where one has been seen
+        for_page = [{**o, 'last_seen_s': round(float(pm.last_seen_sec), 2)}
+                    for o, pm in zip(objects_list, for_robot + self.display_manager.perm_markers)]
 
-        msg = String()
-        msg.data = json.dumps({
-            'frame_id': self.odom_frame,
-            'objects': objects_list,
-        })
-        self.pub_cached_objects.publish(msg)
+        for publisher, objects in (
+            (self.pub_cached_objects, objects_list[:len(for_robot)]),
+            (self.pub_display_objects, for_page),
+        ):
+            msg = String()
+            msg.data = json.dumps({'frame_id': self.odom_frame, 'objects': objects})
+            publisher.publish(msg)
 
     # -----------------------------------------------------------------------------
     # Map Saving Service (Algorithm 2) & Shutdown Export
@@ -673,6 +815,8 @@ class SemanticMapNode(Node):
                 origin_x, origin_y = -5.0, -5.0
                 grid_data = np.full((height, width), -1, dtype=np.int16)
 
+            everything = copy.copy(self.marker_manager)
+            everything.perm_markers = self.marker_manager.perm_markers + self.display_manager.perm_markers
             paths = save_semantic_map_bundle(
                 output_dir=out_dir,
                 occupancy_grid=grid_data,
@@ -681,12 +825,12 @@ class SemanticMapNode(Node):
                 resolution=resolution,
                 origin_x=origin_x,
                 origin_y=origin_y,
-                marker_manager=self.marker_manager,
+                marker_manager=everything,
                 palette=self.class_palette,
             )
 
             msg = (
-                f"Saved semantic map artifacts ({len(self.marker_manager.perm_markers)} markers) to {out_dir}: "
+                f"Saved semantic map artifacts ({len(everything.perm_markers)} markers) to {out_dir}: "
                 + ", ".join(os.path.basename(p) for p in paths.values())
             )
             self.get_logger().info(msg)

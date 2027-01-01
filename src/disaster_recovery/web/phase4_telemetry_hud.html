@@ -42,7 +42,7 @@
       font-family: var(--font-sans);
       font-size: 13px;
       -webkit-font-smoothing: antialiased;
-      padding: 14px;
+      padding: 8px;
     }
     .mono {
       font-family: var(--font-mono);
@@ -50,26 +50,82 @@
       letter-spacing: -0.01em;
     }
 
-    /* ---------- App shell ---------- */
-    .app {
-      max-width: 1680px;
-      margin: 0 auto;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-height: calc(100vh - 28px);
+    /* ---------- App shell: status on top, the map fills the rest, panels float on it ---------- */
+    .app { display: flex; flex-direction: column; gap: 8px; height: calc(100vh - 16px); min-width: 0; }
+    .stage { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; }
+    .view {
+      position: absolute; inset: 0; overflow: hidden; background: #0b0d11; touch-action: none; cursor: grab;
+      border: 1px solid var(--line); border-radius: var(--radius);
     }
-    .cockpit {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: 12px;
-      flex: 1 1 auto;
-      min-height: 0;
+    .view:active { cursor: grabbing; }
+    .canvas-fill { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #drive-view { object-fit: cover; user-select: none; }
+    .map-overlay { position: absolute; z-index: 5; }
+    .map-overlay.tl { top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px; max-width: calc(100% - var(--card) - 30px); }
+    .map-overlay.dock { bottom: 10px; left: 50%; transform: translateX(-50%); }
+    .map-overlay.dock .chip { height: 32px; padding: 0 13px; font-size: 12.5px; font-weight: 600; }
+    #fusion-strip { display: flex; align-items: center; max-width: 100%; gap: 8px; padding-right: 10px; }
+    #fusion-note { font-size: 11.5px; font-weight: 600; color: #cbd5e1; }
+    #fusion-note::before { content: ''; display: inline-block; background: #94a3b8; border-radius: 50%; width: 7px; height: 7px; margin-right: 6px; }
+    #fusion-note.fresh::before { background: #2dd4bf; box-shadow: 0 0 8px #2dd4bf66; }
+    #map-note { align-self: center; padding: 5px 10px; border-radius: 8px; font-size: 11.5px; color: #fcd34d; }
+    #view-labels { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
+    #view-labels > * { position: absolute; left: 0; top: 0; will-change: transform; }
+    .tag {
+      padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
+      color: #e6fbff; background: rgba(8, 47, 60, 0.82); border: 1px solid rgba(34, 211, 238, 0.45);
     }
-    .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; }
-    @media (min-width: 1100px) {
-      .cockpit { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+    .tag.person { color: #fee2e2; background: rgba(96, 18, 18, 0.85); border-color: rgba(248, 113, 113, 0.7); }
+    .tag.low { color: #fff6cf; background: rgba(66, 48, 4, 0.88); border-color: rgba(255, 205, 40, 0.75); }
+    .tag.home { color: #dbeafe; background: rgba(23, 37, 84, 0.8); border-color: rgba(96, 165, 250, 0.6); }
+    .pin {
+      width: 16px; height: 16px; padding: 0; border-radius: 50%; cursor: pointer; pointer-events: auto;
+      background: #f8fafc; border: 4px solid #0ea5e9; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
     }
+    .pin.person { width: 20px; height: 20px; border-color: #ef4444; }
+    .pin:hover, .pin:focus-visible { outline: 3px solid rgba(255, 255, 255, 0.7); }
+
+    /* Panels opened from the dock; dragged by their title */
+    .panel { position: absolute; z-index: 10; width: 372px; max-width: calc(100% - 20px); max-height: calc(100% - 20px); overflow: auto; background: rgba(13, 17, 23, 0.94); }
+    .panel > .panel-head { padding: 9px 10px 9px 14px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; }
+    .panel-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+    #panel-drive { left: 10px; bottom: 10px; }
+    #panel-diag { right: var(--free); bottom: 60px; width: 560px; }
+    #panel-sensors { right: var(--free); top: 10px; width: 400px; }
+    #panel-log { right: var(--free); bottom: 60px; width: 440px; }
+    #panel-photo { left: 50%; top: 50%; transform: translate(-50%, -50%); width: 400px; }
+    #photo-img { width: 100%; max-height: calc(100vh - 260px); object-fit: contain; border-radius: 8px; background: #000; }
+    /* The camera: its width decides the height (3:4). `--camera` is the width that the user has dragged. */
+    .stage { --card: max(190px, min(var(--camera, min(410px, 26vw)), calc((100cqh - 101px) * 0.75), 60%)); --free: calc(var(--card) + 22px); }
+    #vision-card { position: absolute; z-index: 6; top: 10px; right: 10px; width: var(--card); }
+    /* Side by side: a column on the right, and the map or the drawn view gets what is left. Nothing is covered. */
+    @media (min-width: 900px) {
+      .stage { container-type: size; }
+      #panel-diag, #panel-sensors, #panel-log { max-width: calc(100% - var(--free) - 10px); }
+      .stage.beside { --column: min(calc((100cqh - 80px) * 0.75 + 20px), 50%); --free: calc(var(--column) + 18px); }
+      .stage.beside .view { right: calc(var(--column) + 8px); }
+      .stage.beside .map-overlay.tl { max-width: calc(100% - 20px); }
+      .stage.beside #vision-card { top: 0; right: 0; bottom: 0; width: var(--column); }
+      .stage.beside .feed { flex: 1 1 0; min-height: 0; aspect-ratio: auto; }
+      .stage.beside #camera-grip { display: none; }
+    }
+    #camera-grip {
+      position: absolute; left: 0; bottom: 0; z-index: 7; width: 30px; height: 30px; cursor: nesw-resize; touch-action: none;
+      border: solid rgba(56, 189, 248, 0.75); border-width: 0 0 4px 4px; border-bottom-left-radius: var(--radius);
+    }
+    #camera-grip:hover { border-color: #7dd3fc; }
+
+    /* Always on screen: what the robot is doing, whether the link is alive, and the stop button */
+    .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 0 4px; font-size: 12px; color: var(--text-3); }
+    .strip strong { color: var(--text); font-size: 14px; font-weight: 700; margin-left: 5px; }
+    .strip .text-red-400, .strip .text-amber-400, .strip .text-emerald-400, .strip .text-zinc-400 { font-size: 14px; }
+    .stop-btn {
+      height: 46px; padding: 0 22px; border-radius: 11px; font-size: 16px; font-weight: 800; color: #fff; cursor: pointer; white-space: nowrap;
+      background: linear-gradient(180deg, #ef4444, #b91c1c); border: 1px solid #fca5a5; touch-action: none;
+    }
+    .stop-btn small { font-size: 10.5px; font-weight: 600; opacity: 0.85; margin-left: 6px; }
+    .stop-btn.pressed { background: #7f1d1d; }
+    .top-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 
     /* ---------- Panels ---------- */
     .card {
@@ -112,10 +168,7 @@
     }
 
     /* ---------- Header ---------- */
-    .topbar {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px; padding: 10px 14px;
-    }
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; }
     .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .brand-mark {
       position: relative;
@@ -132,7 +185,6 @@
     }
     .brand-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .brand-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; letter-spacing: -0.02em; margin: 0; color: #fff; }
-    .brand-sub { font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
     .statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     #state-pill, #gate-pill, #onboard-pill, .stat-pill {
@@ -148,7 +200,7 @@
     .stat-sep { width: 1px; height: 18px; background: var(--line-hi); margin: 0 4px; }
 
     /* JS-managed badges: normalise shape only */
-    #source-badge, #teleop-badge, #auth-status-badge, #gate-state-badge, #onboard-state-badge, #yolo-fps-badge {
+    #source-badge, #teleop-badge, #auth-status-badge, #heartbeat-status, #gate-state-badge, #onboard-state-badge, #camera-fps-badge {
       display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
       border-radius: 6px; font-size: 10px; letter-spacing: 0.02em; white-space: nowrap;
     }
@@ -179,27 +231,14 @@
     }
     .chip-select option { background: #0d1117; color: var(--text); }
     .toolbar { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 11px; }
+    #live-controls { flex-wrap: wrap; max-width: 100%; }
     .toolbar .divider { width: 1px; height: 18px; background: rgba(148, 163, 184, 0.18); margin: 0 3px; }
     .segmented { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; }
     .segmented .chip { height: 24px; padding: 0 9px; font-size: 11px; border: 1px solid transparent; background: transparent; }
     .segmented .chip { color: var(--text-3); }
     .segmented .chip.active { color: #e0f2fe; background: rgba(56, 189, 248, 0.16); border-color: transparent; }
 
-    /* ---------- Tactical map ---------- */
-    .map-card { position: relative; overflow: hidden; flex: 1 1 0; min-height: 380px; background: #05070a; }
-    .map-card::after {
-      content: ""; position: absolute; inset: 0; pointer-events: none;
-      background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.45) 100%);
-    }
-    .canvas-fill { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    .map-overlay { position: absolute; z-index: 5; }
-    .map-overlay.tl { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
-    .map-overlay.tr { top: 12px; right: 12px; }
-    .map-readouts {
-      position: absolute; z-index: 5; inset: auto 12px 12px;
-      display: flex; gap: 5px; flex-wrap: wrap; justify-content: space-between;
-    }
-    .map-readouts .readout { position: static; max-width: 100%; }
+    /* ---------- Readouts ---------- */
     .readout {
       display: flex; align-items: stretch; border-radius: 10px; overflow: hidden;
       font-size: 11px;
@@ -211,14 +250,9 @@
     .readout .u { color: var(--text-3); font-size: 10px; margin-left: 2px; font-weight: 400; }
 
     /* ---------- Teleop console ---------- */
-    .console {
-      display: grid; gap: 16px; padding: 14px 16px; align-items: center;
-      grid-template-columns: minmax(0, 1fr);
-    }
-    @media (min-width: 760px) {
-      .console { grid-template-columns: minmax(0, 1fr) auto auto; }
-    }
-    .console-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .console { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; padding: 12px 14px; }
+    #return-note { padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; color: #fde68a; background: rgba(120, 53, 15, 0.35); border: 1px solid rgba(245, 158, 11, 0.4); }
+    .console-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; flex: 1 0 100%; }
     .console-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .hint { font-size: 11.5px; color: var(--text-3); line-height: 1.55; }
     .hint strong { color: var(--text); font-weight: 600; }
@@ -321,12 +355,22 @@
     @keyframes killPulse { 50% { box-shadow: 0 0 6px rgba(239, 68, 68, 0.25); } }
 
     /* ---------- Camera ---------- */
-    .vision { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .vision { padding: 9px; display: flex; flex-direction: column; gap: 7px; background: rgba(13, 17, 23, 0.9); }
+    .vision .panel-title { white-space: nowrap; }
     .feed {
       position: relative; overflow: hidden; border-radius: 10px; background: #000;
-      border: 1px solid var(--line); width: 100%; height: clamp(190px, 27vh, 320px);
+      border: 1px solid var(--line); width: 100%; aspect-ratio: 3 / 4;
     }
     .feed .canvas-fill, .feed img { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .feed.stopped img { filter: grayscale(1) brightness(0.45); }
+    #feed-stopped {
+      position: absolute; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 14px; border-radius: 8px;
+      font-size: 14px; font-weight: 700; white-space: nowrap; color: #fff; background: rgba(153, 27, 27, 0.92); pointer-events: none;
+    }
+    .feed:not(.stopped) #feed-stopped { display: none; }
+    #yolo-boxes { z-index: 4; pointer-events: none; }
+    #yolo-boxes rect { fill: none; stroke: var(--box); stroke-width: 3; }
+    #yolo-boxes text { fill: var(--box); font-size: 23px; font-weight: 700; paint-order: stroke; stroke: rgba(0, 0, 0, 0.8); stroke-width: 6px; stroke-linejoin: round; }
     .feed-corner { position: absolute; width: 14px; height: 14px; border-color: rgba(56, 189, 248, 0.55); border-style: solid; z-index: 5; pointer-events: none; }
     .feed-corner.c1 { top: 8px; left: 8px; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
     .feed-corner.c2 { top: 8px; right: 8px; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
@@ -336,7 +380,6 @@
     .feed-stats strong { color: var(--text); font-weight: 600; }
 
     /* ---------- Metrics ---------- */
-    .metrics { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .tile {
       position: relative; padding: 8px 11px; border-radius: 11px;
@@ -357,14 +400,8 @@
     #sparkline-canvas { height: 32px; border-radius: 8px; background: #05070a; border: 1px solid var(--line); }
 
     /* Detail values come from the latest ROS messages, independently of the map refresh. */
-    .diagnostics { padding: 10px 14px; }
-    .diagnostics summary { cursor: pointer; color: var(--text-2); font-size: 12px; font-weight: 700; }
-    .diagnostics summary::marker { color: var(--accent); }
-    #fault-val { margin-left: 10px; font-size: 11px; overflow-wrap: anywhere; }
-    #heartbeat-status { float: right; font-size: 11px; }
     .diag-grid {
       display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px;
-      border-top: 1px solid var(--line); padding-top: 9px; margin-top: 9px;
       font-size: 11px; line-height: 1.65; color: var(--text-2); overflow-wrap: anywhere;
     }
     .diag-grid h3 { font-size: 11px; color: var(--text); font-weight: 700; margin: 0 0 2px; }
@@ -376,13 +413,12 @@
       background: #090d14e6; border-radius: 6px; padding: 6px 10px;
     }
     .feed .signal, #gate-blocked-overlay { z-index: 10; background: #090d14; }
-    #alert-banner { z-index: 20; }
+    #alert-banner { position: absolute; z-index: 20; top: 58px; left: 50%; transform: translateX(-50%); font-size: 14px; }
     .tile-head, .feed-stats, .console .panel-head, .vision .panel-head { flex-wrap: wrap; }
 
     /* ---------- Log ---------- */
-    .log-card { padding: 12px; display: flex; flex-direction: column; gap: 8px; flex: 1 1 0; min-height: 110px; }
     #event-log {
-      flex: 1 1 0; min-height: 56px; max-height: 150px; overflow-y: auto; overflow-wrap: anywhere;
+      height: 210px; overflow-y: auto; overflow-wrap: anywhere;
       padding: 8px 10px; border-radius: 9px; background: #05070a; border: 1px solid var(--line);
       font-size: 10.5px; line-height: 1.7;
     }
@@ -394,7 +430,7 @@
     .dark-scroll { scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
 
     /* ---------- Mission rail ---------- */
-    .rail { display: flex; align-items: center; gap: 10px; padding: 12px 20px; overflow-x: auto; }
+    .rail { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
     .rail-step {
       position: relative; display: flex; align-items: center; gap: 9px; white-space: nowrap;
       font-size: 12px; color: var(--text-3); transition: color 180ms ease;
@@ -404,10 +440,8 @@
       background: var(--surface-3); border: 2px solid var(--line-hi);
       transition: all 180ms ease;
     }
-    .rail-line { flex: 1 1 24px; min-width: 24px; height: 2px; border-radius: 2px; background: var(--line); transition: background 180ms ease; }
     .rail-step.done { color: var(--text-2); }
     .rail-step.done .dot { background: var(--accent-2); border-color: #7dd3fc; }
-    .rail-step.done + .rail-line { background: linear-gradient(90deg, var(--accent-2), rgba(14, 165, 233, 0.35)); }
     .rail-step.active { color: #fff; font-weight: 700; }
     .rail-step.active .dot {
       background: var(--ok); border-color: #a7f3d0;
@@ -421,52 +455,45 @@
     }
     .hidden { display: none !important; }
 
-    @media (max-width: 759px) {
-      .console { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 12px; }
-      .console-info { grid-column: 1 / -1; }
-      .readout > div { padding: 5px 6px; }
-      .rail { flex-wrap: wrap; padding: 12px; gap: 8px 18px; }
-      .rail-step { font-size: 11px; }
-      .rail-line { display: none; }
+    /* Narrow windows: the map first, the open panels below it, the stop button always in reach */
+    @media (max-width: 899px) {
+      .app { height: auto; }
+      .stage { display: flex; flex-direction: column; gap: 8px; }
+      .view { position: relative; height: 60vh; min-height: 360px; }
+      .map-overlay.tl { max-width: calc(100% - 20px); }
+      .map-overlay.dock { max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: center; }
+      .panel, #vision-card { position: static !important; transform: none !important; width: 100% !important; max-width: none; max-height: none; }
+      #camera-grip, #btn-camera-size { display: none; }
+      .panel > .panel-head { cursor: default; touch-action: auto; }
+      .feed { height: 44vh; aspect-ratio: auto; }
+      #panel-drive { order: 1; }
+      #vision-card { order: 2; }
+      .panel { order: 3; }
+      .stop-btn { position: fixed; right: 12px; bottom: 12px; z-index: 50; height: 58px; }
+      .app { padding-bottom: 76px; }
     }
     @media (max-width: 640px) {
-      body { padding: 8px; }
       .diag-grid { grid-template-columns: minmax(0, 1fr); }
-      .brand-sub, .stat-sep { display: none; }
-      .map-overlay.tr { top: 58px; right: auto; left: 12px; }
-      .map-overlay.tl { max-width: calc(100% - 24px); }
       .toolbar { overflow-x: auto; white-space: nowrap; }
       .toolbar > * { flex-shrink: 0; }
       .tile { padding: 8px; }
-      #heartbeat-status { display: block; float: none; margin-top: 3px; }
-      .panel-meta { font-size: 9px; }
-      .map-card { min-height: 440px; }
-      #tactical-canvas { top: 66px; height: calc(100% - 202px); }
-      .map-message { top: 42%; }
-    }
-    @media (max-width: 520px) {
-      .map-readouts .readout { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-      .map-readouts .br { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .readout { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .readout > div { padding: 5px 6px; }
       .readout .v { font-size: 11px; }
       .readout .k { letter-spacing: normal; }
-      .tile:nth-child(n+5) { grid-column: 1 / -1; }
-      .panel-meta { display: none; }
-      .map-card { min-height: 475px; }
-      #tactical-canvas { height: calc(100% - 235px); }
-      .kill-btn { width: 108px; padding: 6px; }
+      .dpad { grid-template-columns: repeat(3, 46px); }
+      .kill-btn { width: 96px; padding: 6px; }
+      #blackout-h-label { font-size: 11px; }
     }
     @media (max-width: 369px) {
       .sliders { grid-template-columns: minmax(0, 1fr); }
       .tile:nth-child(n+3) { grid-column: 1 / -1; }
-      .dpad { grid-template-columns: repeat(3, 46px); }
-      .kill-btn { width: 96px; }
-      #blackout-h-label { font-size: 11px; }
     }
   </style>
 </head>
 <body class="select-none">
   <div class="app">
-    <!-- 상단 바 -->
+    <!-- 항상 보이는 상단: 상태 · 연결 · 정지 -->
     <header class="card topbar">
       <div class="brand">
         <div class="brand-mark">
@@ -478,91 +505,195 @@
         <div class="brand-text">
           <h1 class="brand-title">
             TB3 재난 구조 관제
-            <span id="source-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">
-              연결 대기
-            </span>
           </h1>
-          <span class="brand-sub mono">TurtleBot3 Burger · ROS 2 Humble · 자율 복귀</span>
         </div>
       </div>
 
       <div class="statusbar">
-        <span id="state-pill" class="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100 font-semibold flex items-center gap-1.5">
+        <span id="state-pill" class="border text-zinc-100 font-semibold">
           <span id="state-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
           <span id="state-text">상태 수신 대기</span>
         </span>
-        <span id="gate-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
-          게이트 대기
-        </span>
-        <span id="onboard-pill" class="mono text-[10.5px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
-          온보드 대기
-        </span>
-        <span class="stat-sep"></span>
-        <span class="stat-pill mono"><span id="rate-label">SSE 설정</span> <strong id="hz-val">—</strong> Hz</span>
-        <span class="stat-pill mono">CBF 평균 <strong id="cbf-ms-top">—</strong> ms</span>
-        <span class="stat-pill mono">T+ <strong id="sim-clock">—</strong></span>
+        <span id="fault-val" class="text-zinc-400"></span>
+        <span id="source-badge" class="mono bg-zinc-800 border border-zinc-700 text-amber-400 font-medium">연결 대기</span>
+        <span id="heartbeat-status" class="mono border"></span>
+        <span id="auth-status-badge" class="mono bg-rose-500/15 border border-rose-500/40 text-rose-300 hidden">인증 필요</span>
+        <span id="gate-pill" class="mono bg-zinc-900 border border-zinc-800 text-zinc-400">게이트 대기</span>
+        <span id="onboard-pill" class="mono bg-zinc-900 border border-zinc-800 text-zinc-400">온보드 대기</span>
+      </div>
+
+      <div class="top-right">
+        <div class="strip">
+          <span>속도 명령<strong id="strip-cmd" class="mono">—</strong></span>
+          <span>가장 가까운 물체<strong id="strip-lidar" class="mono">—</strong></span>
+          <span>가스<strong id="strip-gas" class="mono">—</strong></span>
+        </div>
+        <button type="button" id="btn-stop" class="stop-btn">조종 정지<small>SPACE</small></button>
       </div>
     </header>
 
-    <!-- 메인 코크핏 (좌 7 : 우 5) -->
-    <main class="cockpit">
-      <!-- 좌측: 전술 지도 + 조종 콘솔 -->
-      <section class="col">
-        <div class="card map-card">
-          <canvas id="tactical-canvas" class="canvas-fill"></canvas>
-          <div id="map-message" class="map-message hidden">위치 수신 대기</div>
+    <main class="stage">
+      <div id="view" class="view">
+        <canvas id="tactical-canvas" class="canvas-fill"></canvas>
+        <canvas id="view3d-canvas" class="canvas-fill hidden"></canvas>
+        <canvas id="drive-view" role="img" aria-label="서버가 사진으로 만든 뒤에서 보는 화면" class="canvas-fill hidden"></canvas>
+        <div id="view-labels"></div>
+        <div id="map-message" class="map-message hidden">위치 수신 대기</div>
+        <div id="alert-banner" class="hidden font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white shadow-lg"><span id="alert-banner-text">생존자 감지됨</span></div>
 
-          <!-- 좌상단: 시나리오 / 라이브 툴바 -->
-          <div class="map-overlay tl">
-            <div id="live-controls" class="hidden glass toolbar">
-              <button type="button" id="btn-follow" class="chip active">로봇 추적</button>
-              <button type="button" id="btn-clear-trail" class="chip">궤적 초기화</button>
-            </div>
-            <div id="demo-controls" class="glass toolbar">
-              <select id="scenario-select" class="glass chip-select outline-none">
-                <option value="crossfire">데모: 동적 교차 통로</option>
-                <option value="smoke">데모: 가스 누출 복도</option>
-                <option value="docking">데모: ArUco 도킹</option>
-              </select>
-              <span class="divider"></span>
-              <button type="button" id="btn-play" class="chip">일시정지</button>
-              <button type="button" id="btn-reset" class="chip">리셋</button>
-              <span class="divider"></span>
-              <button type="button" id="btn-gas" class="chip tone-amber border">가스</button>
-              <button type="button" id="btn-survivor" class="chip tone-rose border">생존자</button>
-            </div>
-          </div>
-
-          <!-- 우상단: 레이어 토글 -->
-          <div class="map-overlay tr glass segmented">
+        <div class="map-overlay tl">
+          <div class="glass segmented">
+            <button type="button" data-layer="walls" class="chip active">벽</button>
+            <button type="button" data-layer="photo" class="chip active">사진</button>
             <button type="button" data-layer="lidar" class="chip active">라이다</button>
-            <button type="button" data-layer="semantic" class="chip active">시맨틱</button>
+            <button type="button" data-layer="semantic" class="chip active">물체</button>
             <button type="button" data-layer="cbf" class="chip active">CBF</button>
             <button type="button" data-layer="imm" class="chip active">IMM</button>
             <button type="button" data-layer="lane" class="chip active">경로</button>
           </div>
-
-          <div class="map-readouts">
-            <div class="map-overlay bl glass readout mono">
-              <div><span class="k">X</span><span class="v"><span id="pose-x">—</span><span class="u">m</span></span></div>
-              <div><span class="k">Y</span><span class="v"><span id="pose-y">—</span><span class="u">m</span></span></div>
-              <div><span class="k">방위</span><span class="v"><span id="pose-yaw">—</span><span class="u">°</span></span></div>
-              <div><span class="k">원점 거리</span><span class="v"><span id="dist-base" class="text-emerald-400">—</span><span class="u">m</span></span></div>
-            </div>
-
-            <div class="map-overlay br glass readout mono">
-              <div><span class="k">맵</span><span class="v"><span id="map-badge" class="text-zinc-300">—</span></span></div>
-              <div><span class="k">모델</span><span class="v"><span id="urdf-badge" class="text-emerald-400">—</span></span></div>
-              <div><span class="k">시맨틱</span><span class="v"><span id="sem-cnt" class="text-cyan-400">—</span></span></div>
-              <div><span class="k">스택</span><span class="v"><span id="stack-cnt">—</span></span></div>
-              <div><span class="k">CBF 개입</span><span class="v"><span id="cbf-intv">—</span></span></div>
-              <div><span class="k">교차</span><span class="v"><span id="lane-badge" class="text-blue-400">—</span></span></div>
-            </div>
+          <div id="live-controls" class="hidden glass toolbar">
+            <button type="button" id="btn-view" class="chip">위에서 보기</button>
+            <button type="button" id="btn-drive" class="chip hidden" aria-pressed="false">AI 화면</button>
+            <button type="button" id="btn-follow" class="chip active">로봇 추적</button>
+            <button type="button" id="btn-reset-view" class="chip">시점 처음으로</button>
+            <button type="button" id="btn-reset-ai" class="chip hidden" title="현재 카메라 영상으로 AI 장면을 다시 그린다">AI 장면 초기화</button>
+            <button type="button" id="btn-reset-photos" class="chip" title="지도와 궤적을 유지하고 바닥 사진과 사진 핀만 지운다">맵 사진 초기화</button>
+            <button type="button" id="btn-clear-trail" class="chip">궤적 초기화</button>
           </div>
+          <div id="demo-controls" class="glass toolbar">
+            <select id="scenario-select" class="glass chip-select outline-none">
+              <option value="crossfire">데모: 동적 교차 통로</option>
+              <option value="smoke">데모: 가스 누출 복도</option>
+              <option value="docking">데모: ArUco 도킹</option>
+            </select>
+            <span class="divider"></span>
+            <button type="button" id="btn-play" class="chip">일시정지</button>
+            <button type="button" id="btn-reset" class="chip">리셋</button>
+            <span class="divider"></span>
+            <button type="button" id="btn-gas" class="chip tone-amber border">가스</button>
+            <button type="button" id="btn-survivor" class="chip tone-rose border">생존자</button>
+          </div>
+          <div id="fusion-strip" class="glass toolbar hidden">
+            <button type="button" id="btn-surround" class="chip" aria-pressed="false" title="로봇 주위의 누적 지도를 위에서 본다">360° 전체</button>
+            <span id="fusion-note" title="청록색은 최근 라이다 측정점, 회색은 이전 측정점이다. 색이 있는 표면은 카메라로 본 영역이다."></span>
+          </div>
+          <span id="map-note" class="glass hidden"></span>
         </div>
 
-        <details id="diagnostics" class="card diagnostics" open>
-          <summary>복귀 진단<span id="fault-val"></span><span id="heartbeat-status" class="mono"></span></summary>
+        <div class="map-overlay dock glass toolbar">
+          <button type="button" data-panel="drive" class="chip active">조종</button>
+          <button type="button" data-panel="diag" class="chip">복귀 진단</button>
+          <button type="button" data-panel="sensors" class="chip">센서</button>
+          <button type="button" data-panel="log" class="chip">기록</button>
+        </div>
+      </div>
+
+      <!-- 카메라: 지도 위에 항상 보인다 -->
+      <div id="vision-card" class="card vision">
+        <div class="panel-head">
+          <h2 class="panel-title"><span class="bar red"></span>카메라
+            <span id="camera-fps-badge" class="mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">—</span>
+          </h2>
+          <button type="button" id="btn-camera-size" class="chip" aria-pressed="false" title="카메라를 오른쪽에 세워서 지도와 나란히 본다">나란히</button>
+        </div>
+        <div class="feed">
+          <img id="yolo-mjpeg" alt="로봇 카메라 화면" class="hidden object-contain bg-black" />
+          <svg id="yolo-boxes" class="canvas-fill" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+          <canvas id="yolo-sim-canvas" class="canvas-fill"></canvas>
+          <div id="feed-stopped" role="status"></div>
+          <span class="feed-corner c1"></span><span class="feed-corner c2"></span>
+          <span class="feed-corner c3"></span><span class="feed-corner c4"></span>
+          <div id="gate-blocked-overlay" class="hidden absolute inset-0 z-10 bg-zinc-950/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
+            <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300">STREAM GATE BLOCKED</span>
+            <div class="text-xs font-semibold text-zinc-100">Wi-Fi 영상·음성 송신 차단 중</div>
+            <div id="gate-overlay-detail" class="mono text-[10.5px] text-zinc-300">—</div>
+          </div>
+          <div id="yolo-offline-overlay" class="signal hidden absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
+            <span id="video-status" class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300">SIGNAL LOST</span>
+            <div id="video-detail" class="text-xs font-semibold text-zinc-100">영상 수신 대기</div>
+          </div>
+        </div>
+        <div class="feed-stats">
+          <span>탐지 <strong id="yolo-obj-count" class="mono text-zinc-200">—</strong> <span id="yolo-fps-badge" class="mono"></span> <span id="yolo-models"></span></span>
+          <span>음성 <strong id="whisper-status" class="text-zinc-500">—</strong></span>
+        </div>
+        <div id="camera-grip" title="끌어서 카메라 창 크기를 바꾼다"></div>
+      </div>
+
+      <!-- 창: 아래 단추로 열고 닫는다. 조종 창이 열려 있을 때만 WASD와 H가 듣는다 -->
+      <section id="panel-drive" class="panel card">
+        <div class="panel-head">
+          <h2 class="panel-title"><span class="bar"></span>수동 조종</h2>
+          <button type="button" class="chip" data-close="drive" aria-label="수동 조종 닫기">닫기</button>
+        </div>
+        <div class="console">
+          <div class="console-info">
+            <p id="return-note" class="hidden">자율 복귀 중에는 수동 조종과 정지 명령이 모터에 전달되지 않는다. <span id="return-hint"></span></p>
+            <div class="console-row">
+              <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
+              <label class="token-field">
+                토큰
+                <input id="auth-token-input" type="password" autocomplete="off" placeholder="X-Auth-Token" class="mono" />
+              </label>
+            </div>
+            <p class="hint">
+              <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 또는 방향키를 <strong>누르는 동안</strong> 움직인다. 이 창을 닫으면 수동 조종이 멈춘다. <kbd>SPACE</kbd> 수동 정지. <kbd>H</kbd> 하트비트 차단으로 복귀 요청, 다시 누르면 재개.
+            </p>
+            <div class="sliders">
+              <label class="slider">
+                <span class="slider-head"><span>선속도</span><span id="speed-v-lbl" class="mono">0.16 m/s</span></span>
+                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="accent-blue-500" />
+              </label>
+              <label class="slider">
+                <span class="slider-head"><span>회전 속도</span><span id="speed-w-lbl" class="mono">1.0 rad/s</span></span>
+                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="accent-emerald-500" />
+              </label>
+            </div>
+          </div>
+
+          <!-- D-Pad -->
+          <div class="dpad">
+            <div></div>
+            <button type="button" id="key-up" data-dir="up" class="keycap" disabled><span class="glyph">▲</span><span class="cap">W</span></button>
+            <div></div>
+            <button type="button" id="key-left" data-dir="left" class="keycap" disabled><span class="glyph">◀</span><span class="cap">A</span></button>
+            <button type="button" id="key-stop" data-dir="stop" class="keycap keycap-stop"><span class="glyph">정지</span><span class="cap">SPACE</span></button>
+            <button type="button" id="key-right" data-dir="right" class="keycap" disabled><span class="glyph">▶</span><span class="cap">D</span></button>
+            <div></div>
+            <button type="button" id="key-down" data-dir="down" class="keycap" disabled><span class="glyph">▼</span><span class="cap">S</span></button>
+            <div></div>
+          </div>
+
+          <!-- H 하트비트 전환 -->
+          <button type="button" id="btn-blackout-h" class="kill-btn">
+            <span class="key">H</span>
+            <span id="blackout-h-label">하트비트 차단</span>
+            <span id="blackout-h-sub">호스트 발행 요청</span>
+          </button>
+        </div>
+      </section>
+      <section id="panel-diag" class="panel card hidden">
+        <div class="panel-head">
+          <h2 class="panel-title"><span class="bar"></span>복귀 진단</h2>
+          <button type="button" class="chip" data-close="diag" aria-label="복귀 진단 닫기">닫기</button>
+        </div>
+        <div id="diagnostics" class="panel-body">
+          <div class="rail">
+            <div id="step-0" class="rail-step"><span class="dot"></span><span>1. 수동 조종</span></div>
+            <div id="step-1" class="rail-step"><span class="dot"></span><span>2. 비상 정지</span></div>
+            <div id="step-2" class="rail-step"><span class="dot"></span><span>3. 복귀 · 회피</span></div>
+            <div id="step-3" class="rail-step"><span class="dot"></span><span>4. ArUco 도킹</span></div>
+            <div id="step-4" class="rail-step"><span class="dot"></span><span>5. 임무 완료</span></div>
+          </div>
+          <div class="readout glass mono">
+            <div><span class="k">X</span><span class="v"><span id="pose-x">—</span><span class="u">m</span></span></div>
+            <div><span class="k">Y</span><span class="v"><span id="pose-y">—</span><span class="u">m</span></span></div>
+            <div><span class="k">방위</span><span class="v"><span id="pose-yaw">—</span><span class="u">°</span></span></div>
+            <div><span class="k">시작점까지</span><span class="v"><span id="dist-base" class="text-emerald-400">—</span><span class="u">m</span></span></div>
+            <div><span class="k">돌아갈 점</span><span class="v"><span id="stack-cnt">—</span></span></div>
+            <div><span class="k">CBF 개입</span><span class="v"><span id="cbf-intv">—</span></span></div>
+            <div><span class="k">교차</span><span class="v"><span id="lane-badge" class="text-blue-400">—</span></span></div>
+          </div>
           <div class="diag-grid">
             <div>
               <h3>제어기 · 수신 경과</h3>
@@ -581,99 +712,25 @@
               <div id="drops-detail" class="mono"></div>
             </div>
           </div>
-        </details>
-
-        <!-- 수동 조종 콘솔 (꾹 눌러서 이동 + H 하트비트 전환) -->
-        <div class="card console">
-          <div class="console-info">
-            <div class="panel-head">
-              <h2 class="panel-title"><span class="bar"></span>수동 조종</h2>
-              <div class="console-row">
-                <span id="teleop-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">대기 중</span>
-                <span id="auth-status-badge" class="mono text-[10px] px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 hidden">인증 필요</span>
-                <label class="token-field">
-                  토큰
-                  <input id="auth-token-input" type="password" autocomplete="off" placeholder="X-Auth-Token" class="mono" />
-                </label>
-              </div>
-            </div>
-            <p class="hint">
-              <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 또는 방향키를 <strong>누르는 동안</strong> 이동을 요청한다. 키를 떼거나 <kbd>SPACE</kbd>를 누르면 정지를 요청한다. <kbd>H</kbd> 하트비트 전환.
-            </p>
-            <div class="sliders">
-              <label class="slider">
-                <span class="slider-head"><span>선속도</span><span id="speed-v-lbl" class="mono">0.16 m/s</span></span>
-                <input id="speed-v" type="range" min="0.06" max="0.22" step="0.02" value="0.16" class="accent-blue-500" />
-              </label>
-              <label class="slider">
-                <span class="slider-head"><span>회전 속도</span><span id="speed-w-lbl" class="mono">1.0 rad/s</span></span>
-                <input id="speed-w" type="range" min="0.4" max="1.6" step="0.1" value="1.0" class="accent-emerald-500" />
-              </label>
-            </div>
+          <div class="readout glass mono">
+            <div><span class="k">지도</span><span class="v"><span id="map-badge" class="text-zinc-300">—</span></span></div>
+            <div><span class="k">모델</span><span class="v"><span id="urdf-badge" class="text-emerald-400">—</span></span></div>
+            <div><span class="k">물체</span><span class="v"><span id="sem-cnt" class="text-cyan-400">—</span></span></div>
+            <div><span class="k">입체 서버</span><span class="v"><span id="depth-badge">—</span></span></div>
           </div>
-
-          <!-- D-Pad -->
-          <div class="dpad">
-            <div></div>
-            <button type="button" id="key-up" data-dir="up" class="keycap"><span class="glyph">▲</span><span class="cap">W</span></button>
-            <div></div>
-            <button type="button" id="key-left" data-dir="left" class="keycap"><span class="glyph">◀</span><span class="cap">A</span></button>
-            <button type="button" id="key-stop" data-dir="stop" class="keycap keycap-stop"><span class="glyph">정지</span><span class="cap">SPACE</span></button>
-            <button type="button" id="key-right" data-dir="right" class="keycap"><span class="glyph">▶</span><span class="cap">D</span></button>
-            <div></div>
-            <button type="button" id="key-down" data-dir="down" class="keycap"><span class="glyph">▼</span><span class="cap">S</span></button>
-            <div></div>
+          <div class="feed-stats mono">
+            <span><span id="rate-label">화면 갱신</span> <strong id="hz-val">—</strong> Hz</span>
+            <span>CBF 평균 <strong id="cbf-ms-top">—</strong> ms</span>
+            <span>T+ <strong id="sim-clock">—</strong></span>
           </div>
-
-          <!-- H 하트비트 전환 -->
-          <button type="button" id="btn-blackout-h" class="kill-btn">
-            <span class="key">H</span>
-            <span id="blackout-h-label">하트비트 차단</span>
-            <span id="blackout-h-sub">호스트 발행 요청</span>
-          </button>
         </div>
       </section>
-
-      <!-- 우측: 카메라 + 계기판 + 로그 -->
-      <section class="col">
-        <!-- YOLO26n 카메라 피드 -->
-        <div id="vision-card" class="card vision">
-          <div class="panel-head">
-            <h2 class="panel-title"><span class="bar red"></span>YOLO26n 카메라
-              <span id="yolo-fps-badge" class="mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">—</span>
-            </h2>
-            <div class="feed-stats">
-              <span>탐지 <strong id="yolo-obj-count" class="mono text-zinc-200">—</strong></span>
-              <span>음성 <strong id="whisper-status" class="text-zinc-500">—</strong></span>
-            </div>
-          </div>
-
-          <div class="feed">
-            <img id="yolo-mjpeg" alt="YOLO26n 스트림" class="hidden object-contain bg-black" />
-            <canvas id="yolo-sim-canvas" class="canvas-fill"></canvas>
-            <span class="feed-corner c1"></span><span class="feed-corner c2"></span>
-            <span class="feed-corner c3"></span><span class="feed-corner c4"></span>
-            <div id="gate-blocked-overlay" class="hidden absolute inset-0 z-10 bg-zinc-950/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
-              <span class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300">STREAM GATE BLOCKED</span>
-              <div class="text-xs font-semibold text-zinc-100">Wi-Fi 영상·음성 송신 차단 중</div>
-              <div id="gate-overlay-detail" class="mono text-[10.5px] text-zinc-300">—</div>
-            </div>
-            <div id="yolo-offline-overlay" class="signal hidden absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center px-4 pointer-events-none">
-              <span id="video-status" class="mono text-[10.5px] font-bold px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300">SIGNAL LOST</span>
-              <div id="video-detail" class="text-xs font-semibold text-zinc-100">영상 수신 대기</div>
-            </div>
-            <div id="alert-banner" class="hidden absolute top-2.5 left-2.5 right-2.5 z-20 text-xs font-semibold px-3 py-1.5 rounded-md bg-red-600/95 text-white flex items-center justify-between shadow-lg">
-              <span id="alert-banner-text">생존자 감지됨</span>
-              <span class="mono text-[10px] bg-black/30 px-1.5 py-0.5 rounded">긴급 경보</span>
-            </div>
-          </div>
+      <section id="panel-sensors" class="panel card hidden">
+        <div class="panel-head">
+          <h2 class="panel-title"><span class="bar"></span>센서</h2>
+          <button type="button" class="chip" data-close="sensors" aria-label="센서 닫기">닫기</button>
         </div>
-
-        <!-- 계기판 -->
-        <div class="card metrics">
-          <div class="panel-head">
-            <h2 class="panel-title"><span class="bar"></span>텔레메트리</h2>
-          </div>
+        <div class="panel-body">
           <div class="tile-grid">
             <div class="tile">
               <div class="tile-head"><span class="label">선속도 명령</span><span class="mono">m/s</span></div>
@@ -729,32 +786,28 @@
             <canvas id="sparkline-canvas" class="w-full block"></canvas>
           </div>
         </div>
-
-        <!-- 이벤트 로그 -->
-        <div class="card log-card">
-          <div class="panel-head">
-            <h2 class="panel-title"><span class="bar"></span>시스템 로그</h2>
-            <span class="panel-meta mono">/recovery · /stream_gate · /onboard_yolo</span>
-          </div>
-          <div id="event-log" class="dark-scroll mono"></div>
+      </section>
+      <section id="panel-log" class="panel card hidden">
+        <div class="panel-head">
+          <h2 class="panel-title"><span class="bar"></span>기록</h2>
+          <button type="button" class="chip" data-close="log" aria-label="기록 닫기">닫기</button>
+        </div>
+        <div class="panel-body"><div id="event-log" class="dark-scroll mono"></div></div>
+      </section>
+      <section id="panel-photo" class="panel card hidden">
+        <div class="panel-head">
+          <h2 class="panel-title"><span class="bar"></span>찍어 둔 사진</h2>
+          <button type="button" class="chip" data-close="photo" aria-label="찍어 둔 사진 닫기">닫기</button>
+        </div>
+        <div class="panel-body">
+          <img id="photo-img" alt="로봇이 찍은 사진" />
+          <div id="photo-text" class="hint"></div>
         </div>
       </section>
     </main>
-
-    <!-- 하단 5단계 진행 레일 -->
-    <footer class="card rail dark-scroll">
-      <div id="step-0" class="rail-step"><span class="dot"></span><span>1. 수동 조종</span></div>
-      <div class="rail-line"></div>
-      <div id="step-1" class="rail-step"><span class="dot"></span><span>2. 비상 정지</span></div>
-      <div class="rail-line"></div>
-      <div id="step-2" class="rail-step"><span class="dot"></span><span>3. 복귀 · 회피</span></div>
-      <div class="rail-line"></div>
-      <div id="step-3" class="rail-step"><span class="dot"></span><span>4. ArUco 도킹</span></div>
-      <div class="rail-line"></div>
-      <div id="step-4" class="rail-step"><span class="dot"></span><span>5. 임무 완료</span></div>
-    </footer>
   </div>
 
+  <script src="view3d.js"></script>
   <script>
     (() => {
       const isHttpServed = window.location.protocol === 'http:' || window.location.protocol === 'https:';
@@ -762,13 +815,37 @@
       let liveData = null;
       let followRobot = true;
       let trailClearAfterSeq = 0;
-      const layers = { lidar: true, semantic: true, cbf: true, imm: true, lane: true };
+      const layers = { walls: true, photo: true, lidar: true, semantic: true, cbf: true, imm: true, lane: true };
 
       const dom = {
+        view: document.getElementById('view'),
         canvas: document.getElementById('tactical-canvas'),
+        viewLabels: document.getElementById('view-labels'),
+        mapNote: document.getElementById('map-note'),
+        btnView: document.getElementById('btn-view'),
+        btnDrive: document.getElementById('btn-drive'),
+        driveView: document.getElementById('drive-view'),
+        btnSurround: document.getElementById('btn-surround'),
+        fusionStrip: document.getElementById('fusion-strip'),
+        fusionNote: document.getElementById('fusion-note'),
+        btnResetView: document.getElementById('btn-reset-view'),
+        btnStop: document.getElementById('btn-stop'),
+        btnCameraSize: document.getElementById('btn-camera-size'),
+        cameraGrip: document.getElementById('camera-grip'),
+        stripCmd: document.getElementById('strip-cmd'),
+        stripLidar: document.getElementById('strip-lidar'),
+        stripGas: document.getElementById('strip-gas'),
+        depthBadge: document.getElementById('depth-badge'),
+        returnNote: document.getElementById('return-note'),
+        returnHint: document.getElementById('return-hint'),
+        photoImg: document.getElementById('photo-img'),
+        photoText: document.getElementById('photo-text'),
         mapMessage: document.getElementById('map-message'),
         yoloCanvas: document.getElementById('yolo-sim-canvas'),
         yoloImg: document.getElementById('yolo-mjpeg'),
+        feedStopped: document.getElementById('feed-stopped'),
+        yoloBoxes: document.getElementById('yolo-boxes'),
+        yoloModels: document.getElementById('yolo-models'),
         yoloOfflineOverlay: document.getElementById('yolo-offline-overlay'),
         videoStatus: document.getElementById('video-status'),
         videoDetail: document.getElementById('video-detail'),
@@ -801,7 +878,6 @@
         gasBar: document.getElementById('gas-bar'),
         immCount: document.getElementById('imm-count'),
         faultVal: document.getElementById('fault-val'),
-        diagnostics: document.getElementById('diagnostics'),
         heartbeatStatus: document.getElementById('heartbeat-status'),
         statusDetail: document.getElementById('status-detail'),
         cbfDetail: document.getElementById('cbf-detail'),
@@ -813,6 +889,7 @@
         laneBadge: document.getElementById('lane-badge'),
         eventLog: document.getElementById('event-log'),
         yoloFps: document.getElementById('yolo-fps-badge'),
+        cameraFps: document.getElementById('camera-fps-badge'),
         yoloObjCount: document.getElementById('yolo-obj-count'),
         whisperStatus: document.getElementById('whisper-status'),
         gateBlockedOverlay: document.getElementById('gate-blocked-overlay'),
@@ -830,6 +907,8 @@
         liveControls: document.getElementById('live-controls'),
         demoControls: document.getElementById('demo-controls'),
         btnFollow: document.getElementById('btn-follow'),
+        btnResetAi: document.getElementById('btn-reset-ai'),
+        btnResetPhotos: document.getElementById('btn-reset-photos'),
         btnClearTrail: document.getElementById('btn-clear-trail'),
         scenarioSelect: document.getElementById('scenario-select'),
         btnPlay: document.getElementById('btn-play'),
@@ -886,8 +965,17 @@
         if (s === 'OFFLINE') return '—';
         if (s.startsWith('GAS_SENSOR_STALE')) return '가스 수신 지연';
         if (s.startsWith('GAS_DANGER_EXCEEDED') || s === 'GAS_HAZARD') return '가스 기준 초과';
+        if (s.includes('RETURN_BLOCKED')) return '근접 장애물 · 복귀 정체';
         if (s.startsWith('HEARTBEAT_TIMEOUT') || s === 'COMM_LOST') return '하트비트 시간 초과';
         return raw;
+      }
+
+      // Older servers also sent a red alert for the dashed, single-model candidate on the photo.
+      const personCandidate = raw => /^사람일 수 있음(?:\s|$)/.test(raw || '');
+      function readableAlert(raw) {
+        if (personCandidate(raw)) return '';
+        const found = /^SURVIVOR_DETECTED\|Confidence:([\d.]+)/.exec(raw || '');
+        return found ? `사람 발견 (신뢰도 ${Math.round(Number(found[1]) * 100)} %)` : raw;
       }
 
       function formatBytes(n) {
@@ -899,11 +987,27 @@
 
       function translateSemanticLabel(clsName) {
         const s = String(clsName || '').toLowerCase();
-        if (s === 'person') return '생존자';
+        if (s === 'person') return '사람';
         if (s === 'gas_hazard') return '가스';
         if (s === 'audio_distress') return '구조음';
-        if (s === 'low_obstacle') return '저상장애물';
+        if (s === 'low_obstacle') return '낮은 장애물';
         return String(clsName || '객체');
+      }
+
+      // The control PC's map keeps the place of a person for good. That must not look like somebody who is there now.
+      const isMemory = (o) => o.class_name === 'person' && o.seen_s > 5;
+      const howLong = (s) => (s < 60 ? `${s}초` : `${Math.floor(s / 60)}분`);
+      function objectLabel(o) {
+        const name = o.word || translateSemanticLabel(o.class_name);      // the V100 server sends its own word
+        return isMemory(o) ? `${name} 본 곳 · ${howLong(o.seen_s)} 전` : name + highText(o);
+      }
+      // What is lower than the LiDAR's beam (18 cm) the robot itself does not see: yellow, and with its height
+      const highText = (o) => (o.low && Number.isFinite(o.height_m) ? ` · 높이 ${Math.round(o.height_m * 100)} cm` : '');
+      const farText = (d) => ` · 거리 ${fixed(d, 1)} m`;
+      // The place of a thing is where it is nearest to the robot; `side`: the middle of that side lies so far to the left
+      function middleOf(o) {
+        const back = (o.size?.[0] || 0) / 2, side = o.side || 0, yaw = o.yaw || 0;
+        return { x: o.x + Math.cos(yaw) * back - Math.sin(yaw) * side, y: o.y + Math.sin(yaw) * back + Math.cos(yaw) * side };
       }
 
       function pushLog(msg, tone = 'zinc') {
@@ -925,7 +1029,8 @@
       // =========================================================================
       // Hold-to-Move 수동 조종 + H 하트비트 전환
       // =========================================================================
-      const activeDirs = new Set();
+      const held = new Map();         // what is held down ('KeyW', 'pointer 3') -> its direction
+      const activeDirs = new Set();   // the directions in held
       let teleopTimer = null;
       let heartbeatEnabled = true;
       let heartbeatPending = false;
@@ -1006,6 +1111,150 @@
         }
       }
 
+      // Pictures come over WebSockets: the browser has six HTTP connections for all tabs of this page together, and
+      // streams that never end would take them all. The stop command would then wait.
+      const pictureLine = path => new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`);
+      let yoloLine = null;
+      function openYolo() {
+        const line = yoloLine = pictureLine('/video/yolo');
+        let about = '{}';                         // the text just before a picture says what to draw over it
+        line.onmessage = ({ data }) => {
+          if (line !== yoloLine) return;
+          if (typeof data === 'string') about = data;
+          else showYolo(URL.createObjectURL(data), about);
+        };
+        line.onclose = () => { if (line === yoloLine) setTimeout(() => { if (line === yoloLine) openYolo(); }, 2000); };
+      }
+      function closeYolo() {
+        const line = yoloLine;
+        yoloLine = null;
+        line?.close();
+        showYolo(null);
+        yoloCame = null;
+      }
+      // A photo that stands still must not pass for the present: its people and distances go, and the page says so
+      let yoloCame = null;
+      const cameraTimes = [];
+      function countPhoto(now) {
+        if (yoloCame === null || now - yoloCame > 1000) cameraTimes.length = 0;
+        cameraTimes.push(now);
+        while (now - cameraTimes[0] > 3000) cameraTimes.shift();
+        const elapsed = now - cameraTimes[0];
+        // Successful image loads in this tab. The server reports new detections separately.
+        dom.cameraFps.textContent = elapsed < 500 ? '영상 —' :
+          `영상 ${fixed(1000 * (cameraTimes.length - 1) / elapsed, 1)} FPS`;
+      }
+      function checkYolo() {
+        const image = liveData?.topics?.['/detection/image'], own = !liveData?.yolo_by?.length;       // the control PC repeats its last one
+        const quiet = Math.max(yoloCame === null ? 0 : performance.now() - yoloCame, own && image?.online ? image.age_s * 1000 : 0);
+        const stopped = yoloCame !== null && quiet > 1000, feed = dom.yoloImg.parentElement;
+        if (stopped || yoloCame === null) dom.cameraFps.textContent = '영상 —';
+        if (stopped) dom.feedStopped.textContent = `카메라 멈춤 · ${Math.round(quiet / 1000)}초 전 사진`;
+        if (stopped && !feed.classList.contains('stopped')) drawBoxes('{}');
+        feed.classList.toggle('stopped', stopped);
+      }
+      function showYolo(url, about = '{}') {
+        const old = dom.yoloImg.getAttribute('src');
+        dom.yoloImg.onload = () => { countPhoto(performance.now()); yoloCame = performance.now(); drawBoxes(about); };
+        if (url) dom.yoloImg.src = url;
+        else {
+          dom.yoloImg.removeAttribute('src');
+          drawBoxes('{}');
+        }
+        if (old) URL.revokeObjectURL(old);
+      }
+      // Camera boxes have no track ID. Match same-class neighbours one-to-one, nearest first,
+      // so changes in detector confidence cannot swap the captions of two nearby objects.
+      let cameraTracks = [], nextTrack = 0, lastOverlay = '';
+      function matchBoxes(boxes, previous) {
+        const pairs = [], matches = [], used = new Set();
+        boxes.forEach(({ name, box: [l, t, r, b] }, i) => {
+          for (const track of previous) {
+            if (track.name !== name) continue;
+            const [x, y, right, bottom] = track.box;
+            const dx = Math.max(Math.abs(l - x), Math.abs(r - right)) / Math.max(12, right - x);
+            const dy = Math.max(Math.abs(t - y), Math.abs(b - bottom)) / Math.max(12, bottom - y);
+            const delta = Math.hypot(dx, dy);
+            if (delta < 0.65) pairs.push({ i, track, delta });
+          }
+        });
+        for (const { i, track } of pairs.sort((a, b) => a.delta - b.delta)) {
+          if (!matches[i] && !used.has(track)) {
+            matches[i] = track;
+            used.add(track);
+          }
+        }
+        return matches;
+      }
+
+      function drawBoxes(about) {
+        if (about === lastOverlay) return;                     // several photos can share the same detections
+        const svg = dom.yoloBoxes, { size, boxes = [] } = JSON.parse(about);
+        lastOverlay = about;
+        if (!size || !boxes.length) {
+          cameraTracks = [];
+          svg.replaceChildren();
+          return;
+        }
+        const [width, height] = size, view = `0 0 ${width} ${height}`;
+        const matches = matchBoxes(boxes, svg.getAttribute('viewBox') === view ? cameraTracks : []);
+        svg.setAttribute('viewBox', view);
+        const make = (kind, values) => {
+          const el = document.createElementNS(svg.namespaceURI, kind);
+          for (const [key, value] of Object.entries(values)) el.setAttribute(key, value);
+          return el;
+        };
+        cameraTracks = boxes.map(({ name, word, box, distance_m, low, height_m }, i) => {
+          const old = matches[i];
+          if (old) {
+            // Ignore a few pixels of wobble, follow small changes gently and snap to real motion.
+            const shift = Math.max(...box.map((p, k) => Math.abs(p - old.box[k]))) * 480 / width;
+            const gain = shift <= 3 ? 0 : Math.min(1, 0.2 + shift / 24);
+            if (gain < 1) box = box.map((p, k) => old.box[k] + gain * (p - old.box[k]));
+          }
+          // Hysteresis around the displayed tenth of a metre. Never retain a missing distance.
+          let distance = Number.isFinite(distance_m) ? Number(distance_m.toFixed(1)) : null;
+          if (distance !== null && old?.distance != null && Math.abs(distance_m - old.distance) < 0.08) distance = old.distance;
+          const [x, y, right, bottom] = box;
+          const group = make('g', { style: `--box: ${name === 'person' ? '#ff783c' : low ? '#ffcd28' : '#46c8ff'}` });
+          const rect = make('rect', { x, y, width: right - x, height: bottom - y, rx: 4 });
+          if (name === 'person' && word.endsWith('?')) rect.setAttribute('stroke-dasharray', '8 5');
+          const text = make('text', { x: 0, y: 0 });
+          text.textContent = word + highText({ low, height_m }) + (distance === null ? '' : farText(distance));
+          group.append(rect, text);
+          return { id: old?.id ?? nextTrack++, name, box, distance, offset: old?.offset, group, text };
+        });
+        svg.replaceChildren(...cameraTracks.map(t => t.group));
+        // Read all metrics before changing any positions. Reserve 3 px of outline on either side.
+        const ordered = cameraTracks.map(track => ({ track, bounds: track.text.getBBox() }));
+        const priority = t => t.name === 'person' ? 0 : 1;
+        ordered.sort((a, b) => priority(a.track) - priority(b.track) || a.track.id - b.track.id);
+        const taken = [], pad = 4;
+        for (const { track, bounds } of ordered) {
+          const { text, box: [x, y, right] } = track;
+          const w = Math.min(bounds.width, width - pad * 2), h = bounds.height;
+          const left = Math.max(pad, Math.min((x + right - w) / 2, width - pad - w));
+          const limit = top => Math.max(pad, Math.min(top, height - pad - h));
+          const preferred = limit(y - h - 8);
+          const free = top => top >= pad && top + h <= height - pad && !taken.some(t =>
+            left < t.right + 8 && t.left < left + w + 8 && top < t.bottom + 8 && t.top < top + h + 8);
+          let top = track.offset == null ? preferred : limit(y + track.offset);
+          if (!free(top)) {
+            const rows = [preferred, ...taken.flatMap(t => [t.top - h - 8, t.bottom + 8])];
+            top = rows.sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred)).find(free);
+          }
+          if (top === undefined) { text.remove(); continue; }    // keep every rectangle when captions cannot all fit
+          if (bounds.width > w) {
+            text.setAttribute('textLength', w);
+            text.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+          }
+          text.setAttribute('x', left - bounds.x);
+          text.setAttribute('y', top - bounds.y);
+          track.offset = top - y;
+          taken.push({ left, right: left + w, top, bottom: top + h });
+        }
+      }
+
       function authHeaders() {
         const headers = { 'Content-Type': 'application/json' };
         const token = readAuthToken();
@@ -1018,32 +1267,84 @@
         pushLog('401 Unauthorized: X-Auth-Token이 필요합니다. 토큰 입력 또는 ?token= 쿼리를 확인하세요.', 'rose');
       }
 
+      // Commands leave over several connections and may overtake each other: the node drops a movement older than the
+      // newest command of this page.
+      const pageId = Math.random().toString(36).slice(2);
+      let teleopSeq = 0;
+      // Each command also says when the key was held, by the clock of the control PC: what a pause of the network has kept
+      // back for too long must not start the robot again. Of the last states the one that was fastest here tells the clock best
+      let clocks = [], refusedSaid = {}, heldSince;
+      function noteClock(seconds) {
+        if (!Number.isFinite(seconds)) return;
+        clocks.push(seconds - performance.now() / 1000);
+        if (clocks.length > 50) clocks.shift();
+      }
+      const clockNow = () => (clocks.length ? Math.round((Math.max(...clocks) * 1000 + performance.now())) / 1000 : undefined);
+      function refused(why) {
+        if (why === 'stopped') releaseDirections();        // someone else has stopped the robot: the key must be pressed anew
+        if (performance.now() - refusedSaid[why] < 3000) return;
+        refusedSaid[why] = performance.now();
+        pushLog(why === 'stopped' ? '다른 화면에서 로봇을 정지시켰다. 움직이려면 키를 다시 눌러야 한다.' : '통신이 늦어 이동 명령을 버렸다.', 'amber');
+      }
       function sendTeleop(v, w) {
         if (!isHttpServed) return;
+        // keepalive: the last command (stop) still leaves when the page is being closed
         fetch('/api/teleop', {
-          method: 'POST',
+          method: 'POST', keepalive: v === 0 && w === 0,
           headers: authHeaders(),
-          body: JSON.stringify({ v, w })
-        }).then((res) => { if (res && res.status === 401) handleUnauthorized(); }).catch(() => {});
+          body: JSON.stringify({ v, w, page: pageId, seq: ++teleopSeq, at: clockNow(), since: heldSince })
+        }).then((res) => {
+          noteClock(Number(res.headers.get('X-Clock') || NaN));       // a state that comes late does not make commands late
+          if (res.status === 401) handleUnauthorized();
+          else if (res.status === 409) refused(res.headers.get('X-Why'));
+        }).catch(() => {});
+      }
+
+      // When the page was too busy to listen, a key may have been let go long since: such a press does not move the robot
+      const longAgo = (e) => performance.now() - e.timeStamp > 300;
+      // Stop drops every held direction. A key that is still down does nothing until it is pressed again.
+      function press(source, dir) {
+        if (dir === 'stop') dropDirections();
+        else if (activeDirs.has('stop') || dom.dpad[dir].disabled || !panelIsOpen('drive')) return;
+        if (held.get(source) === dir) return;
+        held.set(source, dir);
+        heldChanged();
+      }
+      function release(source) { if (held.delete(source)) heldChanged(); }
+      function dropDirections() { for (const [source, dir] of held) if (dir !== 'stop') held.delete(source); }
+      function releaseDirections() {              // a stop that is held stays held
+        const before = held.size;
+        dropDirections();
+        if (held.size !== before) heldChanged();
+      }
+      function releaseAll() { if (held.size > 0) { held.clear(); heldChanged(); } }
+      function heldChanged() {
+        activeDirs.clear();
+        for (const dir of held.values()) activeDirs.add(dir);
+        syncTeleopUI();
       }
 
       function syncTeleopUI() {
         Object.entries(dom.dpad).forEach(([k, el]) => el.classList.toggle('pressed', activeDirs.has(k)));
+        dom.btnStop.classList.toggle('pressed', activeDirs.has('stop'));
         const cmd = currentTeleopCmd();
         if (activeDirs.size > 0 && !activeDirs.has('stop')) {
           dom.teleopBadge.textContent = `입력 v=${cmd.v.toFixed(2)} w=${cmd.w.toFixed(1)}`;
           dom.teleopBadge.className = 'mono text-[10px] px-2 py-0.5 rounded bg-blue-600/25 border border-blue-500/40 text-blue-300';
           if (!teleopTimer) {
+            heldSince = clockNow();
             sendTeleop(cmd.v, cmd.w);
+            let last = performance.now();
             teleopTimer = setInterval(() => {
-              const c = currentTeleopCmd();
-              sendTeleop(c.v, c.w);
+              const pause = performance.now() - last, c = currentTeleopCmd();
+              last += pause;
+              if (pause < 300) sendTeleop(c.v, c.w);         // else first hear whether the key is still down
             }, 80);
           }
         } else {
           if (teleopTimer) { clearInterval(teleopTimer); teleopTimer = null; }
           sendTeleop(0.0, 0.0);
-          setTimeout(() => { if (activeDirs.size === 0) sendTeleop(0.0, 0.0); }, 40);
+          setTimeout(() => { if (!teleopTimer) sendTeleop(0.0, 0.0); }, 40);
           dom.teleopBadge.textContent = activeDirs.has('stop') ? '긴급 정지' : '대기 중';
           dom.teleopBadge.className = activeDirs.has('stop')
             ? 'mono text-[10px] px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300'
@@ -1051,50 +1352,131 @@
         }
       }
 
-      Object.entries(dom.dpad).forEach(([dir, el]) => {
-        const down = (e) => {
+      [...Object.entries(dom.dpad), ['stop', dom.btnStop]].forEach(([dir, el]) => {
+        el.addEventListener('pointerdown', (e) => {
           e.preventDefault();
-          if (el.disabled) return;
-          if (el.setPointerCapture && e.pointerId !== undefined) {
-            try { el.setPointerCapture(e.pointerId); } catch (_) {}
-          }
-          activeDirs.add(dir);
-          syncTeleopUI();
-        };
-        const up = (e) => { e.preventDefault(); if (activeDirs.delete(dir)) syncTeleopUI(); };
-        el.addEventListener('pointerdown', down);
-        el.addEventListener('pointerup', up);
-        el.addEventListener('pointercancel', up);
-        el.addEventListener('lostpointercapture', up);
+          let caught = true;
+          try { el.setPointerCapture(e.pointerId); } catch (_) { caught = false; }
+          // Without the capture nobody tells when the finger lets go outside this window: do not start to move then
+          if (dir === 'stop' || (caught && !longAgo(e))) press(`pointer ${e.pointerId}`, dir);
+        });
+        el.addEventListener('lostpointercapture', (e) => release(`pointer ${e.pointerId}`));
         el.addEventListener('contextmenu', (e) => e.preventDefault());
+        // Enter on a focused button gives only a click
+        if (dir === 'stop') el.addEventListener('click', () => { press('click', 'stop'); release('click'); });
       });
+      for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, (e) => release(`pointer ${e.pointerId}`), true);
 
       const keyMap = {
         ArrowUp: 'up', KeyW: 'up',
         ArrowDown: 'down', KeyS: 'down',
         ArrowLeft: 'left', KeyA: 'left',
-        ArrowRight: 'right', KeyD: 'right',
-        Space: 'stop'
+        ArrowRight: 'right', KeyD: 'right'
       };
+      // Capture phase: SPACE stops the robot whatever has the focus, and never clicks a focused button or slider.
       window.addEventListener('keydown', (e) => {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-        if (e.repeat) return;
-        if (e.code === 'KeyH') { e.preventDefault(); toggleBlackoutH(); return; }
-        const dir = keyMap[e.code];
-        if (!dir || dom.dpad[dir].disabled) return;
+        if (e.code !== 'Space') return;
         e.preventDefault();
-        if (!activeDirs.has(dir)) { activeDirs.add(dir); syncTeleopUI(); }
-      });
+        e.stopPropagation();
+        if (!e.repeat) press('Space', 'stop');
+      }, true);
       window.addEventListener('keyup', (e) => {
-        const dir = keyMap[e.code];
-        if (!dir || !activeDirs.delete(dir)) return;
+        if (e.code !== 'Space') return;
         e.preventDefault();
-        syncTeleopUI();
+        e.stopPropagation();
+        release('Space');
+      }, true);
+      window.addEventListener('keydown', (e) => {
+        const el = e.target;
+        if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || !panelIsOpen('drive')) return;
+        if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && (el.type !== 'range' || e.code.startsWith('Arrow')))) return;
+        if (e.code === 'KeyH') { e.preventDefault(); toggleBlackoutH(); return; }
+        if (!keyMap[e.code]) return;
+        e.preventDefault();
+        if (!longAgo(e)) press(e.code, keyMap[e.code]);
       });
-      function releaseDirections() {
-        if (activeDirs.size > 0) { activeDirs.clear(); syncTeleopUI(); }
+      window.addEventListener('keyup', (e) => release(e.code));
+      // From here on the page may not hear when a key is let go
+      window.addEventListener('blur', releaseAll);
+      window.addEventListener('pagehide', releaseAll);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+      window.addEventListener('contextmenu', (e) => { if (!e.defaultPrevented) releaseAll(); });
+
+      // =========================================================================
+      // 지도 위에 띄우는 창
+      // =========================================================================
+      const panelOf = (id) => document.getElementById(`panel-${id}`);
+      const panelIsOpen = (id) => !panelOf(id).classList.contains('hidden');
+      let topPanel = 10;
+      function raisePanel(id) { panelOf(id).style.zIndex = String(++topPanel); }
+      function setPanel(id, open) {
+        releaseDirections();
+        panelOf(id).classList.toggle('hidden', !open);
+        document.querySelector(`[data-panel="${id}"]`)?.classList.toggle('active', open);
+        if (open) raisePanel(id);
       }
-      window.addEventListener('blur', releaseDirections);
+      document.querySelectorAll('[data-panel]').forEach((btn) => btn.addEventListener('click', () => {
+        setPanel(btn.dataset.panel, !panelIsOpen(btn.dataset.panel));
+      }));
+      document.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', () => setPanel(btn.dataset.close, false)));
+
+      function movePanel(el, left, top) {
+        const stage = el.parentElement;
+        el.style.left = `${Math.max(0, Math.min(stage.clientWidth - el.offsetWidth, left))}px`;
+        el.style.top = `${Math.max(0, Math.min(stage.clientHeight - el.offsetHeight, top))}px`;
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.style.transform = 'none';
+      }
+      document.querySelectorAll('.panel').forEach((el) => {
+        const id = el.id.slice('panel-'.length), head = el.querySelector('.panel-head');
+        let grip = null;
+        el.addEventListener('pointerdown', () => raisePanel(id));
+        head.addEventListener('pointerdown', (e) => {
+          if (e.target.closest('button') || window.matchMedia('(max-width: 899px)').matches) return;
+          const box = el.getBoundingClientRect(), stage = el.parentElement.getBoundingClientRect();
+          grip = { x: e.clientX - box.left + stage.left, y: e.clientY - box.top + stage.top };
+          head.setPointerCapture(e.pointerId);
+        });
+        head.addEventListener('pointermove', (e) => { if (grip) movePanel(el, e.clientX - grip.x, e.clientY - grip.y); });
+        for (const type of ['pointerup', 'pointercancel']) head.addEventListener(type, () => { grip = null; });
+      });
+      window.addEventListener('resize', () => document.querySelectorAll('.panel:not(.hidden)').forEach((el) => {
+        if (el.style.left) movePanel(el, parseFloat(el.style.left), parseFloat(el.style.top));
+      }));
+      // The camera window: dragged to any size, or side by side with the map. The browser remembers both.
+      const stage = dom.visionCard.parentElement;
+      function remember(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
+      function setCameraWidth(width) {
+        const px = Math.round(Math.max(190, Math.min(stage.clientWidth * 0.6, width)));
+        stage.style.setProperty('--camera', `${px}px`);
+        remember('phase4HudCamera', px);
+      }                                           // (a small window keeps the camera small by itself, see --card)
+      function setBeside(on) {
+        stage.classList.toggle('beside', on);
+        dom.btnCameraSize.classList.toggle('active', on);
+        dom.btnCameraSize.setAttribute('aria-pressed', String(on));
+        dom.btnCameraSize.textContent = on ? '작은 창으로' : '나란히';
+        remember('phase4HudBeside', on ? 'on' : 'off');
+      }
+      dom.btnCameraSize.addEventListener('click', () => setBeside(!stage.classList.contains('beside')));
+      let pull = null;
+      dom.cameraGrip.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        pull = { x: e.clientX, y: e.clientY, width: dom.visionCard.offsetWidth };
+        dom.cameraGrip.setPointerCapture(e.pointerId);
+      });
+      dom.cameraGrip.addEventListener('pointermove', (e) => {
+        if (!pull) return;
+        const left = pull.x - e.clientX, down = (e.clientY - pull.y) * 0.75;
+        setCameraWidth(pull.width + (Math.abs(left) > Math.abs(down) ? left : down));
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) dom.cameraGrip.addEventListener(type, () => { pull = null; });
+      try {
+        const width = Number(localStorage.getItem('phase4HudCamera'));
+        if (width) stage.style.setProperty('--camera', `${width}px`);
+        setBeside(localStorage.getItem('phase4HudBeside') === 'on');
+      } catch (_) {}
 
       dom.speedV.addEventListener('input', () => { dom.speedVLbl.textContent = `${parseFloat(dom.speedV.value).toFixed(2)} m/s`; });
       dom.speedW.addEventListener('input', () => { dom.speedWLbl.textContent = `${parseFloat(dom.speedW.value).toFixed(1)} rad/s`; });
@@ -1152,7 +1534,7 @@
         sim.gateCamDropMsgs = 0;
         sim.onboardFrames = 0;
         sim.semanticObjects = [
-          { marker_id: 1, class_name: 'low_obstacle', x: 6.4, y: 0.72, radius: 0.24, channel: 1, conf: 0.86, low_confidence: false, source: 'host' },
+          { marker_id: 1, class_name: 'low_obstacle', x: 6.4, y: 0.72, radius: 0.24, channel: 1, conf: 0.86, low_confidence: false, source: 'host', low: true, height_m: 0.06 },
           { marker_id: 90001, class_name: 'person', x: 3.8, y: -0.95, radius: 0.50, channel: 2, conf: 0.91, low_confidence: false, source: 'onboard' }
         ];
       }
@@ -1271,25 +1653,442 @@
         return { w: rect.width, h: rect.height };
       }
 
-      // Live /map OccupancyGrid PNG cache
-      let slamMapImg = null;
-      let slamMapMeta = null;
-      let pendingMap = null;
-      function syncSlamMapImage(meta) {
-        if (!isHttpServed || !meta?.rev || pendingMap || meta.rev === slamMapMeta?.rev) return;
+      // =========================================================================
+      // 지도 · 바닥 사진 · 사진 핀 · 물체 모양 받아 오기
+      // =========================================================================
+      const loadImage = (src) => new Promise((resolve, reject) => {
         const img = new Image();
-        pendingMap = img;
-        img.onload = () => {
-          if (pendingMap !== img) return;
-          pendingMap = null;
-          slamMapImg = img;
-          slamMapMeta = meta;
+        const late = setTimeout(() => { reject(new Error(`${src}: 4 s`)); img.src = ''; }, 4000);
+        img.onload = () => { clearTimeout(late); resolve(img); };
+        img.onerror = () => { clearTimeout(late); reject(new Error(src)); };
+        img.src = src;
+      });
+      async function getBody(url, kind) {
+        const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+        if (res.status !== 200) throw new Error(`${url}: HTTP ${res.status}`);
+        return res[kind]();
+      }
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      let slamMapImg = null, slamMapMeta = null, slamWalls = [];
+      let session = 0;                // raised at every disconnection: answers for the old connection are thrown away
+      const busy = { map: false, tiles: 0, shape: false, relief: false };
+      const tiles = new Map();        // 'i_j' -> { rev, x, y, size, img, at }
+      let shape = null, shapeCam = null, triedShape = 0, newestShape = null;
+      const relief = new Map();       // the standing things passed earlier, in blocks of 1 m: key -> { rev, x, y, data }
+      let reliefNow = new Map();      // the blocks that the PC names now
+
+      // The picture, the walls and the place of the map change together: a half-new map would show walls in the wrong place
+      async function syncSlamMapImage(meta) {
+        if (!isHttpServed || !meta?.rev || busy.map || meta.rev === slamMapMeta?.rev) return;
+        const mine = session;
+        busy.map = true;
+        try {
+          const [img, walls] = await Promise.all([loadImage(`/api/map.png?rev=${meta.rev}`), getBody(`/api/walls.json?rev=${meta.rev}`, 'json')]);
+          if (mine !== session) return;
+          slamMapImg = img; slamMapMeta = meta; slamWalls = walls;
+          view3d?.setMap(meta, img);
+          view3d?.setWalls(walls);
+        } catch (_) {
+          await pause(1000);          // tried again with a later snapshot
+        } finally {
+          if (mine === session) busy.map = false;
+        }
+      }
+
+      let nextHidden = 0;
+      function syncTiles(floor) {
+        const wanted = new Set((floor?.tiles || []).map(([i, j]) => `${i}_${j}`));
+        for (const key of tiles.keys()) if (!wanted.has(key)) tiles.delete(key);
+        view3d?.keepTiles(wanted);
+        for (const [i, j, rev] of floor?.tiles || []) {
+          const key = `${i}_${j}`, have = tiles.get(key);
+          if (busy.tiles >= 2) return;
+          if (have && (have.rev === rev || performance.now() - have.at < 700)) continue;
+          const tile = { ...have, x: i * floor.tile_m, y: j * floor.tile_m, size: floor.tile_m, at: performance.now() + 1e7 };
+          const mine = session;
+          tiles.set(key, tile);
+          busy.tiles += 1;
+          loadImage(`/api/floor/${key}.webp?rev=${rev}`).then((img) => {
+            if (mine !== session || tiles.get(key) !== tile) return;
+            Object.assign(tile, { img, rev });
+            view3d?.setTile(key, tile.x, tile.y, tile.size, img);
+          }).catch(() => {}).finally(() => { tile.at = performance.now(); if (mine === session) busy.tiles -= 1; });
+        }
+      }
+
+      async function syncShape(info) {
+        newestShape = info || null;
+        if (!info) { shape = null; return; }
+        if (!behind || !view3d?.ok || busy.shape || info.rev === triedShape) return;
+        const mine = session, seenAt = performance.now() - info.age_s * 1000;
+        busy.shape = true;
+        triedShape = info.rev;
+        try {
+          if (!shapeCam?.rows) shapeCam = await getBody('/api/camera.json', 'json');
+          const [depth, img] = await Promise.all([getBody(`/api/shape.bin?rev=${info.rev}`, 'arrayBuffer'), loadImage(`/api/shape.jpg?rev=${info.rev}`)]);
+          if (mine !== session || newestShape?.map !== info.map) return;    // placed in a map that has been replaced
+          shape = { pose: info.pose, depth: new Uint16Array(depth), img, at: seenAt };
+          view3d?.setShape(shapeCam, shape.pose, shape.depth, shape.img);
+        } catch (_) {
+          // A newer picture has already replaced this one; the next snapshot names it.
+        } finally {
+          if (mine === session) busy.shape = false;
+        }
+      }
+
+      // One download after the other: first what is new, the nearest first, then what was loaded longest ago
+      async function syncRelief(now) {
+        reliefNow = new Map((now?.blocks || []).map(([i, j, rev]) => [`${i}_${j}`, { i, j, rev }]));
+        for (const key of relief.keys()) if (!reliefNow.has(key)) relief.delete(key);
+        view3d?.keepRelief(reliefNow);
+        if (!behind || !view3d?.ok || busy.relief) return;
+        const mine = session, size = now?.block_m;
+        busy.relief = true;
+        try {
+          for (let n = 0; n < 3; n++) {
+            const order = [...relief.keys()];
+            const far = ({ i, j }) => (live ? Math.hypot((i + 0.5) * size - live.robot.x, (j + 0.5) * size - live.robot.y) : 0);
+            const [next] = [...reliefNow].filter(([key, b]) => relief.get(key)?.rev !== b.rev)
+              .sort(([a, p], [b, q]) => order.indexOf(a) - order.indexOf(b) || far(p) - far(q));
+            if (!next) break;
+            const [key, { i, j, rev }] = next, data = await getBody(`/api/relief/${key}.bin?rev=${rev}`, 'arrayBuffer');
+            if (mine !== session) return;
+            if (!reliefNow.has(key)) continue;
+            relief.delete(key); relief.set(key, { rev, x: i * size, y: j * size, data });
+            view3d?.setRelief(key, i * size, j * size, data);
+          }
+        } catch (_) {
+          // It has gone meanwhile; the next snapshot says so.
+        } finally {
+          if (mine === session) busy.relief = false;
+        }
+      }
+
+      function forgetPictures() {
+        session += 1;
+        slamMapImg = null; slamMapMeta = null; slamWalls = [];
+        Object.assign(busy, { map: false, tiles: 0, shape: false, relief: false });
+        tiles.clear();
+        shape = null; shapeCam = null; triedShape = 0; newestShape = null;
+        live = null;
+        view3d?.setMap(null, null); view3d?.setWalls([]); view3d?.keepTiles(new Set()); view3d?.keepRelief(new Map());
+        relief.clear(); reliefNow = new Map();
+      }
+
+      // =========================================================================
+      // 보는 방법: 로봇 뒤에서(입체) / 위에서(평면)
+      // =========================================================================
+      let view3d = null, view3dCanvas = document.getElementById('view3d-canvas');
+      let behind = false, zoomTop = 1;
+      function setBehind(on) {
+        if (on && !view3d?.ok) {
+          // A canvas whose WebGL was lost cannot be used again: put a new one in its place
+          const fresh = view3dCanvas.cloneNode();
+          view3dCanvas.replaceWith(fresh);
+          view3dCanvas = fresh;
+          try {
+            view3d = window.createView3D ? window.createView3D(fresh) : null;
+          } catch (err) {               // the rest of the page, the stop button first of all, must go on
+            console.error('입체 화면:', err);
+            view3d = null;
+          }
+          if (view3d) {
+            view3d.setMap(slamMapMeta, slamMapImg);
+            view3d.setWalls(slamWalls);
+            for (const [key, t] of tiles) if (t.img) view3d.setTile(key, t.x, t.y, t.size, t.img);
+            if (shape) view3d.setShape(shapeCam, shape.pose, shape.depth, shape.img);
+            for (const [key, b] of relief) view3d.setRelief(key, b.x, b.y, b.data);
+          } else {
+            pushLog('이 브라우저에서는 입체 화면(WebGL)을 쓸 수 없어 위에서 본 지도로 보여 준다.', 'amber');
+          }
+        }
+        behind = Boolean(on && (view3d?.ok || (drive.offered && drive.wanted)));
+        dom.btnView.textContent = behind ? '위에서 보기' : '뒤에서 보기';
+        dom.btnFollow.classList.toggle('hidden', behind);
+      }
+      dom.btnView.addEventListener('click', () => {
+        setBehind(!behind);
+        try { localStorage.setItem('phase4HudView', behind ? 'behind' : 'top'); } catch (_) {}
+      });
+      dom.btnResetView.addEventListener('click', () => { zoomTop = 1; view3d?.resetViewer(); drive.look(null); });
+
+      // =========================================================================
+      // AI 화면: V100 서버가 로봇의 사진으로 만든 뒤에서 보는 화면 (#129). 끄거나 서버가 답하지 않으면 3D 구조 화면
+      // =========================================================================
+      const drive = {
+        wanted: true, line: null, retry: 0, came: -Infinity, next: null, busy: false,
+        eye: { turn: 0, tilt: 0.36, dist: 1.5, wide: 0 }, sending: false, dirty: false, pending: 0, aspect: 0,
+        get offered() { return Boolean(liveMode && liveData?.drive_view); },
+        get shown() {                                 // a picture that stands still must not pass for the present
+          return Boolean(behind && this.line) && performance.now() - this.came < 1500 && !(liveData?.drive_view?.photo_age_s > 5);
+        },
+        sync() {
+          dom.btnResetAi.classList.toggle('hidden', !this.offered);
+          const state = liveData?.drive_view?.state;
+          dom.btnDrive.classList.toggle('hidden', !this.offered);
+          const selected = behind && this.wanted;
+          dom.btnDrive.classList.toggle('active', selected);
+          if (dom.btnDrive.getAttribute('aria-pressed') !== String(selected)) dom.btnDrive.setAttribute('aria-pressed', String(selected));
+          const label = !behind ? 'AI 화면 그리기' : !this.wanted ? 'AI 화면 꺼짐' : this.shown ? 'AI 화면 켜짐'
+            : state === 'ok' || state === 'waiting' ? 'AI 화면 기다리는 중' : 'AI 화면: 서버 응답 없음';
+          if (dom.btnDrive.textContent !== label) dom.btnDrive.textContent = label;
+          if (!this.wanted || !this.offered || !behind || document.hidden) this.close();   // the server stops drawing
+          else if (!this.line && performance.now() > this.retry) this.open();
+          dom.driveView.classList.toggle('hidden', !this.shown);
+          const info = liveData?.drive_view, showFusion = this.shown && Number.isFinite(info?.lidar_points);
+          dom.fusionStrip.classList.toggle('hidden', !showFusion);
+          if (showFusion) {
+            const fresh = Number.isFinite(info.lidar_age_s) && info.lidar_age_s <= 0.7;
+            const history = info.lidar_points ? ' · 이전 ' + info.lidar_points + '점' : '';
+            const note = fresh ? '라이다 융합 · 누적 ' + info.lidar_points + '점'
+              : '카메라만 갱신' + history;
+            if (dom.fusionNote.textContent !== note) dom.fusionNote.textContent = note;
+            dom.fusionNote.classList.toggle('fresh', fresh);
+            const above = this.eye.tilt >= 1.35 && this.eye.dist >= 6;
+            dom.btnSurround.classList.toggle('active', above);
+            if (dom.btnSurround.getAttribute('aria-pressed') !== String(above)) {
+              dom.btnSurround.setAttribute('aria-pressed', String(above));
+              dom.btnSurround.textContent = above ? '주행 시점' : '360° 전체';
+            }
+          }
+          if (!this.line) return;
+          const wide = this.aspect = dom.view.clientWidth / Math.max(dom.view.clientHeight, 1);        // beside the camera it is narrow
+          if (wide > 0 && Math.abs(wide / this.eye.wide - 1) > 0.02) { this.eye.wide = wide; this.look({}); }
+        },
+        open() {
+          this.eye.wide = 0;                          // whoever is there now has not been told how wide the window is
+          const line = this.line = pictureLine('/video/drive');
+          line.onmessage = ({ data }) => { if (line === this.line) this.show(data); };
+          line.onclose = () => { if (line === this.line) { this.retry = performance.now() + 2000; this.close(); } };
+        },
+        close() {
+          const line = this.line;
+          this.line = this.next = null;
+          if (this.pending) cancelAnimationFrame(this.pending);
+          this.pending = 0;
+          this.dirty = false;
+          this.came = -Infinity;
+          line?.close();
+        },
+        async show(picture) {                         // only the newest one is unpacked
+          this.next = picture;
+          if (this.busy) return;
+          this.busy = true;
+          while (this.next) {
+            const line = this.line, view = dom.driveView, packed = this.next;
+            this.next = null;
+            try {
+              const bitmap = await createImageBitmap(packed);
+              if (line && line === this.line) {
+                if (view.width !== bitmap.width || view.height !== bitmap.height) Object.assign(view, { width: bitmap.width, height: bitmap.height });
+                // Another tab may have asked for a wider picture: then all of it is shown, and nothing is cut off at the sides
+                const fit = bitmap.width / bitmap.height > 1.05 * this.aspect ? 'contain' : 'cover';
+                if (view.style.objectFit !== fit) view.style.objectFit = fit;
+                view.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0);
+                this.came = performance.now();
+              }
+              bitmap.close();
+            } catch (_) { /* a broken picture: the next one is on its way */ }
+          }
+          this.busy = false;
+        },
+        look(change) {
+          const e = this.eye, turn = e.turn + (change?.turn || 0);
+          Object.assign(e, !change ? { turn: 0, tilt: 0.36, dist: 1.5 } : {
+            turn: Math.atan2(Math.sin(turn), Math.cos(turn)), tilt: Math.max(0.12, Math.min(1.5, e.tilt + (change.tilt || 0))),
+            dist: Math.max(0.7, Math.min(8, e.dist * (change.zoom || 1))),
+          });
+          if (!this.offered) return;
+          // Start an idle request immediately. Coalesce the rest while the frame or network is busy.
+          this.dirty = true;
+          if (!this.pending && this.line && !document.hidden) {
+            this.pending = requestAnimationFrame(() => {
+              this.pending = 0;
+              this.tell();
+            });
+            this.tell();
+          }
+        },
+        async tell() {
+          if (this.sending || !this.dirty || !this.line || document.hidden) return;
+          this.sending = true;
+          this.dirty = false;
+          try {
+            const res = await fetch('/api/drive_view', { method: 'POST', headers: authHeaders(), body: JSON.stringify(this.eye) });
+            if (res.status === 401 && dom.authStatusBadge.classList.contains('hidden')) handleUnauthorized();
+          } catch (_) {}
+          this.sending = false;
+          // If a paint deadline passed during this request, the next target is already due.
+          if (this.dirty && !this.pending) this.tell();
+        },
+      };
+      dom.btnSurround.addEventListener('click', () => {
+        if (dom.btnSurround.getAttribute('aria-pressed') === 'true') drive.look(null);
+        else {
+          Object.assign(drive.eye, { turn: 0, tilt: 1.5, dist: 7.8 });
+          drive.look({});
+        }
+        drive.sync();
+      });
+      document.addEventListener('visibilitychange', () => drive.sync());
+      async function resetScene(target, button) {
+        if (!liveMode || button.disabled) return;
+        const ai = target === 'ai';
+        if (!ai && !window.confirm('모든 화면에서 바닥 사진과 사진 핀을 지울까? 라이다 지도와 궤적은 유지되며 새 사진은 계속 쌓인다.')) return;
+        button.disabled = true;
+        try {
+          const res = await fetch('/api/reset_scene', {
+            method: 'POST', headers: authHeaders(), body: JSON.stringify({ target }), signal: AbortSignal.timeout(5000)
+          });
+          if (res.status === 401) { handleUnauthorized(); return; }
+          if (res.status !== 204) throw new Error(String(res.status));
+          if (ai) {
+            drive.close();
+            drive.retry = 0;
+            drive.sync();
+          } else {
+            tiles.clear();
+            view3d?.keepTiles(new Set());
+            setPanel('photo', false);
+            dom.photoImg.removeAttribute('src');
+            if (liveData?.scene) liveData.scene.pins = [];
+          }
+          pushLog(ai ? '새로 들어오는 영상으로 AI 장면을 다시 그립니다.' : '바닥 사진과 사진 핀을 지웠습니다.', 'zinc');
+        } catch (_) {
+          pushLog(button.textContent + ' 결과를 확인할 수 없습니다. 연결을 확인하세요.', 'rose');
+        } finally {
+          button.disabled = false;
+        }
+      }
+      dom.btnResetAi.addEventListener('click', () => resetScene('ai', dom.btnResetAi));
+      dom.btnResetPhotos.addEventListener('click', () => resetScene('photos', dom.btnResetPhotos));
+      dom.btnDrive.addEventListener('click', () => {
+        drive.wanted = !behind || !drive.wanted;
+        if (!behind) setBehind(true);
+        if (!drive.wanted && !view3d?.ok) setBehind(false);
+        try { localStorage.setItem('phase4HudView', behind ? 'behind' : 'top'); } catch (_) {}
+        try { localStorage.setItem('phase4HudDrive', drive.wanted ? 'on' : 'off'); } catch (_) {}
+        drive.sync();
+      });
+      try { drive.wanted = localStorage.getItem('phase4HudDrive') !== 'off'; } catch (_) {}
+      dom.view.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const factor = Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * 0.002);
+        if (drive.shown) drive.look({ zoom: factor });
+        else if (behind) view3d?.zoom(factor);
+        else zoomTop = Math.max(0.15, Math.min(3, zoomTop * factor));
+      }, { passive: false });
+      let turning = null;
+      dom.view.addEventListener('pointerdown', (e) => {
+        if (turning || e.button !== 0 || e.target.closest('button, select, .toolbar')) return;    // one finger turns
+        turning = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        dom.view.setPointerCapture(e.pointerId);
+      });
+      dom.view.addEventListener('pointermove', (e) => {
+        if (turning?.id !== e.pointerId) return;
+        const turn = (turning.x - e.clientX) * 0.006, tilt = (e.clientY - turning.y) * 0.005;
+        if (drive.shown) drive.look({ turn, tilt });
+        else if (behind) view3d?.orbit(turn, tilt);
+        Object.assign(turning, { x: e.clientX, y: e.clientY });
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        dom.view.addEventListener(type, (e) => { if (turning?.id === e.pointerId) turning = null; });
+      }
+
+      // Robot, scan and objects arrive in the frame of the wheels (odom); the map, floor, pins and trail in the map's.
+      function inMap(m, p) {
+        if (!m) return p;
+        const c = Math.cos(m.yaw), sn = Math.sin(m.yaw);
+        const out = { ...p, x: m.x + c * p.x - sn * p.y, y: m.y + sn * p.x + c * p.y };
+        if (Number.isFinite(p.yaw)) out.yaw = p.yaw + m.yaw;
+        return out;
+      }
+
+      let live = null;                // the newest snapshot, everything in the map frame
+      let shown = null;               // the drawn robot: moves smoothly between two snapshots
+      function placeInMap(d) {
+        const m = d.map_from_odom;
+        live = d.pose_online ? {
+          robot: inMap(m, { x: d.robot.x, y: d.robot.y, yaw: d.robot.yaw }),
+          home: inMap(m, { x: 0, y: 0 }),
+          scan: d.topics?.['/scan']?.online ? (d.scan_pts || []).map((pt) => inMap(m, pt)) : [],
+          objects: (d.semantic_objects || []).filter((o) => Number.isFinite(o.x) && Number.isFinite(o.y)).map((o) => inMap(m, o)),
+          trail: (d.trail || []).filter((pt) => (Number(pt?.seq) || 0) > trailClearAfterSeq),
+        } : null;
+      }
+      function easeRobot(dt) {
+        const r = live.robot;
+        if (!shown || Math.hypot(r.x - shown.x, r.y - shown.y) > 0.5) shown = { ...r };
+        const k = 1 - Math.exp(-dt / 0.09), turn = Math.atan2(Math.sin(r.yaw - shown.yaw), Math.cos(r.yaw - shown.yaw));
+        shown = { x: shown.x + (r.x - shown.x) * k, y: shown.y + (r.y - shown.y) * k, yaw: shown.yaw + turn * k };
+      }
+
+      function drawBehind(dt) {
+        const age = shape ? (performance.now() - shape.at) / 1000 : Infinity;
+        const shapeFade = layers.photo ? Math.max(0, Math.min(1, (4 - age) / 1.5)) : 0;
+        const inPicture = (o) => {
+          const dx = o.x - shown.x, dy = o.y - shown.y, side = Math.atan2(dy, dx) - shown.yaw;
+          return shapeFade > 0 && Math.hypot(dx, dy) < 3 && Math.abs(Math.atan2(Math.sin(side), Math.cos(side))) < 0.42;
         };
-        img.onerror = () => {
-          // Retry on a later snapshot, at most once per second.
-          setTimeout(() => { if (pendingMap === img) pendingMap = null; }, 1000);
+        view3d.draw({
+          robot: shown, home: live.home, trail: layers.lane ? live.trail : [], scan: layers.lidar ? live.scan : [],
+          showWalls: layers.walls, showPhoto: layers.photo, shapeFade,
+          objects: !layers.semantic ? [] : live.objects.map((o) => {
+            return {
+              ...middleOf(o), yaw: o.yaw || 0, size: Number.isFinite(o.height_m) ? o.size && [...o.size, o.height_m] : null,
+              radius: Number(o.radius) || 0.22, unsure: Boolean(o.low_confidence),
+              colour: Number(o.channel) === 2 ? [0.97, 0.44, 0.44] : o.low ? [1, 0.8, 0.16] : [0.13, 0.83, 0.93],
+              body: inPicture(o) || isMemory(o) ? null : (o.class_name === 'person' ? 'person' : Number(o.channel) === 2 ? null : 'thing'),
+            };
+          }),
+        }, dt);
+      }
+
+      // Names and photo pins are ordinary page elements laid over the picture
+      const labels = new Map();
+      function placeLabels(project) {
+        const seen = new Set();
+        const put = (key, className, at, make) => {
+          if (!at || at[0] < -40 || at[1] < -20 || at[0] > dom.view.clientWidth + 40 || at[1] > dom.view.clientHeight + 20) return null;
+          let el = labels.get(key);
+          if (!el) { el = make(); labels.set(key, el); dom.viewLabels.append(el); }
+          seen.add(key);
+          el.className = className;
+          el.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px) translate(-50%, -50%)`;
+          return el;
         };
-        img.src = `/api/map.png?rev=${meta.rev}`;
+        const span = () => document.createElement('span');
+        if (project && live) {
+          if (behind) {
+            const home = put('home', 'tag home', project(live.home.x, live.home.y, 0.12), span);
+            if (home) home.textContent = '시작점';
+            if (layers.semantic) live.objects.forEach((o, i) => {
+              const person = o.class_name === 'person' && !isMemory(o);
+              const above = (o.low ? o.height_m : 0.28) + 0.08;
+              const el = put(`object-${o.marker_id ?? i}`, person ? 'tag person' : o.low ? 'tag low' : 'tag', project(o.x, o.y, above), span);
+              if (el) el.textContent = objectLabel(o) + (isMemory(o) ? '' : farText(Math.hypot(o.x - shown.x, o.y - shown.y)));
+            });
+          }
+          if (layers.photo) for (const pin of liveData?.scene?.pins || []) {
+            if (behind && Math.hypot(pin.x - shown.x, pin.y - shown.y) > 6) continue;
+            put(`pin-${pin.id}`, pin.person ? 'pin person' : 'pin', project(pin.x, pin.y, 0.02), () => {
+              const el = document.createElement('button');
+              el.type = 'button';
+              el.title = '여기서 찍은 사진 보기';
+              el.addEventListener('click', () => showPhoto(pin.id));
+              return el;
+            });
+          }
+        }
+        for (const [key, el] of labels) if (!seen.has(key)) { el.remove(); labels.delete(key); }
+      }
+      function showPhoto(id) {
+        const pin = (liveData?.scene?.pins || []).find((p) => p.id === id);
+        if (!pin) return;
+        dom.photoImg.src = `/api/pins/${id}.jpg`;
+        dom.photoText.textContent = `${howLong(pin.age_s)} 전에 찍음 · 위치 (${fixed(pin.x)}, ${fixed(pin.y)}) m${pin.person ? ' · 사람이 보인 사진' : ''}`;
+        setPanel('photo', true);
       }
 
       // Top-down TurtleBot3 Burger URDF renderer (/robot_description scaled)
@@ -1306,6 +2105,7 @@
         const wheelW = 0.018 * pxPerM;
         const scanR = 0.035 * pxPerM;
         const scanOffX = scanXM * pxPerM;
+        const mid = -0.032 * pxPerM;    // +X looks past the front axle; the caster trails behind
 
         ctx.save();
         ctx.translate(rx, ry);
@@ -1313,17 +2113,21 @@
 
         // 1. Subtle front camera FOV cone
         const fovLen = Math.max(42, L * 2.2);
-        const fovGrad = ctx.createLinearGradient(L * 0.45, 0, L * 0.45 + fovLen, 0);
+        const fovGrad = ctx.createLinearGradient(mid + L * 0.45, 0, mid + L * 0.45 + fovLen, 0);
         fovGrad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
         fovGrad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
         ctx.fillStyle = fovGrad;
         ctx.beginPath();
-        ctx.moveTo(L * 0.45, 0);
-        ctx.lineTo(L * 0.45 + fovLen, -fovLen * 0.42);
-        ctx.lineTo(L * 0.45 + fovLen, fovLen * 0.42);
+        ctx.moveTo(mid + L * 0.45, 0);
+        ctx.lineTo(mid + L * 0.45 + fovLen, -fovLen * 0.42);
+        ctx.lineTo(mid + L * 0.45 + fovLen, fovLen * 0.42);
         ctx.closePath();
         ctx.fill();
 
+        ctx.fillStyle = '#cbd5e1';
+        ctx.beginPath();
+        ctx.arc(-.087 * pxPerM, 0, .012 * pxPerM, 0, Math.PI * 2);
+        ctx.fill();
         // 2. Left & Right Drive Wheels (TB3 Burger rubber tires)
         ctx.fillStyle = '#09090b';
         ctx.strokeStyle = '#52525b';
@@ -1333,14 +2137,19 @@
           ctx.roundRect(-wheelL * 0.5, wy, wheelL, wheelW, 2.5);
           ctx.fill();
           ctx.stroke();
+          ctx.fillStyle = '#64748b';
+          for (let i = -3; i <= 3; i++) ctx.fillRect(i * wheelL / 8, wy + .5, Math.max(.65, wheelL / 32), wheelW - 1);
+          ctx.fillStyle = '#09090b';
         });
 
-        // 3. Waffle Plate Chassis (dark matte graphite + crisp bevel)
-        ctx.fillStyle = '#1f232b';
-        ctx.strokeStyle = '#a1a1aa';
+        // 3. Burger chassis (dark matte graphite + crisp bevel)
+        const deck = ctx.createLinearGradient(0, -W * .38, 0, W * .38);
+        deck.addColorStop(0, '#526174'); deck.addColorStop(1, '#1d2938');
+        ctx.fillStyle = deck;
+        ctx.strokeStyle = '#afc4da';
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.roundRect(-L * 0.5, -W * 0.44, L, W * 0.88, 4);
+        ctx.roundRect(mid - L * 0.5, -W * 0.38, L, W * 0.76, L * .18);
         ctx.fill();
         ctx.stroke();
 
@@ -1348,14 +2157,16 @@
         ctx.fillStyle = '#d97706';
         const sx = L * 0.34, sy = W * 0.30;
         [[-sx, -sy], [-sx, sy], [sx, -sy], [sx, sy]].forEach(([px, py]) => {
-          ctx.beginPath(); ctx.arc(px, py, 1.8, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(mid + px, py, 1.8, 0, Math.PI * 2); ctx.fill();
         });
 
         // 5. Front Direction Strip & Camera Lens
-        ctx.fillStyle = '#10b981';
-        ctx.fillRect(L * 0.40, -W * 0.18, 2.5, W * 0.36);
+        ctx.fillStyle = '#2dd4bf';
+        ctx.fillRect(mid + L * .43, -W * .20, Math.max(2, L * .055), W * .40);
+        ctx.fillStyle = '#071926';
+        ctx.fillRect(.020 * pxPerM, -.017 * pxPerM, .011 * pxPerM, .016 * pxPerM);
 
-        // 6. Top-mounted LDS-01 360° LiDAR Turret (rotating emitter)
+        // 6. Top-mounted LDS-01 360° LiDAR Turret
         ctx.fillStyle = '#0f172a';
         ctx.strokeStyle = '#60a5fa';
         ctx.lineWidth = 1.5;
@@ -1364,32 +2175,54 @@
         ctx.fill();
         ctx.stroke();
 
-        // Spinning LiDAR inner rotor
-        const spin = (performance.now() * 0.008) % (Math.PI * 2);
-        ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
-        ctx.lineWidth = 1.2;
+        // Fixed heading mark, independent of scanner health.
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#5eead4';
+        ctx.lineWidth = Math.max(1.3, scanR * .18);
         ctx.beginPath();
-        ctx.moveTo(scanOffX, 0);
-        ctx.lineTo(scanOffX + Math.cos(spin) * (scanR - 1), Math.sin(spin) * (scanR - 1));
+        ctx.moveTo(scanOffX - scanR * .27, -scanR * .46);
+        ctx.lineTo(scanOffX + scanR * .33, 0);
+        ctx.lineTo(scanOffX - scanR * .27, scanR * .46);
         ctx.stroke();
 
         ctx.restore();
       }
 
-      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive, mapMeta, robotModel, semanticObjs) {
+      let projectTop = null;
+      // Before the first pose the bridge sends unplaced returns in the base frame.
+      // Keep these separate from the map, even if a latched grid is already available.
+      function previewScan(d) {
+        return !d?.robot_ever_seen && !d?.pose_online && layers.lidar &&
+          d?.topics?.['/scan']?.online && d.scan_pts?.length ? d.scan_pts : null;
+      }
+      function drawTacticalMap(scanPts, robot, trail, obstacles, isLive, mapMeta, robotModel, semanticObjs, home = { x: 0, y: 0 }) {
         const { w, h } = fitCanvas(dom.canvas);
+        projectTop = null;
         ctx.fillStyle = '#0b0b0e'; // Unexplored dark space
         ctx.fillRect(0, 0, w, h);
 
         // /map can be latched before the first pose or outlive the odometry stream.
         if (!robot) {
-          if (slamMapImg && mapMeta) {
+          const preview = previewScan(liveData);
+          if (preview) {
+            const radius = Math.max(1, Math.min(w, h) / 2 - 30);
+            const px = radius / (3.5 * zoomTop);
+            ctx.save();
+            ctx.translate(w / 2, h / 2);
+            ctx.strokeStyle = '#334155';
+            for (const metres of [1, 2, 3]) {
+              ctx.beginPath(); ctx.arc(0, 0, metres * px, 0, 2 * Math.PI); ctx.stroke();
+            }
+            ctx.fillStyle = '#60a5fa';
+            for (const p of preview) ctx.fillRect(-p.y * px - 2, -p.x * px - 2, 4, 4);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(-5, 5); ctx.lineTo(5, 5); ctx.fill();
+            ctx.restore();
+          } else if (slamMapImg && mapMeta) {
             const ratio = Math.min((w - 50) / mapMeta.width, (h - 120) / mapMeta.height);
             const mw = mapMeta.width * ratio, mh = mapMeta.height * ratio;
-            ctx.save();
-            ctx.imageSmoothingEnabled = false;
             ctx.drawImage(slamMapImg, (w - mw) / 2, (h - mh) / 2, mw, mh);
-            ctx.restore();
           }
           return;
         }
@@ -1397,18 +2230,22 @@
         let minX = -1.2, maxX = 9.8, minY = -2.3, maxY = 2.3;
         if (isLive) {
           if (followRobot) {
-            minX = robot.x - 3.6; maxX = robot.x + 3.6;
-            minY = robot.y - 2.6; maxY = robot.y + 2.6;
-          } else {
-            const span = Math.max(4.5, Math.hypot(robot.x, robot.y) + 2.2);
-            minX = Math.min(-1.5, robot.x - span * 0.5); maxX = Math.max(3.5, robot.x + span * 0.65);
-            minY = Math.min(-2.5, robot.y - span * 0.45); maxY = Math.max(2.5, robot.y + span * 0.45);
+            minX = robot.x - 3.6 * zoomTop; maxX = robot.x + 3.6 * zoomTop;
+            minY = robot.y - 2.6 * zoomTop; maxY = robot.y + 2.6 * zoomTop;
+          } else {                      // the whole map, or at least the start and the robot
+            const m = mapMeta || { origin_x: robot.x, origin_y: robot.y, width: 0, height: 0, resolution: 0 };
+            const xs = [m.origin_x, m.origin_x + m.width * m.resolution, robot.x, home.x];
+            const ys = [m.origin_y, m.origin_y + m.height * m.resolution, robot.y, home.y];
+            const midX = (Math.min(...xs) + Math.max(...xs)) / 2, midY = (Math.min(...ys) + Math.max(...ys)) / 2;
+            const halfX = Math.max(2.5, midX - Math.min(...xs)) * zoomTop, halfY = Math.max(2, midY - Math.min(...ys)) * zoomTop;
+            minX = midX - halfX; maxX = midX + halfX; minY = midY - halfY; maxY = midY + halfY;
           }
         }
         const scale = Math.min((w - 50) / (maxX - minX), (h - 50) / (maxY - minY));
         const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
         const toX = x => w / 2 + (x - cx) * scale;
         const toY = y => h / 2 - (y - cy) * scale;
+        projectTop = (x, y) => [toX(x), toY(y)];
 
         // 1. SLAM /map OccupancyGrid (real gray free-space + bright walls!)
         if (isLive && slamMapImg && mapMeta && mapMeta.width > 0) {
@@ -1416,10 +2253,7 @@
           const mapH = mapMeta.height * mapMeta.resolution;
           const x0 = toX(mapMeta.origin_x);
           const yTop = toY(mapMeta.origin_y + mapH);
-          ctx.save();
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(slamMapImg, x0, yTop, mapW * scale, mapH * scale);
-          ctx.restore();
+          if (layers.walls) ctx.drawImage(slamMapImg, x0, yTop, mapW * scale, mapH * scale);
         } else if (layers.lidar && scanPts.length > 8) {
           // Before /map arrives (or in demo): fill explored LiDAR visibility polygon in RViz SLAM gray!
           ctx.save();
@@ -1429,6 +2263,10 @@
           ctx.closePath();
           ctx.fill();
           ctx.restore();
+        }
+
+        if (isLive && layers.photo) {
+          for (const t of tiles.values()) if (t.img) ctx.drawImage(t.img, toX(t.x), toY(t.y + t.size), t.size * scale, t.size * scale);
         }
 
         // Subtle reference grid only very faintly so gray SLAM fill stays clean
@@ -1449,8 +2287,8 @@
           }
         }
 
-        // 기지 원점 (0,0)
-        const bx = toX(0), by = toY(0);
+        // 시작점
+        const bx = toX(home.x), by = toY(home.y);
         ctx.strokeStyle = 'rgba(59, 130, 246, 0.55)';
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(bx, by, 15, 0, Math.PI * 2); ctx.stroke();
@@ -1459,7 +2297,7 @@
         ctx.fillStyle = '#d4d4d8';
         ctx.font = '600 10px "JetBrains Mono", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(isLive ? 'ODOM (0,0)' : 'BASE (0,0)', bx, by + 27);
+        ctx.fillText('시작점', bx, by + 27);
 
         if (layers.lane && !isLive) {
           ctx.setLineDash([4, 4]);
@@ -1506,7 +2344,7 @@
         if (layers.semantic && Array.isArray(semanticObjs) && semanticObjs.length) {
           for (const obj of semanticObjs) {
             if (!Number.isFinite(obj.x) || !Number.isFinite(obj.y)) continue;
-            const sx = toX(obj.x), sy = toY(obj.y);
+            const at = middleOf(obj), sx = toX(at.x), sy = toY(at.y);
             const isCh2 = Number(obj.channel) === 2;
             const isOnboard = obj.source === 'onboard';
             const radPx = Math.max(8, (Number(obj.radius) || (isCh2 ? 0.55 : 0.22)) * scale);
@@ -1514,14 +2352,11 @@
 
             ctx.save();
             if (obj.low_confidence) ctx.setLineDash([3, 3]);
-            ctx.fillStyle = isCh2
-              ? `rgba(239, 68, 68, ${obj.low_confidence ? 0.12 : 0.20})`
-              : `rgba(34, 211, 238, ${obj.low_confidence ? 0.12 : 0.20})`;
-            ctx.strokeStyle = isCh2 ? `rgba(248, 113, 113, ${alpha})` : `rgba(34, 211, 238, ${alpha})`;
-            ctx.lineWidth = isOnboard ? 2.0 : 1.4;
+            // Only the outline: a filled circle hid the map under it
+            ctx.strokeStyle = isCh2 ? `rgba(248, 113, 113, ${alpha * 0.6})` : obj.low ? `rgba(255, 205, 40, ${alpha * 0.8})` : `rgba(34, 211, 238, ${alpha * 0.6})`;
+            ctx.lineWidth = isOnboard ? 2.0 : 1.2;
             ctx.beginPath();
             ctx.arc(sx, sy, radPx, 0, Math.PI * 2);
-            ctx.fill();
             ctx.stroke();
             ctx.setLineDash([]);
 
@@ -1535,14 +2370,14 @@
               ctx.closePath();
               ctx.fill();
             } else {
-              ctx.fillStyle = isOnboard ? '#fbbf24' : '#22d3ee';
+              ctx.fillStyle = isOnboard ? '#fbbf24' : obj.low ? '#ffcd28' : '#22d3ee';
               ctx.fillRect(sx - 4, sy - 4, 8, 8);
             }
 
-            const tag = `${translateSemanticLabel(obj.class_name)}${isOnboard ? ' [OB]' : ''}`;
+            const tag = `${objectLabel(obj)}${isOnboard ? ' [OB]' : ''}`;
             ctx.font = '600 9.5px "JetBrains Mono", "Noto Sans KR", sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillStyle = isCh2 ? '#fecaca' : '#cffafe';
+            ctx.fillStyle = isCh2 ? '#fecaca' : obj.low ? '#fff3b0' : '#cffafe';
             ctx.fillText(tag, sx, sy - Math.min(26, radPx) - 5);
             ctx.restore();
           }
@@ -1636,8 +2471,10 @@
       function updateDiagnostics(p) {
         const t = p.topics;
         const heartbeat = t['/heartbeat'];
-        dom.heartbeatStatus.textContent = `호스트 HB · ${age(heartbeat)}`;
-        dom.heartbeatStatus.className = heartbeat?.online ? 'mono text-emerald-400' : 'mono text-amber-400';
+        dom.heartbeatStatus.textContent = `하트비트 ${heartbeatEnabled ? '발행' : '차단'} 요청 · 수신 ${age(heartbeat)}`;
+        dom.heartbeatStatus.className = !heartbeatEnabled ? 'mono border bg-red-500/20 border-red-500/40 text-red-300'
+          : heartbeat?.online ? 'mono border bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+            : 'mono border bg-amber-500/15 border-amber-500/40 text-amber-300';
         const status = t['/recovery/status'];
         dom.statusDetail.textContent = [
           `${status?.online ? p.state : '/recovery/status'} · ${age(status)}`,
@@ -1680,9 +2517,34 @@
 
       function updateUI(p) {
         const [label, step, color = 'bg-emerald-400'] = stateInfo.get(p.state) || [p.state, -1, 'bg-amber-400'];
-        dom.stateText.textContent = label;
-        dom.stateDot.className = `w-1.5 h-1.5 rounded-full ${color}`;
+        // A return state alone says nothing about motion. v and w are commands, not measured speeds.
+        const requested = isHttpServed && !heartbeatEnabled && !/^GAS/.test(p.fault || '') && p.state !== 'GAS_ESCAPE';
+        let pending = '';
+        const delayed = [];
+        if (requested && p.fault?.includes('RETURN_BLOCKED')) pending = '복귀 정체 · 정지';
+        else if (requested && p.state?.startsWith('BACKTRACKING_')) {
+          if (!Number.isFinite(p.robot.v) || !Number.isFinite(p.robot.w)) pending = '명령 미수신';
+          else if (!p.robot.v && !p.robot.w) {
+            pending = '정지 명령';
+            // The web server's online flag lasts 3 s. The controller checks both sensors at 0.5 s.
+            // These ages are measured at the web server, not at the motor controller.
+            for (const [topic, name] of [['/scan', '라이다'], ['/odom', '주행계']]) {
+              const age = p.topics?.[topic]?.age_s;
+              if (Number.isFinite(age) && age > 0.5) delayed.push({ name, age });
+            }
+          }
+        } else if (requested && step === 0) pending = '응답 대기';
+        const delay = delayed.length === 1 ? ' ' + delayed[0].age + '초' : '';
+        dom.stateText.textContent = delayed.length
+          ? delayed.map(d => d.name).join('·') + ' 수신 지연' + delay + ' · 복귀 대기'
+          : pending ? '복귀 요청 · ' + pending : label;
+        dom.stateDot.className = `w-1.5 h-1.5 rounded-full ${pending ? 'bg-amber-400' : color}`;
         updateStateSteps(step);
+        dom.returnNote.classList.toggle('hidden', !isHttpServed || (step < 1 && !requested));
+        const elapsed = delayed.length
+          ? '속도 명령은 0이다. 웹 서버의 마지막 수신 후 경과 시간은 ' + delayed.map(d => d.name + ' ' + d.age + '초').join(', ') + '다. ' : '';
+        dom.returnHint.textContent = requested ? elapsed + 'H를 다시 눌러 하트비트를 재개한 뒤 수동 조종이 표시되면 WASD를 눌러라.'
+          : '가스 경보로 시작한 복귀는 하트비트를 재개해도 계속된다.';
         dom.hzVal.textContent = fixed(p.loop_hz, 1);
         dom.cbfMsTop.textContent = fixed(p.cbf_ms, 3);
         dom.cbfMsVal.textContent = Number.isFinite(p.cbf_ms) ? `${fixed(p.cbf_ms, 3)} ms` : '통계 없음';
@@ -1691,7 +2553,7 @@
         dom.poseX.textContent = fixed(x);
         dom.poseY.textContent = fixed(y);
         dom.poseYaw.textContent = Number.isFinite(yaw) ? Math.round(yaw * 180 / Math.PI % 360 + 360) % 360 : '—';
-        dom.distBase.textContent = Number.isFinite(x) && Number.isFinite(y) ? fixed(Math.hypot(x, y)) : '—';
+        dom.distBase.textContent = Number.isFinite(p.from_start) ? fixed(p.from_start) : '—';
         dom.stackCnt.textContent = p.stack ?? '—';
         dom.cbfIntv.textContent = p.cbf_intv ?? '—';
         dom.laneBadge.textContent = p.cross_mode || '—';
@@ -1701,6 +2563,7 @@
         if (isHttpServed) updateDiagnostics(p);
 
         dom.valV.textContent = fixed(v);
+        dom.stripCmd.textContent = Number.isFinite(v) && Number.isFinite(w) ? `${fixed(v)} m/s · ${fixed(w, 1)} rad/s` : '—';
         dom.barV.style.width = Number.isFinite(v) ? `${Math.min(100, Math.max(0, (v + 0.22) / 0.44 * 100))}%` : '0%';
         dom.valW.textContent = fixed(w);
         dom.barW.style.width = Number.isFinite(w) ? `${Math.min(100, Math.max(0, (w + 1.82) / 3.64 * 100))}%` : '0%';
@@ -1709,6 +2572,8 @@
         const lidarValid = Number.isFinite(minD);
         dom.lidarMinVal.textContent = lidarValid ? `${fixed(minD)} m` : p.lidar_label;
         dom.lidarMinVal.className = `mono ${!lidarValid ? 'text-zinc-400' : minD < 0.25 ? 'text-red-400' : minD < 0.45 ? 'text-amber-400' : 'text-emerald-400'}`;
+        dom.stripLidar.textContent = dom.lidarMinVal.textContent;
+        dom.stripLidar.className = dom.lidarMinVal.className;
         dom.lidarMinBar.style.width = lidarValid ? `${Math.min(100, minD / 1.5 * 100)}%` : '0%';
         dom.lidarMinBar.className = `h-full rounded-full transition-all duration-150 ${minD < 0.25 ? 'bg-red-500' : minD < 0.45 ? 'bg-amber-500' : 'bg-emerald-500'}`;
 
@@ -1716,12 +2581,15 @@
         const validGas = Number.isFinite(g);
         dom.gasVal.textContent = validGas ? `${fixed(g)} ${g >= 0.40 ? '기준 이상' : '기준 미만'}` : p.gas_label;
         dom.gasVal.className = `mono ${g >= 0.40 || p.gas_sensor_ok === false ? 'text-red-400' : validGas ? 'text-emerald-400' : 'text-zinc-400'}`;
+        dom.stripGas.textContent = dom.gasVal.textContent;
+        dom.stripGas.className = dom.gasVal.className;
         dom.gasBar.style.width = validGas ? `${Math.min(100, g / 0.8 * 100)}%` : '0%';
         dom.gasBar.className = `h-full rounded-full transition-all duration-150 ${g >= 0.40 ? 'bg-red-500' : 'bg-emerald-500'}`;
         dom.gasDetail.textContent = isHttpServed ? `${fixed(p.gas_voltage)} V · Rs/Ro ${fixed(p.gas_rs_ro)}` : '';
 
         dom.yoloObjCount.textContent = Number.isFinite(p.yolo_count) ? `${p.yolo_count}개` : '—';
-        dom.yoloFps.textContent = `${fixed(p.yolo_fps, 1)} FPS`;
+        dom.yoloFps.textContent = `${p.yolo_by?.length ? 'V100 검출 ' : 'WSL 출력 '}${fixed(p.yolo_fps, 1)} FPS`;
+        dom.yoloModels.textContent = p.yolo_by?.length ? p.yolo_by.join(' + ') : isHttpServed ? 'WSL YOLO26n' : '';
         dom.semCnt.textContent = Array.isArray(p.semantic_objects) ? p.semantic_objects.length : 0;
 
         // Stream Gate (#62) telemetry & camera blocked overlay
@@ -1809,7 +2677,7 @@
           dom.onboardCountsSub.textContent = `프레임 ${ob.frames || 0} · 발행 ${ob.published || 0} · 트랙 ${ob.tracks || 0}`;
         }
 
-        const alerts = [p.victim_alert, p.audio_alert].filter(Boolean);
+        const alerts = [readableAlert(p.victim_alert), p.audio_alert].filter(Boolean);
         dom.alertBanner.classList.toggle('hidden', !alerts.length);
         dom.visionCard.classList.toggle('pulse-alert', alerts.length > 0);
         dom.alertBannerText.textContent = alerts.join(' · ');
@@ -1838,9 +2706,17 @@
         const gasError = d.gas_sensor_ok === false;
         const cbf = statusOk ? d.cbf : null;
         const hasMap = d.map_meta?.rev > 0 && slamMapImg;
-        dom.mapMessage.classList.toggle('hidden', Boolean(d.pose_online));
+        dom.mapMessage.classList.toggle('hidden', Boolean(d.pose_online || previewScan(d)));
         dom.mapMessage.textContent = d.robot_ever_seen ? '위치 수신 지연' : '위치 수신 대기';
-        dom.mapBadge.textContent = hasMap ? '/map SLAM' : scan?.online ? '/scan' : '맵 대기';
+        dom.mapBadge.textContent = previewScan(d) ? '라이다 · 로봇 기준 · 전방 ↑' : hasMap ? '/map SLAM' : scan?.online ? '/scan' : '맵 대기';
+        const m = d.map_from_odom;
+        const note = !d.pose_online || !hasMap || m?.online ? ''
+          : m ? '지도 위치 갱신이 멈췄다: 로봇이 지도와 어긋나 보일 수 있다' : '지도 위치를 아직 받지 못했다: 로봇 위치는 바퀴 계산값이다';
+        const late = drive.shown && d.drive_view?.photo_age_s > 1.5 ? `AI 화면의 사진이 ${Math.round(d.drive_view.photo_age_s)}초 전 것이다` : '';
+        dom.mapNote.textContent = late || note;
+        dom.mapNote.classList.toggle('hidden', !(late || note));
+        const depth = d.scene?.depth;
+        dom.depthBadge.textContent = !depth ? '—' : depth === 'off' ? '끔' : depth === 'ok' ? '연결' : depth === 'waiting' ? '대기' : '응답 없음';
         dom.urdfBadge.textContent = d.robot_model?.loaded ? `URDF: ${d.robot_model.name}` : 'TB3 기본모델';
         dom.connDot.className = `rounded-full ${liveData ? 'bg-emerald-500' : 'bg-zinc-500'}`;
         for (const [dir, key] of Object.entries(dom.dpad)) key.disabled = dir !== 'stop' && !liveData;
@@ -1854,22 +2730,33 @@
           cbf_ms: cbf?.total_steps > 0 ? cbf.mean_solve_ms : null,
           cbf_history: liveCbfHistory,
           clock: d.uptime_s,
-          robot: { x: pose.x, y: pose.y, yaw: pose.yaw, v: cmd.v, w: cmd.w },
+          robot: { ...(d.pose_online ? live?.robot : null), v: cmd.v, w: cmd.w },
+          from_start: d.pose_online ? Math.hypot(pose.x, pose.y) : null,
           min_lidar: scan?.online && d.scan_has_return ? d.min_lidar : null,
           lidar_label: scan?.online ? '유효 거리 없음' : missingLabel(scan),
           gas: gas?.online && !gasError ? d.gas : null,
           gas_label: gasError ? '읽기 오류' : d.gas_sensor_ok && gas?.age_s == null ? '수치 대기' : missingLabel(gas),
           dyn_tracks: statusOk ? d.dyn_tracks : null,
           cross_mode: statusOk ? d.cross_mode : null,
-          yolo_count: topics['/detection/objects']?.online ? d.yolo_count : null,
+          yolo_count: d.yolo_by?.length || topics['/detection/objects']?.online ? d.yolo_count : null,
           yolo_fps: d.yolo_online ? d.yolo_fps : null,
         });
       }
 
+      // The browser has six connections for all tabs of this page together, and each tab that listens holds one of them
+      // for good: with six tabs neither a movement nor a stop would leave any more. A hidden one gives its line back
+      let endStream = null, hiddenFor;
+      document.addEventListener('visibilitychange', () => {
+        clearTimeout(hiddenFor);
+        if (document.hidden) hiddenFor = setTimeout(() => { endStream?.(); endStream = null; }, 5000);
+        else if (!endStream) tryConnectLiveROS();
+      });
       function tryConnectLiveROS() {
-        if (!isHttpServed) return;
+        endStream = null;
+        if (!isHttpServed || document.hidden) return;       // it is called again when the page comes to the front
         const es = new EventSource('/api/events');
         let snapshotTimer;
+        endStream = () => { es.close(); es.onerror(); };
         // A stalled connection can remain open. Log-only packets must not extend the snapshot lifetime.
         function expectSnapshot() {
           clearTimeout(snapshotTimer);
@@ -1884,7 +2771,7 @@
           dom.sourceBadge.textContent = 'SSE 연결';
           dom.sourceBadge.className = 'mono text-[10px] bg-emerald-500/15 border border-emerald-500/40 text-emerald-400';
           dom.yoloImg.classList.remove('hidden');
-          dom.yoloImg.src = '/video/yolo';
+          if (!yoloLine) openYolo();
           dom.yoloOfflineOverlay.classList.add('hidden');
           renderLiveReadings();
           expectSnapshot();
@@ -1895,11 +2782,12 @@
           try { d = JSON.parse(ev.data); } catch (_) { return; }
           if (!liveMode || !d) return;
           if (d.new_event) {
-            pushLog(d.new_event.msg, d.new_event.tone || 'sky');
+            if (!personCandidate(d.new_event.msg)) pushLog(d.new_event.msg, d.new_event.tone || 'sky');
             return;
           }
           if (!d.robot || ![d.robot.x, d.robot.y, d.robot.yaw].every(Number.isFinite)) return;
           expectSnapshot();
+          noteClock(d.clock_s);
           liveData = d;
           // A backend restart can reset trail sequence numbers.
           if (Array.isArray(d.trail) && d.trail.length > 0) {
@@ -1911,7 +2799,14 @@
             if (maxSeq < trailClearAfterSeq) trailClearAfterSeq = 0;
           }
           if (typeof d.heartbeat_enabled === 'boolean') heartbeatEnabled = d.heartbeat_enabled;
+          placeInMap(d);
           if (d.map_meta?.rev) syncSlamMapImage(d.map_meta);
+          if (!drive.shown || performance.now() > nextHidden) {       // behind the drawn view nobody sees them: they keep up slowly
+            nextHidden = performance.now() + 3000;
+            syncTiles(d.scene?.floor);
+            syncShape(d.scene?.shape);
+            syncRelief(d.scene?.relief);
+          }
           if (d.topics?.['/recovery/status']?.online && d.cbf?.total_steps > 0 && Number.isFinite(d.cbf.mean_solve_ms)) {
             liveCbfHistory.push(d.cbf.mean_solve_ms);
             if (liveCbfHistory.length > 60) liveCbfHistory.shift();
@@ -1925,15 +2820,14 @@
           liveMode = false;
           liveData = null;
           releaseDirections();
+          clocks = [];                            // another computer may answer next, or the same one after a restart
           liveCbfHistory.length = 0;
           dom.sourceBadge.textContent = '재연결 중';
           dom.sourceBadge.className = 'mono text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-400';
           dom.yoloImg.classList.add('hidden');
-          dom.yoloImg.removeAttribute('src');
+          closeYolo();
           dom.yoloOfflineOverlay.classList.remove('hidden');
-          slamMapImg = null;
-          slamMapMeta = null;
-          pendingMap = null;
+          forgetPictures();
           renderLiveReadings();
         };
       }
@@ -1945,6 +2839,7 @@
       dom.btnClearTrail.addEventListener('click', () => {
         const liveTrail = (liveData && Array.isArray(liveData.trail)) ? liveData.trail : [];
         trailClearAfterSeq = liveTrail.reduce((maxSeq, pt) => Math.max(maxSeq, Number(pt && pt.seq) || 0), 0);
+        if (live) live.trail = [];
         pushLog('궤적을 초기화했습니다.', 'zinc');
       });
       dom.authTokenInput.addEventListener('change', () => {
@@ -1973,14 +2868,20 @@
         const dt = Math.min(0.05, (ts - lastTs) / 1000);
         lastTs = ts;
         if (isHttpServed) {
-          if (liveData?.pose_online) {
-            const scan = liveData.topics?.['/scan']?.online ? liveData.scan_pts : [];
-            const trail = (liveData.trail || []).filter((pt) => (Number(pt?.seq) || 0) > trailClearAfterSeq);
-            drawTacticalMap(scan || [], liveData.robot, trail, [], true, slamMapMeta,
-                            liveData.robot_model, liveData.semantic_objects);
-          } else {
-            drawTacticalMap([], null, [], [], true, slamMapMeta);
+          if (live) easeRobot(dt);
+          if (behind && !view3d?.ok && !(drive.offered && drive.wanted)) {
+            pushLog('입체 화면이 끊겨 위에서 본 지도로 바꿨다.', 'amber');
+            setBehind(false);
           }
+          drive.sync();
+          checkYolo();
+          const from3d = behind && view3d?.ok && live && !drive.shown;
+          view3dCanvas.classList.toggle('hidden', !from3d);
+          if (drive.shown) { /* the server draws */ }
+          else if (from3d) drawBehind(dt);
+          else if (live) drawTacticalMap(live.scan, shown, live.trail, [], true, slamMapMeta, liveData.robot_model, live.objects, live.home);
+          else drawTacticalMap([], null, [], [], true, slamMapMeta);
+          placeLabels(drive.shown ? null : from3d ? view3d.project : projectTop);
         } else {
           stepSim(dt);
           const scan = computeDemoScan();
@@ -1990,7 +2891,7 @@
             state: sim.state, fault: sim.fault,
             stack: Math.max(0, Math.round(Math.hypot(sim.robot.x, sim.robot.y) * 3)),
             cbf_intv: sim.cbfIntv, cbf_ms: sim.cbfHistory[sim.cbfHistory.length - 1],
-            loop_hz: 10.0, clock: sim.t, robot: sim.robot, min_lidar: scan.minD,
+            loop_hz: 10.0, clock: sim.t, robot: sim.robot, from_start: Math.hypot(sim.robot.x, sim.robot.y), min_lidar: scan.minD,
             gas: sim.gasLevel, dyn_tracks: sim.obstacles.length, cross_mode: sim.crossMode,
             yolo_count: sim.survivorTimer > 0 ? 2 : 1, yolo_fps: heartbeatEnabled ? 15.0 : 0.0,
             whisper_online: false,
@@ -2028,7 +2929,6 @@
       }
 
       if (isHttpServed) {
-        dom.diagnostics.open = window.matchMedia('(min-width: 1100px) and (min-height: 950px)').matches;
         dom.demoControls.classList.add('hidden');
         dom.yoloCanvas.classList.add('hidden');
         dom.liveControls.classList.remove('hidden');
@@ -2037,11 +2937,15 @@
         document.querySelector('[data-layer="cbf"]').classList.add('hidden');
         document.querySelector('[data-layer="imm"]').classList.add('hidden');
         document.querySelector('[data-layer="lane"]').textContent = '궤적';
+        let wanted = 'behind';
+        try { wanted = localStorage.getItem('phase4HudView') || wanted; } catch (_) {}
+        setBehind(wanted === 'behind');
         renderLiveReadings();
         tryConnectLiveROS();
       } else {
         dom.sourceBadge.textContent = '데모 모드';
-        dom.diagnostics.classList.add('hidden');
+        for (const k of ['walls', 'photo']) document.querySelector(`[data-layer="${k}"]`).classList.add('hidden');
+        dom.heartbeatStatus.textContent = '데모';
         dom.rateLabel.textContent = '모의 주기';
         dom.mapBadge.textContent = '데모';
         dom.urdfBadge.textContent = 'TB3 기본모델';

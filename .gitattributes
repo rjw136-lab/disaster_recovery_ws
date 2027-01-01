@@ -1,0 +1,2 @@
+# Keep the leading space on empty context lines in unified diffs.
+scripts/rpi/*.patch whitespace=-blank-at-eol

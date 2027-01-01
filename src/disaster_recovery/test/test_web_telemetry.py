@@ -1,9 +1,12 @@
 """Unit tests for #66 Web Telemetry HUD backend, safety guards, HTML bindings, and RPi onboard YOLO launch."""
 import http.client
 import json
+import math
 import os
 import re
 import socket
+import sys
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Deque, Dict, Iterator, List, Optional
@@ -11,6 +14,11 @@ from typing import Any, Deque, Dict, Iterator, List, Optional
 import pytest
 
 from disaster_recovery import web_telemetry_node as wtn
+
+
+def held() -> Dict[str, float]:
+    """A movement as the page sends it: with the time at which the key was held, and since when."""
+    return {'v': 0.16, 'w': 0.0, 'at': time.monotonic(), 'since': time.monotonic()}
 
 
 def _reject_nonfinite(token: str) -> None:
@@ -183,37 +191,6 @@ def test_parse_semantic_cached_objects_and_merge_buffer():
     assert buf.snapshot(now_s=18.0) == []
 
 
-def test_extract_scan_points_rep117_and_nonfinite_guards():
-    # Unset range_min=range_max=0.0 must NOT discard valid rays (#57)
-    unset_scan = SimpleNamespace(
-        range_min=0.0,
-        range_max=0.0,
-        angle_min=0.0,
-        angle_increment=0.5,
-        ranges=[1.0, float('nan'), float('inf'), 0.5, 4.2, -0.3],
-    )
-    pts, min_d = wtn.extract_scan_points(unset_scan, 0.0, 0.0, 0.0, scan_downsample=1, max_range_m=3.5)
-    assert min_d == pytest.approx(0.5)
-    assert len(pts) == 2
-
-    # Zero angle_increment with >1 rays is rejected (#58/#63)
-    zero_inc = SimpleNamespace(
-        range_min=0.12,
-        range_max=3.5,
-        angle_min=0.0,
-        angle_increment=0.0,
-        ranges=[1.0, 1.2],
-    )
-    pts_z, min_z = wtn.extract_scan_points(zero_inc, 0.0, 0.0, 0.0)
-    assert pts_z == []
-    assert min_z == pytest.approx(3.5)
-
-    # Non-finite robot pose is rejected cleanly
-    pts_nan, min_nan = wtn.extract_scan_points(unset_scan, float('nan'), 0.0, 0.0)
-    assert pts_nan == []
-    assert min_nan == pytest.approx(3.5)
-
-
 def test_parse_recovery_status_rejects_nonfinite_fields():
     parsed = wtn.parse_recovery_status(
         'STATE:BACKTRACKING_HYBRID|FAULTS:COMM_LOST|STACK:4|POSE:nan,1.0,0.0|CBF:1,3,0,0,0,0,inf,0|DYN:2|CROSS:YIELD'
@@ -252,14 +229,14 @@ def test_onboard_yolo_preserves_stage_latencies_and_distinct_drop_reasons():
     parsed = wtn.parse_onboard_yolo_status(json.dumps({
         'state': 'ACTIVE', 'drops': drops, 'latency_ms': latency,
     }))
-    assert parsed['drops'] == drops
+    assert parsed is not None and parsed['drops'] == drops
     assert parsed['latency_ms'] == latency
     assert parsed['total_ms_avg'] == 92.6
     noisy = wtn.parse_onboard_yolo_status(
         '{"state":"ACTIVE","frames":1e999,"drops":{"tf":-1,"error":Infinity,"unknown":1},'
         '"latency_ms":{"last":{"infer":NaN,"total":-1},"avg":null}}'
     )
-    assert noisy['frames'] == 0
+    assert noisy is not None and noisy['frames'] == 0
     assert noisy['drops'].get('tf') in (0, None)
     assert 'unknown' not in noisy['drops']
     assert not noisy['latency_ms']['last'] and noisy['total_ms_avg'] is None
@@ -456,7 +433,7 @@ def test_camera_honors_image_row_padding(telemetry_clock):
     msg = Image(width=8, height=8, step=16, encoding='mono8', data=([255] * 8 + [0] * 8) * 8)
     node._cb_detection_image(msg)
     image = cv2.imdecode(np.frombuffer(node.get_latest_jpeg(), np.uint8), cv2.IMREAD_GRAYSCALE)
-    assert image.shape == (8, 8) and image.min() > 245
+    assert image is not None and image.shape == (8, 8) and image.min() > 245
 
 
 def test_web_telemetry_node_callbacks_strict_json(monkeypatch):
@@ -606,7 +583,7 @@ def test_hud_html_bindings_and_portability():
         )
     assert 'data-layer="semantic"' in html
 
-    # Portability guard: no hardcoded /home/lab paths in node or launch
+    # Portability guard: no hardcoded /home/example paths in node or launch
     launch_path = os.path.join(pkg_root, 'launch', 'robot_onboard_real.launch.py')
     for path in (os.path.abspath(wtn.__file__), launch_path):
         with open(path, 'r', encoding='utf-8') as f:
@@ -742,6 +719,125 @@ class _LockProbe:
         self.inside = False
 
 
+def test_a_driving_command_that_arrives_late_is_not_carried_out():
+    """The browser uses several connections: 'forward' may arrive after the 'stop' that was sent later (#127)."""
+    import rclpy
+
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    port = _free_port()
+    node = _make_node_with_http(port)
+    sent = []
+    node.pub_teleop = SimpleNamespace(publish=lambda m: sent.append(m.linear.x))
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+
+    def post(**body):
+        now = time.monotonic()
+        conn.request('POST', '/api/teleop', body=json.dumps({'at': now, 'since': now, **body}))
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 204
+    try:
+        for page, seq, v in (('a', 1, 0.16), ('a', 3, 0.0), ('a', 2, 0.16), ('b', 1, 0.1), ('a', 4, 0.12)):
+            post(v=v, w=0.0, page=page, seq=seq)
+        assert sent == [0.16, 0.0, 0.1, 0.12]
+        for k, at in enumerate((0.0, None, 'x', float('nan'), time.monotonic() + 9000.0)):     # when was that held?
+            conn.request('POST', '/api/teleop', body=json.dumps({**held(), 'page': 'a', 'seq': 5 + k, 'at': at}))
+            late = conn.getresponse()
+            assert (late.status, late.getheader('X-Why'), late.read()) == (409, 'late', b''), at
+            assert abs(float(late.getheader('X-Clock') or 0) - time.monotonic()) < 1.0
+        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.0, 'w': 0.0, 'at': 'x'}))
+        assert conn.getresponse().status == 204 and sent[4:] == [0.0], 'a stop needs no time'
+        for k in range(200):
+            node.publish_teleop(0.0, 0.0, f'page {k}', 1)
+        assert len(node._teleop_seq) <= 32
+    finally:
+        conn.close()
+        node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def driven(node):
+    """What reaches the robot from here on."""
+    sent: List[float] = []
+    node.pub_teleop = SimpleNamespace(publish=lambda m: sent.append(m.linear.x))
+    node.teleop_timeout_sec = 0.2                               # as it is started; the other tests wait longer
+    return sent
+
+
+def test_a_movement_that_was_too_long_on_its_way_does_not_start_the_robot_again(telemetry_clock):
+    """The network pauses, the watchdog stops the robot, and then all that was kept back arrives at once (#142)."""
+    node, clock = telemetry_clock
+    sent = driven(node)
+    told = json.loads(node.snapshot_json())['clock_s']
+    assert told == clock.now and node.publish_teleop(0.2, 0.0, 'a', 1, told, told) == ''
+    clock.now = told + 0.21
+    node._teleop_watchdog()
+    assert sent == [0.2, 0.0]
+    clock.now = told + 0.3
+    for k in range(2, 5):                                       # held at 0.08 to 0.16 s: before the robot was stopped
+        assert node.publish_teleop(0.2, 0.0, 'a', k, told + 0.04 * k, told) == 'late'
+    assert sent == [0.2, 0.0] and not node._teleop_active
+    assert node.publish_teleop(0.2, 0.0, 'a', 5, told + 0.28, told) == '', 'the key is still down: on it goes'
+    assert node.publish_teleop(0.0, 0.0, 'a', 6, -math.inf) == '', 'a stop always counts'
+    clock.now = told + 9.0
+    assert node.publish_teleop(0.2, 0.0, 'a', 7, clock.now - 0.6, clock.now - 0.6) == 'late'
+    assert node.publish_teleop(0.2, 0.0, 'a', 8, clock.now - 0.3, clock.now - 0.3) == '', 'a slow line can still drive'
+    assert sent == [0.2, 0.0, 0.2, 0.0, 0.2]
+
+
+def test_who_stops_the_robot_from_another_page_stops_it_until_a_key_is_pressed_anew(telemetry_clock):
+    node, clock = telemetry_clock
+    sent, start = driven(node), clock.now
+    assert node.publish_teleop(0.2, 0.0, 'a', 1, clock.now, start) == ''
+    clock.now += 0.05
+    assert node.publish_teleop(0.0, 0.0, 'b', 1) == ''
+    for k in range(2, 8):                                       # 'a' holds its key
+        clock.now += 0.08
+        assert node.publish_teleop(0.2, 0.0, 'a', k, clock.now, start) == 'stopped'
+    assert sent == [0.2, 0.0]
+    assert node.publish_teleop(0.0, 0.0, 'a', 8) == ''           # the page has let go
+    clock.now += 0.5
+    assert node.publish_teleop(0.2, 0.0, 'a', 9, clock.now, clock.now) == ''
+    clock.now += 0.02
+    assert node.publish_teleop(0.0, 0.0, 'a', 10) == '' and node.publish_teleop(0.2, 0.0, 'a', 11, clock.now - 0.01,
+                                                                                clock.now - 0.01) == '', 'its own stop'
+    for k in range(200):
+        node.publish_teleop(0.0, 0.0, f'page {k}', 1)
+    assert len(node._teleop_stops) <= 32
+
+
+def test_no_driving_command_gets_through_while_the_node_is_closing():
+    import rclpy
+
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    port = _free_port()
+    node = _make_node_with_http(port)
+    sent = []
+    node.pub_teleop = SimpleNamespace(publish=lambda m: sent.append(m.linear.x))
+    stop_scene = node.scene.stop
+
+    def slow_stop():                                    # the photo thread may need seconds to end
+        node.publish_teleop(0.16, 0.0)                  # a request that was already on its way
+        with pytest.raises(OSError):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            conn.request('POST', '/api/teleop', body=json.dumps(held()))
+            conn.getresponse()
+        stop_scene()
+    node.scene.stop = slow_stop
+    node.publish_teleop(0.16, 0.0)
+    try:
+        node.destroy_node()
+        assert sent[0] == 0.16 and len(sent) > 1 and set(sent[1:]) == {0.0}
+    finally:
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
 def test_http_bind_default_loopback_and_token_auth():
     import rclpy
 
@@ -758,7 +854,7 @@ def test_http_bind_default_loopback_and_token_auth():
 
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
 
-        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.16, 'w': 0.0}),
+        conn.request('POST', '/api/teleop', body=json.dumps(held()),
                      headers={'Content-Type': 'application/json'})
         resp = conn.getresponse()
         body = resp.read()
@@ -766,14 +862,14 @@ def test_http_bind_default_loopback_and_token_auth():
         assert json.loads(body)['error'] == 'unauthorized'
         assert node._teleop_active is False
 
-        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.16, 'w': 0.0}),
+        conn.request('POST', '/api/teleop', body=json.dumps(held()),
                      headers={'Content-Type': 'application/json', 'X-Auth-Token': 'wrong'})
         resp = conn.getresponse()
         resp.read()
         assert resp.status == 401
         assert node._teleop_active is False
 
-        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.16, 'w': 0.0}),
+        conn.request('POST', '/api/teleop', body=json.dumps(held()),
                      headers={'Content-Type': 'application/json', 'X-Auth-Token': 's3cr3t'})
         resp = conn.getresponse()
         resp.read()
@@ -908,10 +1004,399 @@ def test_node_shutdown_ends_active_streams_before_ros_context_shutdown(capfd):
             rclpy.shutdown()
 
 
+def test_the_drawn_view_passes_through_only_while_a_page_watches():
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import CompressedImage
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'scripts', 'server'))
+    import drive_view_server
+
+    class Drawer:
+        photos: list = []
+        asked: list = []
+
+        def offer(self, *photo):
+            self.photos.append(photo)
+
+        def picture(self, state):
+            self.asked.append(state)
+            return b'\xff\xd8drawn', {'photo_age_s': 0.1, 'things': []}
+
+    drawer = Drawer()
+    gpu = drive_view_server.make_server('127.0.0.1', 0, 'secret', drawer)
+    threading.Thread(target=gpu.serve_forever, daemon=True).start()
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    try:
+        node = wtn.WebTelemetryNode(parameter_overrides=[
+            rclpy.parameter.Parameter(name, value=value) for name, value in (
+                ('auto_launch_stack', False), ('auto_launch_cartographer', False), ('port', 0),
+                ('drive_view_url', f'http://127.0.0.1:{gpu.server_port}'), ('drive_view_token', 'secret'))])
+        odom = Odometry()
+        odom.header.stamp.sec = 100
+        odom.pose.pose.position.x, odom.pose.pose.orientation.w = 1.5, 1.0
+        node._cb_odom(odom)
+        photo = CompressedImage(data=b'\xff\xd8photo')
+        photo.header.stamp.sec = 100
+        node._cb_upright(photo)
+        deadline = time.monotonic() + 3.0
+        while not drawer.photos:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert drawer.photos[0][0] == b'\xff\xd8photo' and drawer.photos[0][1][0] == pytest.approx(1.5)
+        while json.loads(node.snapshot_json())['drive_view']['state'] != 'ok':     # the answer to it is on its way
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert drawer.asked == []
+
+        node.auth_token = 'page'
+        for body, token, status in ((b'{"turn": 0.5}', 'page', 204), (b'{"turn": 0.1}', '', 401),
+                                    (b'{"turn": "x"}', 'page', 400), (b'[1]', 'page', 400),
+                                    (b'{"turn": 0.2}' + b' ' * 1024, 'page', 400)):
+            page = http.client.HTTPConnection('127.0.0.1', node.bind_port, timeout=5)
+            page.request('POST', '/api/drive_view', body, {'X-Auth-Token': token})
+            assert page.getresponse().status == status, (body[:20], token)
+            page.close()
+
+        def ask(path='/video/drive', **changed):
+            host = f'127.0.0.1:{node.bind_port}'
+            headers = {'Host': host, 'Origin': f'http://{host}', 'Upgrade': 'websocket', 'Connection': 'Upgrade',
+                       'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', **changed}
+            line = socket.create_connection(('127.0.0.1', node.bind_port), timeout=3)
+            line.sendall((f'GET {path} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in headers.items() if v)
+                          + '\r\n').encode())
+            return line
+
+        with ask() as video:
+            got = b''
+            while got.count(b'\x82\x07\xff\xd8drawn') < 2:
+                got += video.recv(4096)
+            assert got.startswith(b'HTTP/1.1 101 ')
+            assert b's3pPLMBiTxaQ9kYGzzhZRbK+xOo=' in got, 'the example of RFC 6455'
+        with ask('/video/yolo') as video:
+            got = b''
+            while got.count(b'\xff\xd8\xff') < 2:
+                got += video.recv(65536)
+            assert b'\r\n\r\n\x81\x02{}\x82' in got, 'the control PC draws its boxes into the picture itself'
+        for changed, refusal in (({'Origin': 'http://elsewhere.example'}, b' 403 '), ({'Upgrade': ''}, b' 400 '),
+                                 ({'Sec-WebSocket-Key': 'short'}, b' 400 '),
+                                 ({'Sec-WebSocket-Version': '8'}, b' 400 ')):
+            with ask(**changed) as video:
+                assert refusal in video.recv(4096).split(b'\r\n')[0], changed
+        assert drawer.asked[-1]['turn'] == 0.5 and drawer.asked[-1]['robot'][0] == pytest.approx(1.5)
+        time.sleep(0.5)
+        drawn = len(drawer.asked)
+        time.sleep(0.3)
+        assert len(drawer.asked) <= drawn + 1, 'nobody watches any more'
+
+        trail = list(node._state['trail'])
+        place = node._pose_at(100.0)
+        run = node.drive.run
+        node.scene.offer_people(100.0, True)
+        assert node.scene.state(time.monotonic())['pins']
+        for target, token, status in [('ai', '', 401), ('photos', '', 401), ('map', 'page', 400),
+                                      ('ai', 'page', 204), ('photos', 'page', 204)]:
+            page = http.client.HTTPConnection('127.0.0.1', node.bind_port, timeout=5)
+            page.request('POST', '/api/reset_scene', json.dumps({'target': target}),
+                         {'X-Auth-Token': token, 'Content-Type': 'application/json'})
+            assert page.getresponse().status == status
+            page.close()
+            assert node._state['trail'] == trail and node._pose_at(100.0) == place
+            if target == 'ai' and status == 204:
+                assert node.drive.run != run
+                run = node.drive.run
+            assert node.drive.run == run
+            assert bool(node.scene.state(time.monotonic())['pins']) == (target != 'photos' or status != 204)
+        assert node._robot_for_view() is not None
+        odom.pose.pose.position.x = 0.0                         # the wheels count from zero again
+        odom.header.stamp.nanosec = 200_000_000
+        node._cb_odom(odom)
+        assert node.drive is not None and node.drive._name_of_run() != run
+        assert node._pose_at(100.1) is None, 'no place halfway between the two'
+        node._last_rx['/odom'] -= 60.0
+        assert node._robot_for_view() is None, 'an old place is not drawn as the present one'
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+        gpu.shutdown()
+        gpu.server_close()
+
+
+NAMES: dict = {
+    'pose': [1.5, 0.0, 0.0], 'stamp': 100.0, 'age_s': 0.4, 'per_s': 4.7, 'models': ['YOLO26x', 'H2-DETR-X'],
+    'boxes': [{'name': 'person', 'word': '사람', 'score': 0.88, 'box': [200.0, 100.0, 280.0, 400.0], 'distance_m': 1.8,
+               'height_m': 1.2, 'low': False},
+              {'name': 'low_obstacle', 'word': '낮은 장애물', 'score': 0.7, 'box': [200.0, 500.0, 280.0, 520.0],
+               'distance_m': 0.6, 'height_m': 0.04, 'low': True}],
+    'things': [{'id': 3, 'name': 'person', 'word': '사람', 'x': 3.3, 'y': 0.0, 'score': 0.88},
+               {'id': 4, 'name': 'chair', 'word': '의자', 'x': 1.0, 'y': 0.5, 'score': 0.9}]}
+
+
+def test_what_the_gpu_server_finds_takes_the_place_of_the_small_network(monkeypatch):
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import CompressedImage
+    from std_msgs.msg import String
+
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    try:
+        node = wtn.WebTelemetryNode(parameter_overrides=[
+            rclpy.parameter.Parameter(name, value=value) for name, value in (
+                ('auto_launch_stack', False), ('auto_launch_cartographer', False), ('port', 0),
+                ('drive_view_url', 'http://127.0.0.1:9'))])
+        said: Any = None
+        monkeypatch.setattr(node.drive, 'names', lambda: said)
+        small = String(data='SURVIVOR_DETECTED|Confidence:0.57|Time:1')
+        node._cb_display_objects(String(data=json.dumps({'objects': [
+            {'marker_id': 1, 'class_name': 'person', 'x': 3.0, 'y': 0.0},
+            {'marker_id': 2, 'class_name': 'GAS_HAZARD', 'x': 1.0, 'y': 1.0}]})))
+        node._cb_victim_alert(small)
+        page = json.loads(node.snapshot_json())
+        assert page['victim_alert'] == small.data and page['yolo_by'] == [] and not page['yolo_online']
+        assert [o['class_name'] for o in page['semantic_objects']] == ['person', 'GAS_HAZARD']
+        assert node.camera_window(0, 0.1) == (0, node._placeholder_jpeg, '{}')
+
+        node._victim_alert_until = 0.0
+        said = {**NAMES, 'boxes': [], 'things': NAMES['things'][1:]}
+        node._server_looked(said)
+        node._cb_victim_alert(small)                        # a jacket on a chair
+        page = json.loads(node.snapshot_json())
+        assert page['victim_alert'] == '' and page['yolo_by'] == NAMES['models'] and page['yolo_online']
+        assert page['yolo_count'] == 0 and page['yolo_fps'] == 4.7
+        assert [(o['class_name'], o.get('word'), o['source']) for o in page['semantic_objects']] == [
+            ('chair', '의자', 'server'), ('GAS_HAZARD', None, 'host')]
+
+        odom = Odometry()
+        odom.header.stamp.sec = 100
+        odom.pose.pose.position.x, odom.pose.pose.orientation.w = 1.5, 1.0
+        node._cb_odom(odom)
+        photo = CompressedImage(data=b'\xff\xd8photo')
+        photo.header.stamp.sec = 100
+        node._cb_upright(photo)
+        said = NAMES
+        node._server_looked(said)
+        number, jpeg, text = node.camera_window(0, 0.3)
+        over = json.loads(text)
+        assert (number, jpeg, over['size']) == (1, b'\xff\xd8photo', [480, 640])
+        assert over['boxes'][0]['word'] == '사람'
+        assert over['boxes'][0]['box'] == pytest.approx([200, 100, 280, 400], 0.02)
+        assert (over['boxes'][1]['low'], over['boxes'][1]['height_m']) == (True, 0.04), 'the page draws it in yellow'
+        assert node.camera_window(1, 0.05) == (1, b'', ''), 'the same photo is not sent twice'
+        page = json.loads(node.snapshot_json())
+        assert page['victim_alert'] == '사람 발견 1.8 m (신뢰도 88 %)' and page['yolo_count'] == 2
+        assert [p['person'] for p in page['scene']['pins']] == [True] and node.scene.fetch('/api/pins/1.jpg')
+
+        node._cb_stream_gate_status(String(data=json.dumps({'state': 'BLOCKED'})))
+        page = json.loads(node.snapshot_json())
+        assert page['yolo_by'] == [] and not page['yolo_online'] and node.camera_window(0, 0.1)[2] == '{}'
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_the_alarm_says_how_sure_the_server_is():
+    def said(*people):
+        return wtn.person_text({'models': NAMES['models'], 'boxes': [
+            {'name': 'chair', 'word': '의자', 'score': 0.9, 'distance_m': 1.0}] + [
+            {'name': 'person', 'word': word, 'score': score, 'distance_m': far} for word, score, far in people]})
+    assert said() == ''
+    assert said(('사람?', 0.31, None)) == ''
+    assert said(('사람?', 0.99, 1.0)) == ''
+    assert said(('사람?', 0.9, 1.0), ('사람', 0.7, 2.04)) == '사람 발견 2.0 m (신뢰도 70 %)'
+
+
+def test_a_possible_person_keeps_the_box_without_an_alarm_event_or_person_pin(telemetry_clock, monkeypatch):
+    from std_msgs.msg import String
+    node, _ = telemetry_clock
+    said = {**NAMES, 'boxes': [{**NAMES['boxes'][0], 'word': '사람?'}],
+            'things': [{**NAMES['things'][0], 'word': '사람?'}]}
+    monkeypatch.setattr(node, '_server_names', lambda: said)
+    seen = []
+    monkeypatch.setattr(node.scene, 'offer_people', lambda stamp, confirmed: seen.append((stamp, confirmed)))
+    cursor = node.current_event_seq()
+    node._server_looked(said)
+    page = json.loads(node.snapshot_json())
+    assert seen == [(said['stamp'], False)]
+    assert page['yolo_count'] == 1 and page['victim_alert'] == ''
+    assert page['semantic_objects'] == [] and node.pending_events_after(cursor) == []
+    node._cb_audio_alert(String(data='HELP'))
+    assert json.loads(node.snapshot_json())['audio_alert'] == 'HELP'
+    node._server_looked(NAMES)
+    assert seen[-1] == (NAMES['stamp'], True)
+    assert [event['msg'] for _, event in node.pending_events_after(cursor)] == [
+        'HELP', '사람 발견 1.8 m (신뢰도 88 %)']
+
+
+def test_the_page_learns_how_long_ago_the_map_has_seen_a_thing():
+    buf = wtn.SemanticTelemetryBuffer()
+    buf.ingest_display(json.dumps({'objects': [
+        {'marker_id': 50003, 'class_name': 'person', 'x': 0.3, 'y': -1.9, 'last_seen_s': 100.0},
+        {'marker_id': 50004, 'class_name': 'chair', 'x': 0.0, 'y': 1.0}]}))
+    old, unknown = buf.snapshot(1.0, 930.4)
+    assert old['seen_s'] == 830 and 'last_seen_s' not in old and 'seen_s' not in unknown
+    assert buf.snapshot(1.0, 99.0)[0]['seen_s'] == 0, 'the clocks of two computers differ a little'
+
+
+def test_a_person_whom_only_the_control_pc_saw_is_told_of_when_the_server_goes(telemetry_clock, monkeypatch):
+    """The server saw nobody, so the control PC's alarm was kept back. The next one would come only after 5 s (#130)."""
+    from std_msgs.msg import String
+    node, clock = telemetry_clock
+    said: Any = {**NAMES, 'boxes': [], 'things': []}
+    monkeypatch.setattr(node, '_server_names', lambda: said)
+    node._cb_victim_alert(String(data='SURVIVOR'))
+    assert json.loads(node.snapshot_json())['victim_alert'] == ''
+    clock.now += 1.0
+    said = None
+    assert json.loads(node.snapshot_json())['victim_alert'] == 'SURVIVOR'
+    clock.now += 30.0
+    assert json.loads(node.snapshot_json())['victim_alert'] == '', 'once'
+
+
+def test_a_newer_alarm_is_not_replaced_by_one_that_was_kept_back(telemetry_clock, monkeypatch):
+    from std_msgs.msg import String
+    node, clock = telemetry_clock
+    said: Any = NAMES
+    monkeypatch.setattr(node, '_server_names', lambda: said)
+    node._cb_victim_alert(String(data='1.0 m'))
+    clock.now += 0.5
+    node._server_looked(NAMES)
+    said = None                                                 # the server goes
+    assert json.loads(node.snapshot_json())['victim_alert'].startswith('사람 발견 1.8 m')
+    said = NAMES
+    node._cb_victim_alert(String(data='SURVIVOR'))
+    said = None
+    node._cb_stream_gate_status(String(data=json.dumps({'state': 'BLOCKED'})))
+    assert 'SURVIVOR' not in json.loads(node.snapshot_json())['victim_alert'], 'the gate is closed on purpose'
+
+
+def test_a_person_of_the_last_start_does_not_get_into_the_memory_of_the_new_one(telemetry_clock):
+    """The wheels count from zero again while the answer of the server is being taken in (#142)."""
+    node, _ = telemetry_clock
+    starts = SimpleNamespace(run='x-0', names=lambda: None, state=lambda: None, stop=lambda: None)
+    node.drive = starts
+    node._server_looked({**NAMES, 'run': 'x-0'})
+    assert len(node._people.out_of_sight([], 200.0)) == 1
+    node._people.forget()
+    starts.run = 'x-1'
+    node._victim_alert_until = 0.0
+    node._server_looked({**NAMES, 'run': 'x-0'})
+    assert node._people.out_of_sight([], 200.0) == [] and node._victim_alert_until == 0.0
+    node.drive = None
+
+
+def test_where_the_server_saw_a_person_stays_on_the_map(telemetry_clock, monkeypatch):
+    node, clock = telemetry_clock
+    said: Any = NAMES
+    monkeypatch.setattr(node, '_server_names', lambda: said)
+
+    def people():
+        return [(o['x'], o.get('seen_s')) for o in json.loads(node.snapshot_json())['semantic_objects']
+                if o['class_name'] == 'person']
+    node._server_looked(NAMES)
+    assert people() == [(3.3, None)]
+    clock.now += 90.0
+    said = {**NAMES, 'boxes': [], 'things': []}                # the robot looks elsewhere
+    assert people() == [(3.3, 90)]
+    said = None                                                 # and the server has gone
+    assert people() == [(3.3, 90)]
+
+
+def test_how_long_ago_is_told_by_the_clock_of_the_robot(telemetry_clock):
+    """The photos carry its time. The control PC's clock may be seconds away from it."""
+    from nav_msgs.msg import Odometry
+    from std_msgs.msg import String
+    node, clock = telemetry_clock
+    odom = Odometry()
+    odom.header.stamp.sec, odom.pose.pose.orientation.w = 5000, 1.0
+    node._cb_odom(odom)
+    node._cb_display_objects(String(data=json.dumps({'objects': [
+        {'marker_id': 50003, 'class_name': 'person', 'x': 0.3, 'y': -1.9, 'last_seen_s': 4990.0}]})))
+    clock.now += 1.0
+    assert json.loads(node.snapshot_json())['semantic_objects'][0]['seen_s'] == 11
+
+
+def test_two_threads_that_ask_for_the_robot_do_not_throw_it_out_of_its_place(telemetry_clock):
+    """One of them had looked at the clock and was then overtaken: the time ran backwards for it (#130)."""
+    from nav_msgs.msg import Odometry
+    node, clock = telemetry_clock
+    odom = Odometry()
+    odom.pose.pose.orientation.w = 1.0
+    node._cb_odom(odom)
+    assert node._robot_for_view() is not None
+    lock, looks = node._lock, []
+
+    class Watched:
+        def __enter__(self):
+            looks.append('in')
+            return lock.__enter__()
+
+        def __exit__(self, *args):
+            looks.append('out')
+            return lock.__exit__(*args)
+    real = wtn.time.monotonic
+
+    def look():
+        looks.append('time')
+        return real()
+    wtn.time.monotonic = look
+    node._lock = Watched()
+    node._robot_for_view()
+    node._lock, wtn.time.monotonic = lock, real
+    assert looks == ['in', 'time', 'out']
+
+
+def test_of_a_thin_thing_beside_the_robot_the_page_gets_the_nearest_point(telemetry_clock):
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import LaserScan
+    node, _ = telemetry_clock
+    odom = Odometry()
+    odom.header.stamp.sec, odom.pose.pose.orientation.w = 100, 1.0
+    node._cb_odom(odom)
+    ranges = [2.0] * 360
+    ranges[91] = ranges[92] = 0.15                             # only every third ray is drawn
+    scan = LaserScan(angle_increment=math.radians(1.0), range_min=0.12, range_max=3.5, ranges=ranges)
+    scan.header.stamp.sec = 100
+    node._cb_scan(scan)
+    page = json.loads(node.snapshot_json())
+    assert page['min_lidar'] == 0.15 and len(page['scan_pts']) == 120
+    assert min(math.hypot(p['x'] - 0.025, p['y'] + 0.006) for p in page['scan_pts']) == pytest.approx(0.15, abs=0.002)
+
+
+def test_a_wrong_address_of_the_drawing_server_does_not_take_the_controls_away():
+    import rclpy
+
+    was_ok = rclpy.ok()
+    if not was_ok:
+        rclpy.init()
+    node = None
+    try:
+        node = wtn.WebTelemetryNode(parameter_overrides=[
+            rclpy.parameter.Parameter(name, value=value) for name, value in (
+                ('auto_launch_stack', False), ('auto_launch_cartographer', False), ('port', 0),
+                ('drive_view_url', 'https://192.0.2.1:8791'), ('depth_url', 'nonsense'))])
+        assert node.drive is None and json.loads(node.snapshot_json())['drive_view'] is None
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if not was_ok and rclpy.ok():
+            rclpy.shutdown()
+
+
 def test_urdf_requires_a_robot_and_preserves_signed_scan_offset(telemetry_clock):
     from std_msgs.msg import String
 
     node, _ = telemetry_clock
+    node._lidar = None                          # nobody has measured where it really sits
     cursor = node.current_event_seq()
     for xml in ('<robot', '<world name="test"/>'):
         node._cb_robot_description(String(data=xml))
@@ -1080,14 +1565,14 @@ def test_hud_sse_offline_blocks_frozen_yolo_frame():
 
     onopen_start = script.index('es.onopen = () => {')
     onopen_block = script[onopen_start:onopen_start + 900]
-    assert "dom.yoloImg.src = '/video/yolo'" in onopen_block
+    assert 'openYolo()' in onopen_block and "pictureLine('/video/yolo')" in script
     assert "dom.yoloOfflineOverlay.classList.add('hidden')" in onopen_block
 
     onerror_start = script.index('es.onerror = () => {')
     onerror_block = script[onerror_start:onerror_start + 900]
     assert 'liveMode = false' in onerror_block
     assert "dom.yoloImg.classList.add('hidden')" in onerror_block
-    assert "dom.yoloImg.removeAttribute('src')" in onerror_block
+    assert 'closeYolo()' in onerror_block
     assert "dom.yoloOfflineOverlay.classList.remove('hidden')" in onerror_block
 
 
@@ -1099,7 +1584,7 @@ def test_hud_optional_token_header_and_401_badge():
     assert 'AUTH_TOKEN_STORAGE_KEY' in script
     assert 'sessionStorage' in script
     assert 'X-Auth-Token' in script
-    assert script.count('headers: authHeaders()') == 2
+    assert script.count('headers: authHeaders()') == 4
     assert 'res.status === 401' in script
 
     hu_start = script.index('function handleUnauthorized()')
@@ -1263,7 +1748,7 @@ def test_whitespace_auth_token_treated_as_unset():
         assert node.auth_token == ''
         # Whitespace-only token must not enable header auth: unauthenticated POST succeeds.
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-        conn.request('POST', '/api/teleop', body=json.dumps({'v': 0.1, 'w': 0.0}),
+        conn.request('POST', '/api/teleop', body=json.dumps({**held(), 'v': 0.1}),
                      headers={'Content-Type': 'application/json'})
         resp = conn.getresponse()
         resp.read()
@@ -1302,3 +1787,19 @@ def test_hud_css_missing_returns_404(tmp_path):
             node.destroy_node()
         if not was_ok and rclpy.ok():
             rclpy.shutdown()
+
+
+def test_local_camera_waits_for_new_jpeg_without_polling_old_frames(telemetry_clock):
+    from sensor_msgs.msg import Image
+
+    node, clock = telemetry_clock
+    picture = Image(width=2, height=2, step=6, encoding='bgr8', data=[123] * 12)
+    node._cb_detection_image(picture)
+    first, img, meta = node.camera_window(0, 0.01)
+    assert first < 0 and img == node.get_latest_jpeg() and meta == '{}'
+    assert not node.camera_window(first, 0.01)[1]
+    node._cb_detection_image(picture)
+    second, img, _ = node.camera_window(first, 0.01)
+    assert second < first and img == node.get_latest_jpeg()
+    clock.now += 3.1
+    assert node.camera_window(second, 0.01)[1] == node._placeholder_jpeg

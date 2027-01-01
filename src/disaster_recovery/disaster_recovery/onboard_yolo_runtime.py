@@ -3,9 +3,11 @@
 Moved here from scripts/yolo/ncnn_runner.py so the onboard node can import it; the script now re-exports it. ncnn is
 imported only inside NcnnDetector, after set_thread_env(), so the manifest checks run where ncnn is not installed.
 """
+import importlib
 import json
 import os
-from typing import Any, Dict, Mapping, Optional, Tuple
+import warnings
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -62,6 +64,14 @@ def set_thread_env(num_threads: int) -> None:
     os.environ.setdefault('MKL_NUM_THREADS', '1')
 
 
+def _resize_for_letterbox(bgr: np.ndarray, lb: dec.Letterbox) -> np.ndarray:
+    # OpenCV 4.5.4 on Pi rejects even contiguous 1x1 BGR inputs when enlarged.
+    # Linear interpolation of a single pixel is constant in every channel.
+    if bgr.shape[:2] == (1, 1):
+        return np.broadcast_to(bgr, (lb.new_h, lb.new_w, *bgr.shape[2:])).copy()
+    return cv2.resize(bgr, (lb.new_w, lb.new_h), interpolation=cv2.INTER_LINEAR)
+
+
 def preprocess(bgr: np.ndarray, imgsz: int) -> Tuple[np.ndarray, dec.Letterbox]:
     """BGR frame -> (3, imgsz, imgsz) float32 RGB in [0, 1] on a 114-grey letterbox canvas."""
     h, w = bgr.shape[:2]
@@ -70,10 +80,43 @@ def preprocess(bgr: np.ndarray, imgsz: int) -> Tuple[np.ndarray, dec.Letterbox]:
     if (lb.new_w, lb.new_h) == (w, h):
         resized = bgr
     else:
-        resized = cv2.resize(bgr, (lb.new_w, lb.new_h), interpolation=cv2.INTER_LINEAR)
+        resized = _resize_for_letterbox(bgr, lb)
     canvas[lb.pad_y:lb.pad_y + lb.new_h, lb.pad_x:lb.pad_x + lb.new_w] = resized
     chw = canvas[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
     return np.ascontiguousarray(chw), lb
+
+
+def select_preprocessor(native: bool) -> Callable[[np.ndarray, int], Tuple[np.ndarray, dec.Letterbox]]:
+    """Select once at model load. The built-in NumPy path remains available without a C++ compiler."""
+    if not native:
+        return preprocess
+
+    def native_preprocess(bgr: np.ndarray, imgsz: int) -> Tuple[np.ndarray, dec.Letterbox]:
+        if imgsz != 416 or bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
+            return preprocess(bgr, imgsz)
+        h, w = bgr.shape[:2]
+        lb = dec.letterbox_params(w, h, imgsz)
+        if (lb.new_w, lb.new_h) == (w, h):
+            resized = np.ascontiguousarray(bgr)
+        else:
+            resized = _resize_for_letterbox(bgr, lb)
+        buf = pack(resized, lb.pad_x, lb.pad_y)
+        return np.frombuffer(buf, dtype=np.float32).reshape(3, imgsz, imgsz), lb
+
+    try:
+        pack = importlib.import_module('disaster_recovery._yolo_input').pack
+        # Verify all levels, channel order and both borders before handing frames to the worker.
+        data = np.arange(416 * 312 * 3, dtype=np.uint8)
+        for shape in ((416, 312, 3), (312, 416, 3)):
+            probe = data.reshape(shape)
+            got, _ = native_preprocess(probe, 416)
+            expected, _ = preprocess(probe, 416)
+            if not np.array_equal(got.view(np.uint32), expected.view(np.uint32)):
+                raise ValueError('input conversion differs from the reference')
+    except (ImportError, AttributeError, BufferError, OSError, TypeError, ValueError, RuntimeError) as exc:
+        warnings.warn(f'Native YOLO input unavailable, using NumPy: {exc}', RuntimeWarning, stacklevel=2)
+        return preprocess
+    return native_preprocess
 
 
 class NcnnDetector:
@@ -101,6 +144,7 @@ class NcnnDetector:
                 self.net.load_model(os.path.join(model_dir, "model.ncnn.bin")):
             raise RuntimeError(f"ncnn could not load the model in {model_dir}")
         self._ncnn = ncnn
+        self._preprocess = select_preprocessor(os.environ.get('TB3_YOLO_NATIVE') == '1')
 
     def raw(self, chw: np.ndarray) -> np.ndarray:
         """The output blob as ncnn returns it (shape not normalised)."""
@@ -125,7 +169,7 @@ class NcnnDetector:
 
     def detect(self, bgr: np.ndarray, conf_thres: float = 0.25, iou_thres: float = 0.7,
                max_det: int = 100) -> np.ndarray:
-        chw, lb = preprocess(bgr, self.imgsz)
+        chw, lb = self._preprocess(bgr, self.imgsz)
         raw = dec.normalize_raw_output(self.raw(chw), self.nc, self.imgsz)
         h, w = bgr.shape[:2]
         return dec.decode_detections(raw, conf_thres, iou_thres, lb, w, h, max_det=max_det)

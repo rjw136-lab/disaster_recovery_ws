@@ -1,0 +1,6 @@
+# 2026-12-24 caster-first reference. For the wheel-first build read docs/FRONT_DRIVE.md before deployment.
+# Host LiDAR pose in base_footprint. Keep this in sync with the scan pose in recovery_params_real.yaml.
+lidar:
+  x_m: 0.025
+  y_m: -0.006
+  yaw_deg: 2.6

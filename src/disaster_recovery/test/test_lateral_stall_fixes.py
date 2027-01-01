@@ -267,12 +267,13 @@ def test_near_ray_latch_releases_on_011_to_014_recovery():
     scan_11[90] = 0.110
     r1 = shield.filter(v_nom=0.12, w_nom=0.0, rx=0.0, ry=0.0, rth=0.0, scan_ranges=scan_11, update_stats=True)
     assert r1.min_h_static < 0.0
-    assert int(shield._near_ray_ttl[90]) == 6
+    assert shield._near_ray_ttl is not None and int(shield._near_ray_ttl[90]) == 6
 
     # Tick 2: robot clears slightly so beam 90 recovers to 0.140 m -> h > 0 AND latch releases (TTL == 0)
     scan_14 = np.full(360, 3.5, dtype=np.float64)
     scan_14[90] = 0.140
     r2 = shield.filter(v_nom=0.12, w_nom=0.0, rx=0.0, ry=-0.02, rth=0.0, scan_ranges=scan_14, update_stats=True)
+    assert shield._near_ray_ttl is not None
     ttl_after_140 = int(shield._near_ray_ttl[90])
     assert r2.min_h_static > 0.0, f"Expected h > 0 at 0.140 m recovery, got {r2.min_h_static:.6f}"
     assert ttl_after_140 == 0, f"Expected latch released (TTL=0), got {ttl_after_140}"
@@ -290,6 +291,7 @@ def test_near_ray_latch_releases_on_011_to_014_recovery():
     scan_130 = np.full(360, 3.5, dtype=np.float64)
     scan_130[90] = 0.130
     shield.filter(v_nom=0.12, w_nom=0.0, rx=0.0, ry=0.0, rth=0.0, scan_ranges=scan_130, update_stats=True)
+    assert shield._near_ray_last_r is not None
     assert math.isclose(float(shield._near_ray_last_r[90]), 0.130, abs_tol=1e-6)
     scan_inf = np.full(360, 3.5, dtype=np.float64)
     scan_inf[90] = math.inf
@@ -969,8 +971,8 @@ def _make_proposed_backtracking_ctrl():
     c._icp_section_last_log = 0.0
     c._icp_run_count = 0
     c._icp_skip_count = 0
-    c.perform_scan_matching_correction = lambda: None
-    c.stop_robot = lambda: c.cmds.append((0.0, 0.0))
+    setattr(c, 'perform_scan_matching_correction', lambda: None)
+    setattr(c, 'stop_robot', lambda: c.cmds.append((0.0, 0.0)))
     c.smoke_lidar_noise_prob = 0.0
     c.enable_lidar_despike = False
     c._scan_tick_seq = 0
@@ -1161,6 +1163,7 @@ class _FakeTD3:
 def _make_method_a_ctrl(state, td3):
     """RecoveryController on the Method A (baseline) backtracking path, optionally with TD3 local avoidance."""
     c = _make_proposed_backtracking_ctrl()
+    c._route_localizer = None         # as __init__ leaves it when enable_route_localizer is off
     c.recovery_strategy = "method_a"
     c.state = state
     # OBSTACLE_HOLD is entered from ROTATE/TRANSLATE and resumes into it once the obstacle clears.

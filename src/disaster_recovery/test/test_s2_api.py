@@ -137,12 +137,12 @@ SIGNATURES: Dict[str, str] = {
         "(self, v_nom, w_nom, rx=0.0, ry=0.0, rth=0.0, dt=None, scan_ranges=None, angle_min=0.0, angle_increment=None, "
         "scan_pts_sensor=None, scan_pose=None, dynamic_obstacles=None, ch1_obstacles=None, ch2_hazards=None, "
         "lifo_waypoints=None, safe_escape_wp=None, update_stats=True, prefer_no_reverse=False, "
-        "suppress_tangential_steer=False, now_sec=None)"
+        "suppress_tangential_steer=False, now_sec=None, rays=None)"
     ),
     "cbf_safety_shield.DiscreteSoftCBFShield.build_constraints": (
         "(self, rx=0.0, ry=0.0, rth=0.0, dt=None, scan_ranges=None, angle_min=0.0, angle_increment=None, "
         "scan_pts_sensor=None, scan_pose=None, dynamic_obstacles=None, ch1_obstacles=None, ch2_hazards=None, "
-        "lifo_waypoints=None, safe_escape_wp=None, use_near_latch=False)"
+        "lifo_waypoints=None, safe_escape_wp=None, use_near_latch=False, rays=None)"
     ),
     "cbf_safety_shield.DiscreteSoftCBFShield.enforce_post_deadzone_safety": "(self, v_dz, w_dz, v_cbf, w_cbf)",
     "cbf_safety_shield.DiscreteSoftCBFShield.get_stats": "(self)",
@@ -160,7 +160,7 @@ SIGNATURES: Dict[str, str] = {
     ),
     "cbf_safety_shield.transform_scan_to_base_footprint": (
         "(scan_ranges=None, angle_min=0.0, angle_increment=None, scan_pts_sensor=None, lidar_offset_x=-0.032, "
-        "lidar_offset_y=0.0, min_range=0.12, max_range=1.2, cos_lut=None, sin_lut=None)"
+        "lidar_offset_y=0.0, min_range=0.12, max_range=1.2, cos_lut=None, sin_lut=None, origins=None)"
     ),
     "cbf_safety_shield.voxel_downsample_nearest_2circle": (
         "(pts_body, l_f=0.02, l_r=0.06, voxel_size=0.1, max_points=16, max_dist_m=1.2)"
@@ -189,7 +189,7 @@ SIGNATURES: Dict[str, str] = {
     "dynamic_tracker.DynamicObstacleTracker.update": (
         "(self, rx, ry, rth, raw_ranges, scan_stamp_sec, now_sec=None, omega=0.0, angle_min=0.0, angle_increment=None, "
         "external_observed_free=None, ext_origin_ix=0, ext_origin_iy=0, ext_res=0.04, freeze_velocity=False, "
-        "spike_ratio=0.0, scan_corrupted=False)"
+        "spike_ratio=0.0, scan_corrupted=False, rays=None, beam_s=0.0)"
     ),
     "dynamic_tracker.DynamicObstacleTracker.sync_icp_correction": "(self, old_corr, new_corr)",
     "dynamic_tracker.DynamicObstacleTracker.predict_future": "(self, track, tau)",
@@ -202,12 +202,13 @@ SIGNATURES: Dict[str, str] = {
         "(self, now_sec=None, horizons=None, weights=None)"
     ),
     "dynamic_tracker.DynamicObstacleTracker._kf_step_and_associate": (
-        "(self, detections, dt, stamp_sec, freeze_velocity=False, allow_confirm=True, rot_guard_active=False)"
+        "(self, detections, dt, stamp_sec, freeze_velocity=False, allow_confirm=True, rot_guard_active=False, "
+        "ages=None)"
     ),
     "dynamic_tracker.DynamicObstacleTracker._recenter_grid": "(self, rx, ry)",
     "dynamic_tracker.DynamicObstacleTracker._update_background_grids": (
         "(self, rx, ry, rth, ranges, cos_lut, sin_lut, r_valid, wx_valid, wy_valid, ix_valid, iy_valid, "
-        "pre_obs_free_valid, rot_guard_active=False)"
+        "pre_obs_free_valid, rot_guard_active=False, offsets=None)"
     ),
     "dynamic_tracker._build_ego_grid_xy": "()",
     "dynamic_tracker.correct_cluster_center_and_radius": (
@@ -224,7 +225,9 @@ SIGNATURES: Dict[str, str] = {
     ),
     "local_grid_planner.RollingLocalGrid.reset": "(self)",
     "local_grid_planner.RollingLocalGrid.sync_icp_correction": "(self, old_corr, new_corr)",
-    "local_grid_planner.RollingLocalGrid.update_scan": "(self, rx, ry, rth, scan_pts_robot, raw_ranges=None)",
+    "local_grid_planner.RollingLocalGrid.update_scan": (
+        "(self, rx, ry, rth, scan_pts_robot, raw_ranges=None, ray_angles=None, lidar=(0.0, 0.0))"
+    ),
     "local_grid_planner.RollingLocalGrid.build_cost_maps": (
         "(self, rx, ry, extra_world_pts=None, tight=False, semantic_obstacles=None, semantic_hazards=None, "
         "dynamic_obstacles=None, reuse_soft_cost=None, path_dir=None, waypoint_list=None)"
@@ -240,11 +243,11 @@ SIGNATURES: Dict[str, str] = {
     ),
     "local_grid_planner.ProposedRecoveryPlanner.reset": "(self)",
     "local_grid_planner.ProposedRecoveryPlanner.sync_icp_correction": "(self, old_corr, new_corr)",
-    "local_grid_planner.ProposedRecoveryPlanner.observe": "(self, rx, ry, rth, scan_pts)",
+    "local_grid_planner.ProposedRecoveryPlanner.observe": "(self, rx, ry, rth, scan_pts, lidar=(0.0, 0.0))",
     "local_grid_planner.ProposedRecoveryPlanner.step": (
         "(self, rx, ry, rth, waypoint_stack, start_pose, scan_pts, v_max, w_max, now_sec, wp_reach_radius, "
         "docking_dist_th, raw_ranges=None, semantic_obstacles=None, semantic_hazards=None, dynamic_obstacles=None, "
-        "cbf_intervened=False, cbf_max_slack=0.0, cbf_singularity=0.0, applied_v=None, applied_w=None)"
+        "cbf_intervened=False, cbf_max_slack=0.0, cbf_singularity=0.0, applied_v=None, applied_w=None, map_scan=None)"
     ),
     "local_grid_planner.ProposedRecoveryPlanner.get_last_path_world": "(self)",
     "local_grid_planner.ProposedRecoveryPlanner._plan_topological_astar": (

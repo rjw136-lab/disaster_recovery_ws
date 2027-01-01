@@ -269,8 +269,8 @@ class ArucoDetectorNode(Node):
         print(f"  - 기준 마커 크기: {self.marker_size * 100.0:.1f} cm ({self.marker_size} m)")
         print(f"  - 카메라 토픽: {img_topic}")
         print("  - 웹 브라우저 실시간 스트리밍:")
-        print("      👉 Tailscale:   http://100.91.141.24:8080")
-        print("      👉 로컬 접속:   http://192.168.0.135:8080")
+        print("      👉 Tailscale:   http://<tailscale-ip>:8080")
+        print("      👉 로컬 접속:   http://<lan-ip>:8080")
         print("=" * 65)
         print("📷 카메라 측정 진행 중입니다. 카메라 앞에 마커를 비춰주세요...\n")
 
@@ -457,12 +457,12 @@ class ArucoDetectorNode(Node):
                     else:
                         print(f"   ▶ 마커 ID: {d['id']:<2} | 중심 좌표: (X={d['cx']}, Y={d['cy']}) | 크기: {d['side_len']}px")
                 print(f"   ▶ 측정 모델:   {self.calib_type} (마커 기준 크기: {self.marker_size*100.0:.1f} cm)")
-                print(f"   ▶ 저장된 사진: /home/lab/detected_result.jpg")
-                print(f"   ▶ 실시간 화면: http://100.91.141.24:8080")
+                print(f"   ▶ 저장된 사진: {os.path.expanduser('~/detected_result.jpg')}")
+                print(f"   ▶ 실시간 화면: http://<tailscale-ip>:8080")
                 print("=" * 65 + "\n")
                 sys.stdout.flush()
 
-                cv2.imwrite("/home/lab/detected_result.jpg", annotated_image)
+                cv2.imwrite(os.path.expanduser("~/detected_result.jpg"), annotated_image)
 
         else:
             self.marker_detected_once = False

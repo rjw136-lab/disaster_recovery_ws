@@ -23,11 +23,14 @@ _POSE_ABS_LIMIT_M = 1.0e5
 
 
 class Waypoint:
-    def __init__(self, x: float, y: float, theta: float, scan_pts=None):
+    def __init__(self, x: float, y: float, theta: float, scan_pts=None, match_pts=None, scan_pose=None):
         self.x = x
         self.y = y
         self.theta = theta
         self.scan_pts = scan_pts  # Nx2 numpy array of Cartesian laser points in robot frame
+        self.match_pts = match_pts  # every beam of the same scan in base_link, the reference of the scan matching
+        # Pose the scan was taken at. A waypoint is logged up to one scan period later: 4 cm and 7 deg in a turn (#139).
+        self.scan_pose = scan_pose
 
     def distance_to(self, other_x: float, other_y: float) -> float:
         return math.hypot(self.x - other_x, self.y - other_y)

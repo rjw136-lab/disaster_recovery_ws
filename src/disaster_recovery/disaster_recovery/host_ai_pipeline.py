@@ -37,6 +37,7 @@ import os
 import threading
 import queue
 import time
+from typing import Optional
 import numpy as np
 import cv2
 try:
@@ -51,7 +52,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
-from std_msgs.msg import Header, String, Bool, Float32, UInt8MultiArray
+from std_msgs.msg import Header, String, Bool, UInt8MultiArray
 from sensor_msgs.msg import Image, CompressedImage
 
 from disaster_recovery.survivor_alert_gate import SurvivorAlertGate
@@ -221,7 +222,7 @@ class HostAIPipelineNode(Node):
 
         # 2. Audio Model (Faster-Whisper)
         self.whisper_model = None
-        self.audio_queue = queue.Queue(maxsize=100)
+        self.audio_queue: queue.Queue = queue.Queue(maxsize=100)
         if WHISPER_AVAILABLE:
             target_whisper_dev = self.whisper_device
             if target_whisper_dev == 'cuda' and not (TORCH_AVAILABLE and torch.cuda.is_available()):
@@ -237,7 +238,8 @@ class HostAIPipelineNode(Node):
                 if target_whisper_dev == 'cuda':
                     whisper_kwargs['device_index'] = self.device_id
                 self.whisper_model = WhisperModel(self.whisper_size, **whisper_kwargs)
-                dev_label = f"cuda:{self.device_id}" if target_whisper_dev == 'cuda' else f"cpu ({self.whisper_cpu_threads} threads)"
+                dev_label = (f"cuda:{self.device_id}" if target_whisper_dev == 'cuda'
+                             else f"cpu ({self.whisper_cpu_threads} threads)")
                 self.get_logger().info(
                     f"Faster-Whisper ({self.whisper_size}, {self.whisper_compute_type}) initialized "
                     f"successfully on {dev_label}."
@@ -245,7 +247,8 @@ class HostAIPipelineNode(Node):
             except Exception as e:
                 self.get_logger().warn(f"Faster-Whisper on {target_whisper_dev} failed: {e}. Falling back to CPU int8.")
                 try:
-                    self.whisper_model = WhisperModel(self.whisper_size, device="cpu", compute_type="int8", cpu_threads=4)
+                    self.whisper_model = WhisperModel(
+                        self.whisper_size, device="cpu", compute_type="int8", cpu_threads=4)
                     self.get_logger().info("Faster-Whisper CPU default fallback initialized.")
                 except Exception as ex:
                     self.get_logger().error(f"Whisper completely unavailable: {ex}")
@@ -290,6 +293,8 @@ class HostAIPipelineNode(Node):
         self.sub_enable_hb = self.create_subscription(Bool, '/host/enable_heartbeat', self._cb_enable_heartbeat, 10)
         self.pub_detection_img = self.create_publisher(Image, '/detection/image', 1)
         self.pub_detection_objects = self.create_publisher(String, '/detection/objects', 10)
+        # The upright picture without drawings for the web page on this PC; the robot does not subscribe to it (#127)
+        self.pub_upright = self.create_publisher(CompressedImage, '/host/camera_upright/compressed', 1)
         self.pub_victim_alert = self.create_publisher(String, '/disaster/victim_alert', 10)
         self.pub_audio_alert = self.create_publisher(String, '/disaster/audio_alert', 10)
 
@@ -427,14 +432,29 @@ class HostAIPipelineNode(Node):
                 orig_width=orig_w,
                 orig_height=orig_h,
             )
+            self.publish_upright(frame, frame_stamp, frame_id)
+
+    def publish_upright(self, frame, stamp, frame_id):
+        """Every picture of the camera (#130), with the robot's own time stamp, and only while somebody listens."""
+        if stamp is None or self.pub_upright.get_subscription_count() == 0:
+            return
+        ok, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if not ok:
+            return
+        msg = CompressedImage()
+        msg.header.stamp = stamp
+        msg.header.frame_id = str(frame_id)
+        msg.format = 'jpeg'
+        msg.data = buf.tobytes()
+        self.pub_upright.publish(msg)
 
     def process_frame(
         self,
         cv_img,
         stamp=None,
-        frame_id: str = None,
-        orig_width: int = None,
-        orig_height: int = None,
+        frame_id: Optional[str] = None,
+        orig_width: Optional[int] = None,
+        orig_height: Optional[int] = None,
     ):
         if self.yolo_model is None:
             return
@@ -444,14 +464,10 @@ class HostAIPipelineNode(Node):
         if frame_id is None:
             frame_id = self.latest_frame_id or 'camera_rgb_optical_frame'
 
-        rot_h, rot_w = cv_img.shape[:2]
+        rot_h, rot_w = int(cv_img.shape[0]), int(cv_img.shape[1])
         if orig_width is None or orig_height is None:
-            if self.rotation_angle in (90, 270):
-                orig_width = rot_h
-                orig_height = rot_w
-            else:
-                orig_width = rot_w
-                orig_height = rot_h
+            sideways = self.rotation_angle in (90, 270)
+            orig_width, orig_height = (rot_h, rot_w) if sideways else (rot_w, rot_h)
 
         # Perform inference on GTX 1050 Ti
         # If only_person is enabled, restrict YOLO detection strictly to class 0 ('person')

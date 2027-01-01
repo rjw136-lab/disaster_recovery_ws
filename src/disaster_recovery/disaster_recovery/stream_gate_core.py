@@ -43,6 +43,7 @@ class StreamGateCore:
         require_first_heartbeat: bool = True,
         force_active: bool = False,
         start_s: float = 0.0,
+        camera_forward_hz: float = 0.0,
     ) -> None:
         self._sup = FailoverSupervisor(
             heartbeat_timeout_s=heartbeat_timeout_s,
@@ -52,6 +53,8 @@ class StreamGateCore:
             force_active=force_active,
             start_s=start_s,
         )
+        self._frame_period = 1./camera_forward_hz if camera_forward_hz > 0. else 0.
+        self._frame_due = None
         self._streams: Dict[str, StreamCounters] = {name: StreamCounters() for name in stream_names}
 
     def is_blocked(self, now_s: float) -> bool:
@@ -73,12 +76,21 @@ class StreamGateCore:
         return self._sup.should_publish(now_s)
 
     def on_message(self, stream: str, nbytes: int, now_s: float) -> bool:
-        """Record an incoming packet on `stream` and return True iff `not should_publish(now)`."""
+        """Record an incoming packet on `stream` and apply any outbound camera rate limit."""
         counters = self._streams.get(stream)
         if counters is None:
             raise ValueError(f'unknown stream: {stream!r}')
         self._sup.update(now_s)
         forward = not self._sup.should_publish(now_s)
+        if stream == 'camera' and self._frame_period:
+            if not forward:
+                self._frame_due = None
+            elif self._frame_due is None or abs(self._frame_due-now_s) > self._frame_period + 1.e-6:
+                self._frame_due = now_s + self._frame_period
+            elif now_s + 1.e-6 < self._frame_due:
+                forward = False
+            else:
+                self._frame_due += self._frame_period
         size = max(0, int(nbytes))
         if not forward:
             counters.dropped_msgs += 1

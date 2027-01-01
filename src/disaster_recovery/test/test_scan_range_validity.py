@@ -126,6 +126,7 @@ def test_smoke_simulation_is_the_same_with_and_without_the_range_limit():
 def _blackbox():
     node = BlackboxRecorderNode.__new__(BlackboxRecorderNode)
     node.curr_min_scan = 99.0
+    node.scan_file = None                       # not recording
     return node
 
 

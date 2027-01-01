@@ -1,6 +1,6 @@
 # 🚨 Disaster Recovery TurtleBot3 Burger
 
-> 이 문서는 개발 과정과 모든 실험 기록을 담은 **상세판**이다. 지금 무엇이 구현돼 있고 어떻게 실행하는지는 [`README.md`](README.md)에 짧게 정리했다.
+> 이 문서는 개발 과정과 모든 실험 기록을 담은 **상세판**이다. 주요 기능은 [프로젝트 소개](README.md), 실행 방법은 [운용 지침](docs/OPERATION_GUIDE.md)에 정리했다.
 > 2026-12-23 이전 `CHANGELOG.md`와 트러블슈팅 기록의 `README.md` 절 번호는 이 상세판을 가리킨다.
 
 <p align="center">
@@ -161,7 +161,7 @@ ArUco ID 0의 한 변은 시뮬레이션·실차 모두 `0.10 m`(`10.0 cm`)다. 
 
 |시기|주요 변경과 검증|
 |-|-|
-|**2026-12-22–23**|복귀 중 위치 보정, Robust CBF 연결, Pi 계산 시간, 로봇의 시작·정지 절차를 고쳐 `main`에 합치고 로봇에 설치했다(`#101`–`#126`, [§7.18](#return-20261223)).|
+|**2026-12-22–24**|복귀 중 위치 보정, Robust CBF 연결, Pi 계산 시간, 로봇의 시작·정지 절차를 고쳐 `main`에 합치고 로봇에 설치했다(`#101`–`#126`). 웹 관제 화면과 블랙박스의 LiDAR 저장은 로봇에 설치하지 않았다(`#127`–`#129`, [§7.18](#return-20261223)).|
 |**2026-12-16**|[배속·병렬성](#parallel-gazebo), [Soft CBF 교정][r9], [MATLAB과 연산 환경별 대조][r10]에서 기존 기록을 재검토했다.|
 |**2026-12-15**|**별도 연구**·[Stage 6-R8 개발 시험][r5], [Pi 부하](#r8-pi), [온보드 YOLO][r7], [Robust CBF 설계와 오프라인 원형][r8], [독립 검산](#robust-pi), [내부 프로토콜 고정과 750슬롯 실행 착수][r6]|
 |**2026-12-14**|[제어 후보 Stage 1–6][r4], 초기 Stage 7-A·B, [R1–R7 교정과 반례](#stage6-review), [R8 시간·접촉·제어기 교정](#r8-revisions)을 별도 사본에서 진행했다.|
@@ -1647,20 +1647,22 @@ python3 scripts/host/stop.py
 **웹 관제.** [`web_telemetry_node.py`][r47]와 [`phase4_telemetry_hud.html`][r48]이 화면을 구성한다. 기본 수신 주소는 `127.0.0.1`, 포트는 `8080`이다. 같은 호스트에서 `http://localhost:8080`을 연다. 기본 `auth_token`은 비어 있다. 설정하면 조종·연결 신호 변경 요청에 `X-Auth-Token`을 확인한다.
 
 - 단독 실행은 ROS 그래프에 보이는 노드명으로 중복 기동 여부를 판단한다. `auto_launch_stack:=true`이면 `host_ai_pipeline`이 없을 때 `host_station.launch.py`를 시작한다. `auto_launch_cartographer:=true`이고 `cartographer_node`가 없으면 `turtlebot3_cartographer`도 시작한다. `host_station.launch.py use_web_hud:=true`로 함께 띄운 경우에는 `auto_launch_stack:=false`가 전달된다.
-- `/map`의 점유 격자와 `/robot_description`의 TB3 URDF를 위에서 본 화면에 표시한다. 상태는 서버 발신 이벤트(SSE) `/api/events`로 기본 10 Hz에 보내고 지도 이미지는 `/api/map.png`로 제공한다. `/detection/image`는 `/video/yolo`의 MJPEG 영상으로 보낸다(반복마다 0.067 s 대기, 최대 약 15 FPS). 사람과 음성 경보도 표시한다.
+- **보는 방법([`#127`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-127)).** 로봇 뒤에서 본 3D 화면과 위에서 본 지도를 바꿔 볼 수 있다. 카메라 사진의 바닥을 지도에 펼치고, 핀을 누르면 그 자리에서 찍은 사진이 뜬다. 조종, 복귀 진단, 센서, 기록은 띄우는 창이다. 환경 변수 `DEPTH_URL`과 `DEPTH_TOKEN`을 주면 GPU 서버의 `scripts/server/depth_server.py`가 앞쪽 물체의 깊이를 계산한다.
+- **AI 화면([`#129`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-129)).** 환경 변수 `DRIVE_VIEW_URL`과 `DRIVE_VIEW_TOKEN`을 주면 GPU 서버가 카메라 사진으로 그린 로봇 뒤 화면을 보여 준다. `AI 화면` 버튼으로 켜고 끈다. 서버가 답하지 않으면 3D 구조 화면으로 바뀐다. 켜는 방법은 [§7.18](#drive-view)에 있다.
+- `/map`의 점유 격자와 `/robot_description`의 TB3 URDF를 위에서 본 화면에 표시한다. 상태는 서버 발신 이벤트(SSE) `/api/events`로 기본 10 Hz에 보내고 지도 이미지는 `/api/map.png`로 제공한다. `/detection/image`는 `/video/yolo`로 보낸다(반복마다 0.067 s 대기, 최대 약 15 FPS). 화면은 WebSocket으로 받고, 다른 프로그램은 MJPEG로 받을 수 있다. 사람과 음성 경보도 표시한다.
 - **복귀 진단**을 펼치면 `/recovery/status`의 상태와 원인(`FAULTS`), CBF 누적 통계 9개, 온보드 YOLO의 단계별 최근 지연·지수이동평균(EMA)과 제외 사유 6종을 볼 수 있다. 상단 Hz는 SSE 설정값이다. 선속도·각속도는 `/cmd_vel` 명령이다. MQ-2 표시 기준 0.40과 제어기의 `gas_threshold` 설정은 다를 수 있다.
 - `topics`의 `age_s`는 웹 노드가 유효한 값을 받은 뒤 단조 시계로 잰 초 단위 경과 시간이다. 가스 4개 토픽은 2초, 게이트·온보드 상태는 3.5초, 나머지 7개 주기 토픽은 3초부터 `online=false`로 표시한다. 처음부터 미수신인 경우와 수신 지연, I2C 오류, 실제 0을 구분한다. `/aruco/dock_complete`와 `/blackbox/trigger` 로그는 신호 수신만 뜻한다.
-- 방향 패드나 `WASD`·방향키를 누르는 동안 `/cmd_vel_remote`로 명령을 보낸다. `Space`는 정지다. 웹 노드는 이동 중 입력이 0.20 s 넘게 끊겼는지 0.05 s 주기로 확인하고 0 명령을 발행한다. 제어기 자체의 원격 명령 감시 문턱 1.0 s와 별개다.
+- 방향 패드나 `WASD`·방향키를 누르는 동안 `/cmd_vel_remote`로 명령을 보낸다. 명령마다 번호가 있어 늦게 도착한 이동 명령은 버린다. `Space`는 정지다. 웹 노드는 이동 중 입력이 0.20 s 넘게 끊겼는지 0.05 s 주기로 확인하고 0 명령을 발행한다. 제어기 자체의 원격 명령 감시 문턱 1.0 s와 별개다.
 - `H` 키는 `/host/enable_heartbeat`로 호스트 AI에 발행 중단·재개를 요청한다. 실제 `/heartbeat` 수신 여부는 **호스트 HB**에서 확인한다. 물리적인 비상 정지 기능은 없다.
 - SSE 연결이 끊기거나 3.5초 동안 상태 스냅샷이 없으면 이동 입력을 해제한다. 이동 중이었다면 정지 요청을 보내고 재연결 후 새 입력을 기다린다. HTTP 화면은 연결 대기 중에 모의 데이터를 표시하지 않는다. HTML 파일을 직접 열면 동적 교차 통로·가스 누출 복도·ArUco 도킹 데모를 볼 수 있다.
 
-**대화형 시뮬레이션.** [`sim.py`](scripts/host/sim.py)는 `/home/lab/disaster_recovery_ws`의 소스·빌드 경로를 쓰고 `--yolo`에서 `/home/lab/ros2_ai_venv`도 참조한다. `ROS_LOCALHOST_ONLY=1`, `ROS_DOMAIN_ID=0`, Gazebo 포트 11345로 설정한다. 기본 `--collapsed`는 붕괴 건물이다. `--tunnel`, `--house`, `--maze`, `--world world`, `--world empty`로 환경을 선택한다. `--headless`는 `gzclient`만 끈다. Cartographer와 RViz2는 `--no-slam`으로, 내장 조종기는 `--no-teleop`으로 끈다. `--stop`은 관련 프로세스를 정리한다.
+**대화형 시뮬레이션.** [`sim.py`](scripts/host/sim.py)는 `$HOME/disaster_recovery_ws`의 소스·빌드 경로를 쓰고 `--yolo`에서 `$HOME/ros2_ai_venv`도 참조한다. `ROS_LOCALHOST_ONLY=1`, `ROS_DOMAIN_ID=0`, Gazebo 포트 11345로 설정한다. 기본 `--collapsed`는 붕괴 건물이다. `--tunnel`, `--house`, `--maze`, `--world world`, `--world empty`로 환경을 선택한다. `--headless`는 `gzclient`만 끈다. Cartographer와 RViz2는 `--no-slam`으로, 내장 조종기는 `--no-teleop`으로 끈다. `--stop`은 관련 프로세스를 정리한다.
 
 - `W`·`A`·`S`·`D`는 이동, `Space`는 정지, `Q`는 종료다. `O`는 지나온 경로에 붕괴 암석(`disaster_debris`, 요청 3–6개)을 배치하거나 제거한다. `H`는 내장 신호를 전환하고 `R`은 다시 켠다.
 - **`--yolo`의 차이.** `/camera/image_raw`, `use_compressed:=false`, `rotation_angle:=0`으로 호스트 YOLO26n과 `semantic_map_node`를 시작한다. 호스트 AI가 연결 신호를 보낸다. 내장 신호 스레드는 이 모드에서 시작하지 않는다. 내장 `H`·`R`로 호스트 AI의 발행을 바꿀 수 없다. `--no-teleop`과 YOLO 비활성을 함께 고르면 내장 신호도 없다. 이 스크립트는 기본 `baseline`을 쓰며 `--yolo`에서 도킹 요청은 켜도 `aruco_docking` 노드를 띄우지 않는다.
 - WSL2(WSLg)에서는 `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`를 요청한다. `--software`는 `llvmpipe`를 지정한다. Docker/Xvfb 3D 녹화기는 `unset QT_QPA_PLATFORM_PLUGIN_PATH QT_PLUGIN_PATH` 뒤 `vglrun`과 NVIDIA EGL 설정 파일이 있을 때 `vglrun -d egl`을 사용한다. 그 밖에는 소프트웨어 렌더링을 요청한다. V100의 가속 사용 여부는 실제 실행 환경에서 확인해야 한다.
 
-**실차 통합 실행.** [`start.py`](scripts/host/start.py)는 기본적으로 SSH로 Pi의 `$HOME/disaster_recovery_ws/scripts/rpi/start_all.sh`를 호출하고 호스트 AI·Cartographer·조종기를 시작한다. 켤 때 연결 방식(일반 SSH, Tailscale)을 묻고, Tailscale이면 로봇에 `ROS_TAILSCALE=1`을 주고 PC에도 `~/ros_tailscale.sh`의 설정을 쓴다([`#126`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-126)). `--net lan|tailscale`이나 `--robot-ip`를 주면 묻지 않는다. `--web`은 RViz2와 조종기 대신 `web_telemetry_node`를 켠다. `--host-only`, `--robot-only`, `--tmux`, `--no-cartographer`, `--no-teleop`으로 범위를 바꾼다. 호스트의 작업 경로, 가상 환경과 `/home/lab/yolo26n.pt`가 고정돼 있다. `/home/lab/wasd_teleop.py`가 없거나 `--legacy-teleop`이면 `teleop_twist_keyboard`를 선택한다. `--sim`은 `/home/lab/sim.py`를, [`stop.py`](scripts/host/stop.py)는 같은 폴더의 `start.py --stop`을 실행한다. 이 파일 배치가 없는 설치에서는 아래의 단계별 명령을 참조하라. `--stop`은 로봇을 먼저 끄고 PC를 나중에 끈다. 로봇의 `stop_all.sh`가 남은 프로그램이 없다고 확인한 때만 종료되었다고 알리고 0으로 끝난다. 그 밖에는 경고를 내고 1로 끝난다. 로봇이 응답하는데 꺼진 것을 확인하지 못하면 PC 프로그램은 켜 둔다. PC 신호가 끊기면 켜진 로봇이 3초 뒤 복귀를 시작하기 때문이다([`#124`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-124), [`#125`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-125)).
+**실차 통합 실행.** [`start.py`](scripts/host/start.py)는 기본적으로 SSH로 Pi의 `$HOME/disaster_recovery_ws/scripts/rpi/start_all.sh`를 호출하고 호스트 AI·Cartographer·조종기를 시작한다. 켤 때 연결 방식(일반 SSH, Tailscale)을 묻고, Tailscale이면 로봇에 `ROS_TAILSCALE=1`을 주고 PC에도 `~/ros_tailscale.sh`의 설정을 쓴다([`#126`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-126)). `--net lan|tailscale`이나 `--robot-ip`를 주면 묻지 않는다. `--web`은 RViz2와 조종기 대신 `web_telemetry_node`를 켠다. `--host-only`, `--robot-only`, `--tmux`, `--no-cartographer`, `--no-teleop`으로 범위를 바꾼다. 호스트의 작업 경로, 가상 환경과 `$HOME/yolo26n.pt`가 고정돼 있다. `$HOME/wasd_teleop.py`가 없거나 `--legacy-teleop`이면 `teleop_twist_keyboard`를 선택한다. `--sim`은 `$HOME/sim.py`를, [`stop.py`](scripts/host/stop.py)는 같은 폴더의 `start.py --stop`을 실행한다. 이 파일 배치가 없는 설치에서는 아래의 단계별 명령을 참조하라. `--stop`은 로봇을 먼저 끄고 PC를 나중에 끈다. 로봇의 `stop_all.sh`가 남은 프로그램이 없다고 확인한 때만 종료되었다고 알리고 0으로 끝난다. 그 밖에는 경고를 내고 1로 끝난다. 로봇이 응답하는데 꺼진 것을 확인하지 못하면 PC 프로그램은 켜 둔다. PC 신호가 끊기면 켜진 로봇이 3초 뒤 복귀를 시작하기 때문이다([`#124`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-124), [`#125`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-125)).
 
 <details>
 <summary><strong>설치 · 빌드 · 단계별 수동 실행 및 <code>host_station.launch.py</code> 인자 펼쳐보기</strong></summary>
@@ -1739,7 +1741,7 @@ ros2 pkg executables disaster_recovery
 
 #### 3) 단계별 수동 실행 및 상태 모니터링
 
-**실험실의 통합 실행 경로.** 당시 Tailscale 접속 예는 `ssh lab@100.91.141.24`였다. 이 주소와 계정은 현장 설정이다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`를 사용하면 [통합 스크립트](scripts/rpi/start_all.sh)가 `$HOME/ros_tailscale.sh`를 읽는다. 이 외부 설정 파일은 저장소에 없다. 기존 프로세스를 정리한 뒤 아래 1–3단계를 시작하며 기본값은 `robot_onboard_real.launch.py enable_phase4:=true`다. Tailscale은 프레임 간격 100,000 µs(목표 10 FPS)·JPEG 품질 40, 로컬 링크는 66,666 µs(약 15 FPS)·70을 요청한다.
+**실험실의 통합 실행 경로.** 현장의 SSH 계정과 호스트 주소를 사용한다. Pi에서 저장소 루트로 이동한 뒤 `ROS_TAILSCALE=1 bash scripts/rpi/start_all.sh`를 사용하면 [통합 스크립트](scripts/rpi/start_all.sh)가 `$HOME/ros_tailscale.sh`를 읽는다. 이 외부 설정 파일은 저장소에 없다. 기존 프로세스를 정리한 뒤 아래 1–3단계를 시작하며 기본값은 `robot_onboard_real.launch.py enable_phase4:=true`다. 상자 모델을 쓰지 않을 때 Tailscale은 프레임 간격 100,000 µs(목표 10 FPS)·JPEG 품질 40, 로컬 링크는 66,666 µs(약 15 FPS)·70을 요청한다. [Pi 저상 상자 검출](docs/LOW_BOX.md)을 활성화하면 카메라 주기는 두 경우 모두 50,000 µs다. 호스트 전송은 기존 주기와 품질을 유지한다. 실물 시험에 앞서 두 모델의 적재 여부와 유효 사진 수를 확인한다.
 
 **LiDAR 자동 복구.** 이 스크립트는 LiDAR를 켠 뒤 15초 안에 `/scan`이 없으면 Pi의 USB 전원을 10초 동안 껐다 켜고 다시 확인한다(최대 두 번). 그래도 스캔이 없으면 경고를 남기고 나머지 노드를 시작한다. 이때는 조종만 가능하고, 통신이 끊기면 로봇은 멈춘 채 복귀하지 않는다(`#119`). Raspberry Pi 4 전용이며 Pi마다 아래 설정이 한 번 필요하다. USB 전원을 끄고 켜는 명령 네 개만 비밀번호 없이 허용한다.
 
@@ -1809,15 +1811,15 @@ ros2 topic echo /disaster/audio_alert
 
 ### 5.3 Docker 전체 테스트
 
-다음은 연구 서버에서 사용한 전체 테스트 명령이다. 저장소 루트에서 수집해 `scripts/host`도 포함한다. `jwroh_ros2_humble`은 당시의 컨테이너 이름이다. 호스트의 `/home/jwroh/ws`는 `/ws`, `/home/jwroh/hdd`는 `/hdd`에 대응했다. 서버의 별도 Compose 설정에는 `/hdd`의 `:ro` 옵션이 없다. 자료를 읽기 전용으로 다룬 운영 방식과 실제 마운트 권한은 구분해야 한다. 과거 자료를 보호하려면 읽기 전용 연결 여부를 먼저 확인하라.
+다음은 연구 서버에서 사용한 전체 테스트 명령이다. 저장소 루트에서 수집해 `scripts/host`도 포함한다. `ros2_humble`은 당시의 컨테이너 이름이다. 호스트의 `$HOME/ws`는 `/ws`, `$HOME/hdd`는 `/hdd`에 대응했다. 서버의 별도 Compose 설정에는 `/hdd`의 `:ro` 옵션이 없다. 자료를 읽기 전용으로 다룬 운영 방식과 실제 마운트 권한은 구분해야 한다. 과거 자료를 보호하려면 읽기 전용 연결 여부를 먼저 확인하라.
 
 ```bash
-docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd /ws/disaster_recovery_ws && PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q -ra --tb=short'
+docker exec ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd /ws/disaster_recovery_ws && PYTHONPATH=src/disaster_recovery:$PYTHONPATH pytest -q -ra --tb=short'
 ```
 
 [2026-12-11 기록 #77](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-77)에 남은 `adc2b1c`의 결과는 <strong>`704 passed in 88.17s`</strong>다. 당시 수집 목록은 파일 40개·테스트 704개다. `adc2b1c`부터 `0238ad4`까지 커밋된 `src`·`scripts`에는 차이가 없다.
 
-**2026-12-23 `#126`에서는 파일 54개·테스트 1,131개가 모두 통과했다.** 일곱 묶음으로 나눠 실행했다. 아래 표의 수는 이때의 것이다. 계산 시간을 재는 시험은 서버가 바쁘면 실패할 수 있다. 별도 작업 공간의 Stage·R8 시험은 §7에 적었다. 웹 관제 갱신 이후의 검사 결과는 [2026-12-16 기록 #97](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-97)에 따로 남겼다.
+**2026-12-24 `#129`에서는 파일 63개·테스트 1,266개가 모두 통과했다.** 화면을 그리는 시험 22개는 GPU와 `moderngl`이 있는 서버에서 따로 통과했다. 여섯 묶음으로 나눠 실행했다. 아래 표의 수는 이때의 것이다. 계산 시간을 재는 시험은 서버가 바쁘면 실패할 수 있다. 별도 작업 공간의 Stage·R8 시험은 §7에 적었다. 웹 관제 갱신 이후의 검사 결과는 [2026-12-16 기록 #97](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-97)에 따로 남겼다.
 
 웹 관제만 확인하려면 ROS 2 환경에서 `python3 -m pytest -q src/disaster_recovery/test/test_web_telemetry.py`를 실행한다. Node.js와 Puppeteer가 있는 개발 환경에서는 `node --test src/disaster_recovery/test/test_web_hud.cjs`로 [브라우저 검사](src/disaster_recovery/test/test_web_hud.cjs)를 실행한다. 이 검사는 브라우저 안에서 요청에 응답하므로 로봇에 명령을 보내지 않는다.
 
@@ -1861,7 +1863,12 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_start_all_script.py`|**`13/13 PASS`**|`start_all.sh`(`#108`)·단말이 끊겨도 노드 생존·`Ctrl+C`로 전체 종료와 확인(`#125`)·카메라 시각 설정(`#120`)·스캔이 없을 때 USB 전원 껐다 켜기(`#121`)·멈춘 카메라 강제 종료(`#123`)|
 |`test_host_start.py`|**`21/21 PASS`**|관제 PC의 `start.py`(`#126`)·연결 방식 질문·로봇과 PC의 통신 설정을 같게 함·이미 켜진 로봇에 맞춤·`--web`·conda에서 실행|
 |`test_host_stop.py`|**`55/55 PASS`**|관제 PC의 `start.py --stop`·`--status`·`Ctrl+C`와 로봇의 `stop_all.sh`·`stop.py`·`start.py --stop`(`#124`, `#125`)·로봇이 확인한 때만 종료로 알림·로봇을 먼저 끔·확인하지 못하면 PC 신호 유지·제어기를 먼저 끄고 구동부를 나중에 끔|
-|`test_blackbox_recorder.py`|**`4/4 PASS`**|카메라 JPEG를 바꾸지 않고 저장·정상 종료 없이도 읽힘·중지와 재시작·저장 공간 부족·PC에서 MP4 변환(`#122`)|
+|`test_blackbox_recorder.py`|**`8/8 PASS`**|카메라 JPEG를 바꾸지 않고 저장·정상 종료 없이도 읽힘·중지와 재시작·저장 공간 부족·PC에서 MP4 변환(`#122`)·LiDAR 전체 저장과 지도 그림(`#128`)|
+|`test_map_alignment.py`|**`23/23 PASS`**|지도 기준 위치·스캔과 위치의 시각 맞추기·잰 카메라 위치·화면용 물체를 로봇에 보내지 않음(`#127`)|
+|`test_scene_builder.py`|**`14/14 PASS`**|바닥 사진과 입체가 실제 위치에 놓이는지 가상 카메라의 정답과 비교(`#127`)|
+|`test_scene_worker.py`|**`20/20 PASS`**|지도가 새로 시작될 때·깊이 서버가 틀리거나 멈출 때·큰 지도가 정지 타이머를 막지 않음(`#127`)|
+|`test_map_picture.py`|**`11/11 PASS`**|지도 그림과 벽의 윤곽(`#127`)|
+|`test_depth_server.py`|**`3/3 PASS`**|깊이 서버의 토큰·잘못된 사진 거절·끊긴 연결 다시 열기(`#127`)|
 |`test_aruco_docking_pose.py`|**`28/28 PASS`**|표지 그림에서 바퀴 명령까지의 도킹 각도(`#115`)|
 |`test_contact_evaluation.py`|**`18/18 PASS`**|물리 엔진의 접촉 기록을 읽고 판정하는 계측 코드|
 |`test_dataset_tools.py`|**`25/25 PASS`**|학습 영상 수집 보조 함수·마스크를 YOLO 상자로 변환|
@@ -1887,7 +1894,11 @@ docker exec jwroh_ros2_humble bash -lc 'source /opt/ros/humble/setup.bash && cd 
 |`test_pre_demo_fixes.py`|**`46/46 PASS`**|크루즈·경유지 기록·시야 검사·막다른 통로 복귀|
 |`test_recovery_safety_watchdogs.py`|**`17/17 PASS`**|복귀 중 스캔이 한 번도 없거나 끊길 때의 정지, 원격 명령 단절|
 |`test_survivor_alert_gate.py`|**`7/7 PASS`**|조난자 재알림 간격|
-|`test_web_telemetry.py`|**`37/37 PASS`**|HUD 정적 파일·HTTP 응답·텔레메트리|
+|`test_web_telemetry.py`|**`41/41 PASS`**|HUD 정적 파일·HTTP 응답·텔레메트리·늦게 온 이동 명령과 종료 중 명령을 막음(`#127`)·영상의 WebSocket과 다른 주소에서 온 요청 거절(`#129`)|
+|`test_drive_view.py`|**`19/19 PASS`**|서버와 웹 관제 사이의 연결·토큰·지난 장면의 사진 거절·서버가 멈출 때(`#129`)|
+|`test_drive_names.py`|**`14/14 PASS`**|이름과 거리·한 물건에 이름 하나·평평한 것에는 이름을 붙이지 않음(`#129`)|
+|`test_drive_scene.py`|**`22/22 PASS`**|가상 방의 정답과 비교·늘어난 면·사람은 한 번만·치운 물건·틀린 깊이 한 장(`#129`, GPU 필요)|
+|`test_relief_map.py`|**`23/23 PASS`**|지나온 입체를 가상 방의 정답과 비교·치운 물건은 사라짐(`#129`)|
 
 
 ---
@@ -2011,7 +2022,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |`/camera/depth/image_raw`|`sensor_msgs/Image`|semantic_map_node가 `depth_source=rgbd_depth`일 때만 구독한다. 기본 `lidar_fusion`은 깊이 카메라를 요구하지 않는다.|
 
 - `/recovery/reset_episode`는 제어기 내부를 다시 준비한다. Gazebo 물리 시간, DDS 큐, 다른 노드 상태까지 같은 순간에 초기화한다는 보장은 없다.
-- [블랙박스](src/disaster_recovery/disaster_recovery/blackbox_recorder.py)는 카메라 프레임이 올 때 영상과 최신 위치·속도·가스·최소 스캔을 기록한다. 두 launch는 `$HOME/blackbox_logs`를 전달한다. 노드만 실행하면 기본 `/home/ubuntu/blackbox_logs`다. `session_YYYYMMDD_HHMMSS/incident_video.mjpeg`와 `incident_telemetry.csv`를 만들고 폴더 생성이 실패하면 `/tmp`를 사용한다. 카메라가 만든 JPEG(640×480)를 다시 압축하지 않고 그대로 이어 붙인다(`#122`). 전원이 갑자기 꺼져도 그때까지 저장된 영상을 읽을 수 있다. CSV는 영상 한 장에 한 줄이고, 그 장을 처리한 시각과 그때의 최신 센서 값이 들어간다. 저장 공간이 500 MB보다 적게 남으면 영상만 멈추고 CSV는 계속 쓴다. PC에서 `python3 scripts/host/blackbox_to_mp4.py <session 폴더>`를 실행하면 화면에 시각이 찍히고 실제 속도로 재생되는 `incident_video.mp4`가 생긴다.
+- [블랙박스](src/disaster_recovery/disaster_recovery/blackbox_recorder.py)는 카메라 프레임이 올 때 영상과 최신 위치·속도·가스·최소 스캔을 기록한다. 두 launch는 `$HOME/blackbox_logs`를 전달한다. 노드만 실행하면 기본 `$HOME/blackbox_logs`다. `session_YYYYMMDD_HHMMSS/incident_video.mjpeg`와 `incident_telemetry.csv`를 만들고 폴더 생성이 실패하면 `/tmp`를 사용한다. 카메라가 만든 JPEG(640×480)를 다시 압축하지 않고 그대로 이어 붙인다(`#122`). 전원이 갑자기 꺼져도 그때까지 저장된 영상을 읽을 수 있다. CSV는 영상 한 장에 한 줄이고, 그 장을 처리한 시각과 그때의 최신 센서 값이 들어간다. 저장 공간이 500 MB보다 적게 남으면 영상만 멈추고 CSV는 계속 쓴다. PC에서 `python3 scripts/host/blackbox_to_mp4.py <session 폴더>`를 실행하면 화면에 시각이 찍히고 실제 속도로 재생되는 `incident_video.mp4`가 생긴다. LiDAR 스캔은 360개 거리 모두 `incident_scans.bin`에 저장한다([`#128`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-128), 1시간에 14.2 MB). `python3 scripts/host/blackbox_scans_to_map.py <session 폴더>`는 이것을 `incident_map.png`로 그린다. 이 기능은 아직 로봇에 설치하지 않았다.
 - 시맨틱 지도와 온보드 YOLO는 TF2로 좌표를 변환한다. 주 저장소의 온보드 YOLO는 `odom`과 `base_footprint`의 최신 변환을 조회한다. [R8 영상 시각 검토][r7]와 구분하라.
 
 </details>
@@ -2141,7 +2152,7 @@ ROS_DOMAIN_ID=0, ROS_LOCALHOST_ONLY=0
 |인식과 안전 필터를 따로 검증한 결과|[온보드 YOLO][r7]·[Robust CBF][r8]|12월 15일의 모델 감사, 수식·원형·Pi 실측 및 독립 검토 자료|
 |강건 조건의 한계와 실제 계산 비용|[반례와 제동](#independent-cbf)·[감시와 동시 계산](#pi-replay-audit)|`robust_cbf_independent_20261215`의 원시 입력·인증서·시계 기록|
 |후속 교정과 검산|[Soft CBF와 인식][r9]·[MATLAB·통계·연산 환경][r10]|별도 개발판, 원고와 포스터의 근거, 12월 15–16일 독립 계산|
-|복귀 위치 보정, 안전 필터, 로봇 설치|[2026-12-22–23](#return-20261223)|트러블슈팅 기록 `#101`–`#126`, 서버의 `~/ws/runs/`|
+|복귀 위치 보정, 안전 필터, 로봇 설치|[2026-12-22–24](#return-20261223)|트러블슈팅 기록 `#101`–`#129`, 서버의 `~/ws/runs/`|
 
 별도 작업 공간의 이름과 파일명은 연구 기록을 찾기 위한 식별자다. 이 저장소에 포함된 코드·자료에는 상대 링크를 사용했다. 별도 후보와 원시 로그 전체는 GitHub에서 이 저장소만 내려받아 재현할 수 없다.
 
@@ -3103,7 +3114,7 @@ Crossfire Baseline에서 첫 접촉을 기록한 1 ms 구간의 끝은 27.886 s�
 
 #### 무엇을 독립적으로 확인했는가
 
-호스트 `scislab-v100`의 MATLAB R2025b Update 7에서 저장된 입력으로 수식과 지표를 다시 구성했다. 12월 15일 초기에는 일부 제품이 라이선스 조회에만 나타났다. 16일에는 MATLAB MCP로 새 세션을 열고 13개 제품의 함수별 반환값을 확인했다. 설치 시점에 따라 실행 가능한 검산이 달랐다. Simulink 제동 연구는 [§7.11](#independent-cbf)의 저장된 상태열을 읽어 비교했다.
+호스트 `V100`의 MATLAB R2025b Update 7에서 저장된 입력으로 수식과 지표를 다시 구성했다. 12월 15일 초기에는 일부 제품이 라이선스 조회에만 나타났다. 16일에는 MATLAB MCP로 새 세션을 열고 13개 제품의 함수별 반환값을 확인했다. 설치 시점에 따라 실행 가능한 검산이 달랐다. Simulink 제동 연구는 [§7.11](#independent-cbf)의 저장된 상태열을 읽어 비교했다.
 
 |근거|독립 계산|남는 한계|
 |-|-|-|
@@ -3418,7 +3429,7 @@ IMX219의 640×480 크롭 모드에서 ArUco까지의 3D 거리를 짧게 추정
 |Phase 1 `house` 약 `0.28 m` 틈새 과차단 & Phase 2 RL 수렴 정체·앙상블 상쇄|`_virtual_obstacles` `±0.03 m`/9s 튜닝으로 **5개 환경 `49/50 (98.0%)`** 달성. Phase 2 V100 **`ret_norm=25` + `nav_dist` + 선택적 DAgger 증류**로 `sim`/`real_tb3` ONNX 추출 및 **공식 Gazebo S2S `47/50 (94.0%)`** 기록 (`#30`-`#36`)|
 |붕괴 건물 교착 및 다회차 `corr_y` 오프셋 누적|`/recovery/reset_episode`로 제어기 상태 초기화 및 `RollingLocalGrid(0.04m) + 2D A* + 위상 지름길 + ESCAPE` 도입|
 |저상 장애물·벽 너머 단축 및 전방 밀착 정지|진입(`NORMAL_TELEOP`) 선행 관측, 실내 벽 너머 단축 차단, 전방 unpin 및 `_virtual_obstacles` 가상 접촉 장벽 추가|
-|병렬 벤치마크 포트 충돌 및 `/home/lab` 경로 하드코딩|`--gz-port`/`--ros-domain-id` 워커별 격리 및 7개 파일 동적 경로 탐색 전환|
+|병렬 벤치마크 포트 충돌 및 `$HOME` 경로 하드코딩|`--gz-port`/`--ros-domain-id` 워커별 격리 및 7개 파일 동적 경로 탐색 전환|
 |복귀로의 신규 낙하 잔해 앞에서 계속 대기했다.|초기 4계층 구성에서 초경량 TD3 연속 제어로 국소 우회(Layer 2)를 시도하고 2D ICP로 슬립에 따른 자세 오차를 보정했다(Layer 3). [터널 시행 이력](#phase-history)에 실패와 성공을 함께 기록했다.|
 |OpenCR 펌웨어 변경과의 충돌 우려|OpenCR 순정 펌웨어를 유지하고 MQ-2를 ADS1115(I2C)를 거쳐 RPi 4에 연결하는 설계로 분리했다. [회로][r23]는 실물 미검증이다.|
 |`audio_capture_node` 스텁|`arecord` 기반 48 kHz PCM 스트리밍 및 Host 측 VAD + Whisper 연동 구현|
@@ -3504,6 +3515,7 @@ disaster_recovery_ws/
 │   │   ├── verify_rc_refactor.py        # recovery_controller 리팩토링 동작 불변 검증 도구: trace·bench·comments (#51)
 │   │   ├── verify_s2_refactor.py        # 수치 핫패스·정책 추론 리팩토링 검증 도구: 호출 캡처·재생 digest·시간 비교·astdiff·splitcheck (#52, --stage s3 #54)
 │   │   ├── blackbox_to_mp4.py           # 블랙박스 MJPEG·CSV를 시각이 찍힌 MP4로 변환 (#122)
+│   │   ├── blackbox_scans_to_map.py     # 블랙박스의 LiDAR 스캔을 지도 그림으로 변환 (#128)
 │   │   ├── test_verify_s2_refactor.py   # verify_s2_refactor.py compare 판정·S3 단계·4채널 시나리오·세션 피클 테스트
 │   │   ├── run_phase3_final_bench.sh    # 저장된 phase3_final의 전략은 phase4
 │   │   ├── plot_scenario_routes_15_atlas.py # 시나리오별 궤적 대조
@@ -3520,9 +3532,16 @@ disaster_recovery_ws/
 │   │   ├── export_ncnn_fp32.py / check_ncnn_output.py / ncnn_runner.py
 │   │   ├── eval_incident_windows.py / eval_empty_scene_fp.py
 │   │   └── render_onboard_yolo_figures.py
+│   ├── server/
+│   │   ├── depth_server.py              # GPU 서버에서 카메라 사진의 깊이를 추정 (#127)
+│   │   ├── drive_view_server.py         # GPU 서버에서 로봇 뒤 화면을 그려 보냄 (#129)
+│   │   ├── drive_scene.py               # 사진을 깊이만큼 세우고 이어 붙여 그림 (#129)
+│   │   ├── drive_names.py               # 물건의 이름과 거리 (#129)
+│   │   ├── drive_models.py / drive_types.py  # 깊이·탐지 모델 불러오기 / 함께 쓰는 자료형 (#129)
+│   │   └── drive_view_requirements.txt  # 필요한 Python 패키지 (#129)
 │   └── rpi/                             # RPi 4 온보드 실행·보조 스크립트
 │       ├── start.py / stop.py           # 로봇 기본 장치·마커 보조 노드 기동 / 종료 스크립트(stop.py는 stop_all.sh를 실행) (Full-FOV 1640:1232 · camera_info_url · 카메라 리매핑 · stream_gate_node · 10.0 cm 마커)
-│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 및 조건부 온보드 YOLO) 일괄 실행/종료 · 종료는 남은 프로그램이 없는지 확인 · SSH가 끊겨도 계속 실행, 출력 /tmp/start_all.log
+│       ├── start_all.sh / stop_all.sh   # Bringup + camera_ros (Full-FOV 1640:1232, 전송 기본 15 FPS·JPEG q=70, Tailscale 10 FPS·q=40, 상자 모델 사용 시 Pi 내부 20 FPS, /robot_local 리매핑) + 복귀 패키지(stream_gate_node 및 조건부 온보드 YOLO) 일괄 실행/종료 · 종료는 남은 프로그램이 없는지 확인 · SSH가 끊겨도 계속 실행, 출력 /tmp/start_all.log
 │       ├── start_camera.sh              # camera_ros (640x480 @ 15 FPS, Full-FOV 1640:1232, JPEG q=70, /robot_local 리매핑 + stream_gate_node 연동)
 │       ├── start_audio.sh               # AB13X USB 마이크 캡처 노드 (/robot_local/audio/raw + stream_gate_node 연동)
 │       ├── aruco_detector.py            # ArUco 3D 포즈 추정 (기본 10.0 cm) & 웹 스트리밍 보조 스크립트
@@ -3592,6 +3611,7 @@ disaster_recovery_ws/
     ├── models/turtlebot3_burger/        # LiDAR <visualize>true</visualize> 및 카메라 포함 SDF
     ├── web/
     │   ├── hud.css                      # 네트워크 없이 읽는 스타일시트
+    │   ├── view3d.js                    # 로봇 뒤에서 보는 3D 화면 (#127)
     │   └── phase4_telemetry_hud.html    # 통합 웹 관제 대시보드 UI (/map SLAM · TB3 URDF · YOLO MJPEG · D-Pad · H 토글 · 오프라인 데모)
     ├── worlds/                          # 붕괴 건물·터널·하우스·미로·U포켓·시케인·교차로·연기·시맨틱 등 Gazebo 월드 (11종)
     ├── disaster_recovery/
@@ -3624,9 +3644,18 @@ disaster_recovery_ws/
     │   ├── host_ai_pipeline.py          # YOLO26n(처리 목표 15 FPS) + Faster-Whisper(CUDA INT8) + Heartbeat 10Hz (`/host/enable_heartbeat`)
     │   ├── survivor_alert_gate.py       # 조난자 연속 검출과 재경보 간격
     │   ├── web_telemetry_node.py        # 통합 웹 관제 브리지 노드 (`http://localhost:8080`, 단독 실행 시 host_station+Cartographer 자동 기동 옵션, SSE/MJPEG/D-Pad)
+    │   ├── drive_view.py                # GPU 서버에 사진과 위치를 보내고 그림을 받음 (#129)
+    │   ├── picture_socket.py            # 영상을 WebSocket으로 보냄 (#129)
+    │   ├── relief_map.py                # 3D 구조 화면에 지나온 입체를 남김 (#129)
+    │   ├── camera_mount.py              # 바닥 표시로 잰 카메라 위치를 읽음 (#127)
+    │   ├── map_alignment.py             # 바퀴 기준 위치를 지도 기준으로 바꾸고 시각을 맞춤 (#127)
+    │   ├── map_picture.py               # 지도 그림과 벽의 윤곽 (#127)
+    │   ├── scene_builder.py             # 바닥 사진, 사진 핀, 앞쪽 입체의 계산 (#127)
+    │   ├── scene_worker.py              # 위 계산을 조종과 따로 돌리고 깊이 서버에 물음 (#127)
     │   ├── gas_sensor_node.py           # ADS1115 → EMA → /gas/level
     │   ├── ads1115_mq2.py               # ADS1115 드라이버 + MQ-2 계산 (ROS 비의존)
-    │   ├── blackbox_recorder.py         # 카메라 JPEG를 그대로 저장(#122)·CSV 기록 (Wi-Fi 송신 차단은 stream_gate_node 담당)
+    │   ├── blackbox_recorder.py         # 카메라 JPEG를 그대로 저장(#122)·CSV 기록·LiDAR 전체 저장(#128) (Wi-Fi 송신 차단은 stream_gate_node 담당)
+    │   ├── blackbox_scans.py            # LiDAR 기록 파일의 형식과 읽기 (#128)
     │   ├── stream_gate_core.py          # Wi-Fi 송신 게이트 순수 상태 머신·카운터 (FailoverSupervisor 재사용, ROS 비의존)
     │   ├── stream_gate_node.py          # Wi-Fi 송신 게이트 노드 (/robot_local/* → raw bytes 중계·차단, /stream_gate/status 1 Hz)
     │   └── audio_capture_node.py        # arecord → /robot_local/audio/raw (stream_gate_node 중계)
@@ -3684,16 +3713,25 @@ disaster_recovery_ws/
         ├── test_start_all_script.py     # start_all.sh의 SSH 단절 생존과 Ctrl+C 종료 (#108), LiDAR 자동 복구 (#121), 멈춘 카메라 강제 종료 (#123)
         ├── test_host_start.py           # 연결 방식 질문과 웹 관제 시작 (#126)
         ├── test_host_stop.py            # 로봇이 꺼진 것을 확인한 때만 종료로 알림 (#124, #125)
-        └── test_blackbox_recorder.py    # 블랙박스 JPEG 저장과 PC MP4 변환 (#122)
+        ├── test_map_alignment.py        # 지도 기준 위치와 카메라 위치 (#127)
+        ├── test_map_picture.py          # 지도 그림과 벽의 윤곽 (#127)
+        ├── test_scene_builder.py        # 바닥 사진과 입체의 위치 (#127)
+        ├── test_scene_worker.py         # 화면 계산이 조종을 막지 않음 (#127)
+        ├── test_depth_server.py         # 깊이 서버 (#127)
+        ├── test_relief_map.py           # 지나온 입체 (#129)
+        ├── test_drive_view.py           # GPU 서버와의 연결 (#129)
+        ├── test_drive_names.py          # 물건의 이름과 거리 (#129)
+        ├── test_drive_scene.py          # 화면 그리기, GPU 필요 (#129)
+        └── test_blackbox_recorder.py    # 블랙박스 JPEG 저장과 PC MP4 변환 (#122), LiDAR 전체 저장 (#128)
 ```
 
 </details>
 
 <a id="return-20261223"></a>
 
-### 7.18 복귀 위치 보정, 안전 필터, 로봇 설치 (2026-12-22–23)
+### 7.18 복귀 위치 보정, 안전 필터, 로봇 설치 (2026-12-22–24)
 
-[`#101`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-101)부터 [`#126`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-126)까지의 요약이다. 시뮬레이션은 Gazebo에서 시드마다 한 번씩 돌렸다. "엄격 성공"은 접촉 없이 출발점으로 돌아온 경우다. 로봇 시험은 모두 바퀴를 띄우고 했다.
+[`#101`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-101)부터 [`#129`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-129)까지의 요약이다. 시뮬레이션은 Gazebo에서 시드마다 한 번씩 돌렸다. "엄격 성공"은 접촉 없이 출발점으로 돌아온 경우다. 로봇 시험은 모두 바퀴를 띄우고 했다.
 
 #### 복귀 위치 보정
 
@@ -3763,7 +3801,44 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 |로봇이 켜진 채 종료되었다고 나옴([`#124`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-124))|로봇이 직접 확인한 때만 종료되었다고 알린다.|켜지는 도중에 꺼도 다시 켜지지 않음. 고치기 전에는 33초 뒤에 보니 모두 켜져 있었음|
 |종료 확인을 독립 감사한 결과([`#125`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-125))|켜는 중인 프로그램까지 끄고, 복귀 노드를 먼저 꺼서 정지 명령이 바퀴에 닿게 한다. 확인하지 못하면 PC 신호를 유지한다.|켜고 0.3초 뒤에 꺼도 다시 켜지지 않음. 고치기 전에는 14초 만에 9개가 켜짐|
 |로봇과 PC를 따로 켜야 했음([`#126`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-126))|`start.py --web`이 연결 방식을 묻고 한 번에 켠다. 로봇과 PC의 통신 설정을 같게 한다.|한쪽만 Tailscale 설정이면 토픽 0개. 같게 하면 LiDAR, 오도메트리, 카메라가 모두 도착|
+|관제 화면의 로봇과 물체가 지도와 어긋남([`#127`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-127))|지도 기준 위치, 로봇의 시계, 잰 카메라 위치를 쓴다. 로봇 뒤에서 보는 화면을 더했다.|PC 시계를 11.07초 빠르게 한 가상의 방에서 움직이는 로봇의 지도 위치 오차 중앙값 1.118 → 0.034 m. 로봇에서는 시험하지 않음|
+|블랙박스가 가장 가까운 LiDAR 거리만 남김([`#128`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-128))|통신이 끊긴 뒤의 모든 스캔을 저장하고 PC에서 지도로 그린다.|ROS로 보낸 165개를 모두 저장. Pi 한 코어의 0.11 %. 실제 LiDAR로는 시험하지 않음|
+|웹 관제를 탭 3개로 열면 정지 명령이 막힘([`#129`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-129))|영상을 브라우저의 연결 6개 제한에 들지 않는 WebSocket으로 보낸다.|탭 3개에서 2초 넘게 막힘 → 2.4–6.5 ms. 로봇에서는 시험하지 않음|
 |로봇을 13시간쯤 켜 둠([`#120`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-120))|카메라 영상 시각을 노드 시계로 찍어 온보드 YOLO가 영상을 버리지 않는다.|시계를 0.6초 벌린 시험에서 처리한 영상 0 → 33장|
+
+<a id="drive-view"></a>
+
+#### GPU 서버가 그리는 로봇 뒤 화면
+
+카메라 사진을 깊이만큼 세우고 이어 붙여 로봇 뒤에서 본 모습으로 그린다([`#129`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-129)). 카메라가 보지 못한 곳은 비워 둔다. 2026-12-24에 로봇과 관제 PC를 이어 시험했을 때 화면을 손으로 돌리는 동안 1초에 60장이 나왔다([`#130`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-130)). 화면에 쓰인 사진은 찍은 지 약 0.5초 된 것이다. V100 32 GB에서 메모리를 5 GB, CPU를 1코어 아래로 쓴다([`#137`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-137)).
+
+- **거리:** 관제 PC가 사진과 함께 LiDAR 점을 보내고, 서버는 사진마다 LiDAR와 비교해 거리를 맞춘다. 첫 실주행 두 번에서 이름표와 LiDAR의 차이는 가운데 값으로 8.6 %와 13.9 %에서 2.3 %와 2.8 %로 줄었다([`#134`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-134)). LiDAR의 실제 자리는 `config/lidar_mount.yaml`에, 카메라의 자리와 렌즈 값은 `config/onboard_yolo_params.yaml`에 있다. 다른 로봇에서는 다시 재야 한다.
+- **높이:** 물건을 실제 높이와 폭으로 그린다. LiDAR의 빛보다 낮은(17 cm 미만) 물건은 노란 상자로 감싸고 `낮은 장애물 · 높이 4 cm · 거리 0.7 m`처럼 적는다. 자로 잰 높이와는 아직 비교하지 않았다([`#135`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-135)).
+- **카메라 창:** 모서리를 끌어 크기를 바꾸고, `나란히` 버튼으로 로봇 뒤 화면 옆에 세운다([`#133`](docs/2026-11-10_통신단절_재난대응_터틀봇3_프로젝트_시도내역_및_트러블슈팅_총정리.md#record-133)).
+
+|하는 일|모델|받는 곳|사용 조건|
+|-|-|-|-|
+|깊이|Depth Pro 2 L|[Hugging Face](https://huggingface.co/apple/DepthPro2)|연구용만|
+|사람과 의자|H2-DETR-X-seg|[GitHub](https://github.com/Intellindust-AI-Lab/H2-DETR)|비상업용만|
+|책장, 상자, 휴지통 등|YOLO26x-seg (Objects365)|Ultralytics `yolo26x-objv1-seg.pt`|AGPL-3.0|
+|낮은 장애물|이 프로젝트의 YOLO26n v3|[§7.8](#yolo-audit)||
+
+깊이 모델만 꼭 있어야 한다. 탐지 모델은 있는 것만 적으면 된다. 서버에서:
+
+```bash
+pip install -r scripts/server/drive_view_requirements.txt
+export DRIVE_VIEW_TOKEN=<정한 토큰>
+python scripts/server/drive_view_server.py --address <서버의 Tailscale 주소> --depth <DepthPro2-L 폴더> \
+    --h2 <H2-DETR 폴더> <h2detr_seg_x.pth> --wide <yolo26x-objv1-seg.pt> --own <YOLO26n v3 가중치>
+```
+
+관제 PC에서는 웹 관제를 켜기 전에 정한다:
+
+```bash
+export DRIVE_VIEW_URL=http://<서버의 Tailscale 주소>:8791 DRIVE_VIEW_TOKEN=<같은 토큰>
+```
+
+통신은 암호화하지 않으므로 Tailscale 안에서만 쓴다. 탐지 모델 둘 이상이 본 사람은 "사람", 하나만 본 사람은 "사람?"로 적는다. 인형, 조각상, 그림 속 사람도 사람으로 표시할 수 있으므로 화면의 "사람"을 생존자로 믿으면 안 된다. 이 화면은 보는 데만 쓰고 로봇의 회피와 복귀에는 쓰지 않는다.
 
 #### 남은 한계
 
@@ -3782,7 +3857,7 @@ C로 바꾼 계산은 45개 주행에서 Python과 같은 명령을 냈다. 탐�
 
 |분류|문서|내용|
 |:-|:-|:-|
-|**① 설계**|[README](README.md)|지금 구현된 기능·결과·실행 방법 요약|
+|**① 설계**|[연구 내용](RESEARCH.md)|복귀 알고리즘, 실험 결과, 실행 방법|
 ||[종합 설계 가이드북](docs/DISASTER_RECOVERY_GUIDEBOOK.md)|전체 구조·동작 원리·상태 머신|
 ||[통합 구축 보고서](docs/Disaster_Recovery_TurtleBot3_Integration_Report.md) ([docx](docs/Disaster_Recovery_TurtleBot3_Integration_Report.docx))|YOLO26n·오디오·ArUco 연동 구축 내역|
 |**② 알고리즘·결과**|[단계별 알고리즘·RL 변천사](docs/알고리즘_및_강화학습_기법_단계별_변천사.md)|Baseline→Phase 4 기법 총정리|

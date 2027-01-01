@@ -29,8 +29,8 @@ def test_recovery_controller_keeps_its_import_contract():
     assert set(PUBLIC_CLASSES + PUBLIC_FUNCTIONS) <= set(getattr(rc, "__all__", ()))
     # The states are plain strings, compared by value in the node, the tests and the /recovery/status text.
     assert {s: getattr(rc.SystemState, s, None) for s in SYSTEM_STATES} == {s: s for s in SYSTEM_STATES}
-    # perform_scan_matching_correction has to find icp_match_2d among recovery_controller's globals: sixteen
-    # monkeypatch.setattr(rc_mod, "icp_match_2d", ...) calls in test_phase4_batch_regression_fixes.py rely on it.
+    # perform_scan_matching_correction has to find pl_icp_se2_map among recovery_controller's globals: sixteen
+    # monkeypatch.setattr(rc_mod, "pl_icp_se2_map", ...) calls in test_phase4_batch_regression_fixes.py rely on it.
     method = rc.RecoveryController.perform_scan_matching_correction
     assert method.__globals__ is vars(rc)
-    assert "icp_match_2d" in method.__code__.co_names
+    assert "pl_icp_se2_map" in method.__code__.co_names

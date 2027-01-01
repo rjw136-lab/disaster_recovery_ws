@@ -165,6 +165,9 @@ class _Means(NamedTuple):
     mix: Tuple[np.ndarray, np.ndarray]
 
 
+_IMM_RECENT_SEC = 6.0
+_IMM_NEXT_TO = np.array([-1.0, 0.0, 1.0])
+_IMM_CHANGED_RMSE_M = 0.05  # a swing fitted to its own noise stays below 0.03 m
 _IMM_W_COARSE = np.linspace(0.25, 2.20, 16, dtype=np.float64)
 _IMM_FINE_OFFSETS = np.linspace(-1.0, 1.0, 7, dtype=np.float64)
 _IMM_WARM_OFFSETS = np.linspace(-0.08, 0.08, 7, dtype=np.float64)
@@ -353,7 +356,7 @@ def fit_pca_and_harmonic_imm(
     # (b) 1D Harmonic model via warm-started / coarse-to-fine variable projection
     def _pick_best_with_curv(
         w_arr: np.ndarray,
-    ) -> Optional[Tuple[float, float, float, float, float, float]]:
+    ) -> Optional[Tuple[float, float, float, float, float, float, float]]:
         s0_v, a_v, b_v, sse_v, det_v = _eval_harmonic_grid_1d(dm, s, w_arr)
         amp_v = np.hypot(a_v, b_v)
         valid_cand = (
@@ -369,7 +372,7 @@ def fit_pca_and_harmonic_imm(
         bi = int(np.argmin(masked_sse))
         if not math.isfinite(float(masked_sse[bi])):
             return None
-        d2_curv = 0.0
+        d2_curv, bottom = 0.0, float(w_arr[bi])
         if 0 < bi < (len(w_arr) - 1):
             sl = float(w_arr[bi] - w_arr[bi - 1])
             sr = float(w_arr[bi + 1] - w_arr[bi])
@@ -378,6 +381,9 @@ def fit_pca_and_harmonic_imm(
                     (float(sse_v[bi + 1]) - float(sse_v[bi])) / sr
                     - (float(sse_v[bi]) - float(sse_v[bi - 1])) / sl
                 ) / (sl + sr)
+                if d2_curv > 1e-9:
+                    slope = (float(sse_v[bi + 1]) - float(sse_v[bi - 1])) / (sl + sr) + 0.5 * d2_curv * (sl - sr)
+                    bottom = min(float(w_arr[bi + 1]), max(float(w_arr[bi - 1]), float(w_arr[bi]) - slope / d2_curv))
         return (
             float(w_arr[bi]),
             float(s0_v[bi]),
@@ -385,6 +391,7 @@ def fit_pca_and_harmonic_imm(
             float(b_v[bi]),
             float(sse_v[bi]),
             float(d2_curv),
+            bottom,
         )
 
     best = None
@@ -421,7 +428,14 @@ def fit_pca_and_harmonic_imm(
         cand_f = _pick_best_with_curv(w_fine)
         best = cand_f if (cand_f is not None and cand_f[4] <= best_c[4]) else best_c
 
-    w_opt, s0_opt, a_opt, b_opt, sse_harm, d2_sse = best
+    # The candidates above are 0.03-0.04 rad/s apart: 0.45 rad/s came out as 0.467 and the place 4.5 s ahead 18 cm off
+    # (#149). The bottom of the parabola through the best one and its neighbours lies far closer.
+    for near in (0.008, 0.002):
+        cand = _pick_best_with_curv(np.clip(best[6] + near * _IMM_NEXT_TO, w_min, w_max))
+        if cand is not None and cand[4] <= best[4]:
+            best = cand
+
+    w_opt, s0_opt, a_opt, b_opt, sse_harm, d2_sse, _ = best
     amp_opt = math.hypot(a_opt, b_opt)
     phi_mid = math.atan2(a_opt, b_opt)
     phi_ref = math.atan2(
@@ -438,7 +452,7 @@ def fit_pca_and_harmonic_imm(
         sigma_omega = math.sqrt(2.0 * noise_var / d2_sse)
     else:
         sigma_omega = 0.35
-    sigma_omega = max(0.015, min(0.45, sigma_omega))
+    sigma_omega = max(0.004, min(0.45, sigma_omega))
 
     # Reject non-1D (e.g. circular) or poorly-fitting harmonic hypotheses
     anisotropy_ok = (lam2 / max(lam1, 1e-9)) < 0.28
@@ -582,7 +596,7 @@ def _predict_sigmas(track: TrackedObstacle, sweep: TrackSweep, taus_arr: np.ndar
 
     px_h, py_h, t_fit = means.harm
     sig_h0 = max(0.025, float(getattr(track, "imm_sigma_h0", 0.03)))
-    sig_w = max(0.015, float(getattr(track, "imm_sigma_omega", 0.20)))
+    sig_w = max(0.004, float(getattr(track, "imm_sigma_omega", 0.20)))
     drift = float(track.imm_amp) * sig_w * t_fit
     var_h = sig_h0 * sig_h0 + drift * drift
     ex, ey = means.cv[0] - means.mix[0], means.cv[1] - means.mix[1]
@@ -940,6 +954,18 @@ def _hungarian_min_cost(cost: np.ndarray) -> List[Tuple[int, int]]:
     return pairs
 
 
+def _off_circle(pts: np.ndarray, x: float, y: float, radius: float) -> float:
+    """How far (m, root mean square) the points lie from the circle of this radius that fits them best, near (x, y)."""
+    centre = np.array([x, y])
+    for _ in range(6):
+        away = pts - centre
+        dist = np.maximum(np.hypot(away[:, 0], away[:, 1]), 1e-6)
+        unit = away / dist[:, None]
+        centre = centre + np.linalg.solve(unit.T @ unit + 1e-3 * np.eye(2), unit.T @ (dist - radius))
+    away = pts - centre
+    return float(np.sqrt(np.mean((np.hypot(away[:, 0], away[:, 1]) - radius) ** 2)))
+
+
 class DynamicObstacleTracker:
     """
     Stage 1 dynamic obstacle detector, damped-CV Kalman tracker, and Ch3 predictor.
@@ -1039,6 +1065,7 @@ class DynamicObstacleTracker:
         self.origin_ix = 0
         self.origin_iy = 0
 
+        self._validated_angles: Optional[Tuple[int, float, Optional[float]]] = None
         self._dilate_mask_buf = np.zeros((self.n, self.n), dtype=bool)
         self._dilate_mh_buf = np.zeros((self.n, self.n), dtype=bool)
         df_init = (0.95 - 0.03) / 63.0
@@ -1112,7 +1139,15 @@ class DynamicObstacleTracker:
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> bool:
         """True iff angle_min + arange(n_rays, float32) * float32(inc) stays finite (#58, #63)."""
-        return scan_angles_finite_f32(n_rays, angle_min, angle_increment)
+        # update and the trigonometric lookup check the same bearings. Only
+        # reuse a successful check, with exact equality (no lookup tolerance).
+        key = (n_rays, float(angle_min), None if angle_increment is None else float(angle_increment))
+        if self._validated_angles == key:
+            return True
+        if not scan_angles_finite_f32(*key):
+            return False
+        self._validated_angles = key
+        return True
 
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
@@ -1170,19 +1205,17 @@ class DynamicObstacleTracker:
         self.origin_ix = desired_ox
         self.origin_iy = desired_oy
 
-    def _check_static_mask_at_cells(
-        self, ix: np.ndarray, iy: np.ndarray, omega: float
-    ) -> np.ndarray:
+    def _dilated_static_mask(self, omega: float) -> np.ndarray:
         """
-        Evaluate dilated static_occ >= 0.75 mask at hit cell indices via fast slice dilation.
+        Build the dilated static mask. The returned buffer is reused on the next scan.
         Uses 3x3 dilation normally and 5x5 (+1 cell = 0.04 m) when |omega| > 0.45 rad/s.
         """
-        s = self.static_occ >= np.float32(self.static_occ_thresh)
         m = self._dilate_mask_buf
         mh = self._dilate_mh_buf
-        np.copyto(m, s)
-        m[1:, :] |= s[:-1, :]
-        m[:-1, :] |= s[1:, :]
+        np.greater_equal(self.static_occ, np.float32(self.static_occ_thresh), out=mh)
+        np.copyto(m, mh)
+        m[1:, :] |= mh[:-1, :]
+        m[:-1, :] |= mh[1:, :]
         np.copyto(mh, m)
         mh[:, 1:] |= m[:, :-1]
         mh[:, :-1] |= m[:, 1:]
@@ -1194,12 +1227,9 @@ class DynamicObstacleTracker:
             mh[:, 1:] |= m[:, :-1]
             mh[:, :-1] |= m[:, 1:]
 
-        inb = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
-        ix_c = ix.clip(0, self.n - 1)
-        iy_c = iy.clip(0, self.n - 1)
-        return inb & mh[ix_c, iy_c]
+        return mh
 
-    def _sample_observed_free(
+    def _sample_background(
         self,
         wx: np.ndarray,
         wy: np.ndarray,
@@ -1209,11 +1239,10 @@ class DynamicObstacleTracker:
         ext_origin_ix: int,
         ext_origin_iy: int,
         ext_res: float,
-    ) -> np.ndarray:
-        inb = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
-        ix_c = np.clip(ix, 0, self.n - 1)
-        iy_c = np.clip(iy, 0, self.n - 1)
-        obs = np.where(inb, self.observed_free[ix_c, iy_c], 0.0)
+        omega: float,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Snapshot both grids at the same hits before ray carving updates them."""
+        obs, in_static = take_cells_or_zero(ix, iy, self.observed_free, self._dilated_static_mask(omega))
 
         if external_observed_free is not None and ext_res > 0.0:
             enx, eny = external_observed_free.shape
@@ -1224,7 +1253,7 @@ class DynamicObstacleTracker:
             eiy_c = np.clip(eiy, 0, eny - 1)
             obs_ext = np.where(einb, external_observed_free[eix_c, eiy_c], 0.0)
             obs = np.maximum(obs, obs_ext)
-        return obs
+        return obs, in_static
 
     def _point_near_confirmed_track(self, wx: np.ndarray, wy: np.ndarray, gate_m: float) -> np.ndarray:
         if not self.tracks:
@@ -1461,6 +1490,7 @@ class DynamicObstacleTracker:
         iy_valid: np.ndarray,
         pre_obs_free_valid: np.ndarray,
         rot_guard_active: bool = False,
+        offsets: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     ) -> None:
         """
         Update observed_free and static_occ AFTER current scan dynamic extraction.
@@ -1505,7 +1535,15 @@ class DynamicObstacleTracker:
             has_off = abs(self.lidar_offset_x_m) > 1e-6
             lx = rc * c_sub[active_rays] + off_x if has_off else rc * c_sub[active_rays]
             ly = rc * s_sub[active_rays]
-            if abs(rth) <= 1e-6:
+            if offsets is not None:
+                # every ray ends where its own beam did; one start for all, the middle of the few centimetres it moved
+                ox, oy = offsets[0][parity::stride][active_rays], offsets[1][parity::stride][active_rays]
+                lx, ly = rc * c_sub[active_rays] + ox, ly + oy
+                mx, my = float(ox.mean()), float(oy.mean())
+                c_f, s_f = np.float32(c), np.float32(s)
+                sx_ray, sy_ray = np.float32(rx + c * mx - s * my), np.float32(ry + s * mx + c * my)
+                ex_all, ey_all = rx_f + c_f * lx - s_f * ly, ry_f + s_f * lx + c_f * ly
+            elif abs(rth) <= 1e-6:
                 sx_ray = rx_f + off_x if has_off else rx_f
                 sy_ray = ry_f
                 ex_all = rx_f + lx
@@ -1629,15 +1667,22 @@ class DynamicObstacleTracker:
             trk.imm_mu_cv = 1.0
             trk.imm_mu_harm = 0.0
             return
-        fit = fit_pca_and_harmonic_imm(
-            trk.pos_history,
-            fallback_vx=trk.vx,
-            fallback_vy=trk.vy,
-            meas_noise_std=self.meas_noise_std_m,
-            min_samples=self.imm_min_samples,
-            min_span_sec=self.imm_min_span_sec,
-            prev_omega=(trk.imm_omega if (trk.imm_valid and trk.imm_mu_harm >= 0.80) else 0.0),
-        )
+
+        def _fit(history: Sequence[Tuple[float, float, float]]) -> Dict[str, Any]:
+            return fit_pca_and_harmonic_imm(
+                history,
+                fallback_vx=trk.vx,
+                fallback_vy=trk.vy,
+                meas_noise_std=self.meas_noise_std_m,
+                min_samples=self.imm_min_samples,
+                min_span_sec=self.imm_min_span_sec,
+                prev_omega=(trk.imm_omega if (trk.imm_valid and trk.imm_mu_harm >= 0.80) else 0.0),
+            )
+
+        fit = _fit(trk.pos_history)
+        recent = tuple(q for q in trk.pos_history if q[0] >= trk.pos_history[-1][0] - _IMM_RECENT_SEC)
+        if fit["harm_rmse"] > _IMM_CHANGED_RMSE_M and len(recent) < len(trk.pos_history):
+            fit = _fit(recent)  # it no longer moves the way it did: only the latest seconds count
         trk.imm_valid = bool(fit["valid"])
         trk.imm_u_hat = fit["u_hat"]
         trk.imm_p_c = fit["p_c"]
@@ -1652,6 +1697,35 @@ class DynamicObstacleTracker:
         trk.imm_harm_rmse = float(fit["harm_rmse"])
         trk.imm_cv_rmse = float(fit["cv_rmse"])
 
+    def _bring_to_one_moment(self, pts: np.ndarray, age: np.ndarray, stamp_sec: float) -> None:
+        """
+        Shift the points on a confirmed obstacle straight ahead along its way to the mean moment of their beams.
+
+        The first and the last beam of a turn meet there, and the obstacle fell into two pieces 8 cm apart (age: s ago).
+        What has just stopped or turned back has another speed than the one known: the points stay as they are where
+        they lie better on a circle of its radius.
+        """
+        nearest, whose = np.full(len(pts), np.inf), np.full(len(pts), -1)
+        known: List[Tuple[TrackedObstacle, float, float]] = []
+        for trk in self.tracks.values():
+            if not trk.is_confirmed:
+                continue
+            ahead = [max(0.0, stamp_sec - trk.last_update_stamp)]
+            now_x, now_y = predict_track_centers(trk, predict_track_sweep(trk), ahead)[0]
+            away = np.hypot(pts[:, 0] + trk.vx * age - now_x, pts[:, 1] + trk.vy * age - now_y) - trk.radius
+            mine = (away <= 0.12) & (away < nearest)
+            nearest[mine], whose[mine] = away[mine], len(known)
+            known.append((trk, now_x, now_y))
+        for n, (trk, now_x, now_y) in enumerate(known):
+            on = whose == n
+            if not on.any() or np.ptp(age[on]) < 0.5 * float(age.max()):
+                continue
+            moment = float(age[on].mean())
+            moved = pts[on] + (age[on, None] - moment) * np.array([trk.vx, trk.vy])
+            if _off_circle(moved, now_x, now_y, trk.radius) < _off_circle(pts[on], now_x, now_y, trk.radius):
+                pts[on] = moved
+            age[on] = moment
+
     def _kf_step_and_associate(
         self,
         detections: List[Tuple[float, float, float]],
@@ -1660,10 +1734,13 @@ class DynamicObstacleTracker:
         freeze_velocity: bool = False,
         allow_confirm: bool = True,
         rot_guard_active: bool = False,
+        ages: Optional[Sequence[float]] = None,
     ) -> None:
+        """ages: how long before stamp_sec each detection was measured (s)."""
         track_ids = list(self.tracks.keys())
         n_trk = len(track_ids)
         n_det = len(detections)
+        ages = [0.0] * n_det if ages is None else ages
 
         # 1. Predict all existing tracks using exact damped-CV F(dt) and adaptive q_acc Q(dt)
         pred_states, pred_covs = self._kf_predict(dt, freeze_velocity, track_ids)
@@ -1675,14 +1752,14 @@ class DynamicObstacleTracker:
         if n_trk > 0 and n_det > 0:
             self._kf_match(
                 detections, dt, stamp_sec, freeze_velocity, allow_confirm, rot_guard_active, track_ids, n_trk, n_det,
-                pred_states, pred_covs, matched_trk, matched_det
+                pred_states, pred_covs, matched_trk, matched_det, ages
             )
 
         # 3. Coast unmatched tracks up to max_coast_ticks (2 ticks)
         self._kf_coast(stamp_sec, track_ids, pred_states, pred_covs, matched_trk)
 
         # 4. Initialize tentative tracks for unmatched detections
-        self._kf_spawn(detections, stamp_sec, allow_confirm, matched_det)
+        self._kf_spawn(detections, stamp_sec, allow_confirm, matched_det, ages)
 
     def _kf_predict(
         self,
@@ -1713,6 +1790,14 @@ class DynamicObstacleTracker:
             pred_covs[tid] = P_p
         return pred_states, pred_covs
 
+    def _inverse_innovation(self, P: np.ndarray, age: float) -> np.ndarray:
+        """Inverse covariance of the place seen age seconds ago: that of the place now less age times the speed."""
+        S = P[:2, :2] - age * (P[:2, 2:] + P[2:, :2]) + age * age * P[2:, 2:]
+        r_var = self.meas_noise_std_m * self.meas_noise_std_m
+        s00, s01, s11 = float(S[0, 0]) + r_var, 0.5 * float(S[0, 1] + S[1, 0]), float(S[1, 1]) + r_var
+        inv_det = 1.0 / max(s00 * s11 - s01 * s01, 1e-12)
+        return np.array([[s11 * inv_det, -s01 * inv_det], [-s01 * inv_det, s00 * inv_det]], dtype=np.float64)
+
     def _kf_match(
         self,
         detections: List[Tuple[float, float, float]],
@@ -1728,6 +1813,7 @@ class DynamicObstacleTracker:
         pred_covs: Dict[int, np.ndarray],
         matched_trk: Set[int],
         matched_det: Set[int],
+        ages: Sequence[float],
     ) -> None:
         """Section 2: gated Mahalanobis matching; KF update, confirmation and IMM refit of each matched track."""
         big_cost = 1e6
@@ -1752,12 +1838,16 @@ class DynamicObstacleTracker:
             px_p = float(s_p[0])
             py_p = float(s_p[1])
             for c_j, (zx, zy, z_r) in enumerate(detections):
-                yx = zx - px_p
-                yy = zy - py_p
+                age = ages[c_j]         # seen this long ago: at the place now less the way since then
+                yx = zx + age * float(s_p[2]) - px_p
+                yy = zy + age * float(s_p[3]) - py_p
                 d2 = yx * yx + yy * yy
                 if d2 > gate_d2:
                     continue
-                maha2 = yx * (i00 * yx + i01 * yy) + yy * (i01 * yx + i11 * yy)
+                if age:
+                    maha2 = float(np.array([yx, yy]) @ self._inverse_innovation(P_p, age) @ np.array([yx, yy]))
+                else:
+                    maha2 = yx * (i00 * yx + i01 * yy) + yy * (i01 * yx + i11 * yy)
                 if maha2 <= 25.0:
                     cost_mat[r_i, c_j] = maha2 + 0.5 * d2
 
@@ -1771,8 +1861,10 @@ class DynamicObstacleTracker:
                 s_p = pred_states[tid]
                 P_p = pred_covs[tid]
 
-                y = np.array([zx - float(s_p[0]), zy - float(s_p[1])], dtype=np.float64)
-                inv_S = cast(np.ndarray, inv_S_list[r_i])
+                age = ages[c_j]
+                y = np.array([zx + age * float(s_p[2]) - float(s_p[0]),
+                              zy + age * float(s_p[3]) - float(s_p[1])], dtype=np.float64)
+                inv_S = self._inverse_innovation(P_p, age) if age else cast(np.ndarray, inv_S_list[r_i])
                 nis = float(y @ inv_S @ y)
 
                 # Innovation-triggered 3x q_acc expansion if turnaround jump exceeds 95% chi2 threshold
@@ -1791,22 +1883,24 @@ class DynamicObstacleTracker:
                     inv_det = 1.0 / max(s00 * s11 - s01 * s01, 1e-12)
                     inv_S = np.array([[s11 * inv_det, -s01 * inv_det], [-s01 * inv_det, s00 * inv_det]],
                                      dtype=np.float64)
+                    if age:
+                        inv_S = self._inverse_innovation(P_p, age)
 
-                K = P_p[:, :2] @ inv_S
+                K = (P_p[:, :2] - age * P_p[:, 2:] if age else P_p[:, :2]) @ inv_S
                 if freeze_velocity:
                     K_use = K.copy()
                     K_use[2:, :] = 0.0
                     s_new = s_p + K_use @ y
                     s_new[2] = trk.vx
                     s_new[3] = trk.vy
-                    H = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=np.float64)
+                    H = np.array([[1.0, 0.0, -age, 0.0], [0.0, 1.0, 0.0, -age]], dtype=np.float64)
                     I_KH = np.eye(4, dtype=np.float64) - K_use @ H
                     R_mat = np.diag([r_var, r_var])
                     P_new = I_KH @ P_p @ I_KH.T + K_use @ R_mat @ K_use.T
                     P_new = 0.5 * (P_new + P_new.T)
                 else:
                     s_new = s_p + K @ y
-                    P_new = P_p - K @ (P_p[:2, :])
+                    P_new = P_p - K @ (P_p[:2, :] - age * P_p[2:, :] if age else P_p[:2, :])
                     P_new = 0.5 * (P_new + P_new.T)
 
                 vx_new, vy_new = float(s_new[2]), float(s_new[3])
@@ -1844,7 +1938,10 @@ class DynamicObstacleTracker:
                 trimmed_hist = tuple(
                     item for item in trk.pos_history if item[0] >= t_cutoff
                 )
-                trk.pos_history = (trimmed_hist + ((float(stamp_sec), float(zx), float(zy)),))[-40:]
+                seen_at = float(stamp_sec) - age
+                if trimmed_hist and seen_at <= trimmed_hist[-1][0]:     # from the last beams of one turn to the first
+                    seen_at = trimmed_hist[-1][0] + 1e-3                # of the next: never backwards
+                trk.pos_history = (trimmed_hist + ((seen_at, float(zx), float(zy)),))[-100:]
                 cur_spd = trk.speed
                 if cur_spd > trk.max_speed_seen:
                     trk.max_speed_seen = cur_spd
@@ -1922,6 +2019,7 @@ class DynamicObstacleTracker:
         stamp_sec: float,
         allow_confirm: bool,
         matched_det: Set[int],
+        ages: Sequence[float],
     ) -> None:
         """Section 4: start a tentative track at every unmatched detection."""
         init_v2 = self.init_vel_std_mps * self.init_vel_std_mps
@@ -1931,6 +2029,10 @@ class DynamicObstacleTracker:
                 continue
             tid = self._next_track_id
             self._next_track_id += 1
+            P_0 = np.diag([sig_p2, sig_p2, init_v2, init_v2]).astype(np.float64)
+            if ages[c_j]:       # not known how far it has got since
+                P_0[0, 0] = P_0[1, 1] = sig_p2 + ages[c_j] ** 2 * init_v2
+                P_0[0, 2] = P_0[2, 0] = P_0[1, 3] = P_0[3, 1] = ages[c_j] * init_v2
             self.tracks[tid] = TrackedObstacle(
                 track_id=tid,
                 x=float(zx),
@@ -1938,7 +2040,7 @@ class DynamicObstacleTracker:
                 vx=0.0,
                 vy=0.0,
                 radius=float(z_r),
-                P_4x4=np.diag([sig_p2, sig_p2, init_v2, init_v2]).astype(np.float64),
+                P_4x4=P_0,
                 last_update_stamp=float(stamp_sec),
                 age=1,
                 hits=1,
@@ -1951,7 +2053,7 @@ class DynamicObstacleTracker:
                 birth_y=float(zy),
                 max_speed_seen=0.0,
                 max_disp_seen=0.0,
-                pos_history=((float(stamp_sec), float(zx), float(zy)),),
+                pos_history=((float(stamp_sec) - ages[c_j], float(zx), float(zy)),),
             )
 
     def update(
@@ -1972,9 +2074,17 @@ class DynamicObstacleTracker:
         freeze_velocity: bool = False,
         spike_ratio: float = 0.0,
         scan_corrupted: bool = False,
+        rays: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+        beam_s: float = 0.0,
     ) -> List[TrackedObstacle]:
         """
         Process a control tick.
+
+        beam_s: the LDS-01 took beam k this long (s) times k before the stamp. An obstacle is where it was seen at that
+        moment, not at the stamp (#152): at 0.4 m/s its place jumped by 8 cm when it crossed the first beam.
+
+        rays: angle (rad) and origin x, y (m) of every beam in the robot frame at (rx, ry, rth), for a LiDAR that moved
+        during its turn (#141). It replaces angle_min, angle_increment and lidar_offset_x_m for placing the points.
 
         Performs full background subtraction, clustering, circle fitting, and KF update
         ONLY when `scan_stamp_sec` advances (5 Hz); on intermediate ticks (10 Hz / 20 Hz),
@@ -2052,6 +2162,10 @@ class DynamicObstacleTracker:
         n_rays = len(ranges)
         cos_lut, sin_lut, inc = self._get_trig_lut(n_rays, angle_min, angle_increment)
         is_full_360 = abs(n_rays * abs(inc) - 2.0 * math.pi) <= 2.5 * abs(inc)
+        offsets = None
+        if rays is not None and len(rays[0]) == n_rays:
+            cos_lut, sin_lut = np.cos(rays[0]).astype(np.float32), np.sin(rays[0]).astype(np.float32)
+            offsets = (rays[1].astype(np.float32), rays[2].astype(np.float32))
 
         valid_mask = (
             np.isfinite(ranges)
@@ -2073,6 +2187,7 @@ class DynamicObstacleTracker:
                 np.empty(0, dtype=np.int32),
                 np.empty(0, dtype=np.int32),
                 np.empty(0, dtype=np.float32),
+                offsets=offsets,
             )
             self._kf_step_and_associate(
                 [], dt, stamp_f, freeze_velocity=freeze_velocity, allow_confirm=allow_confirm
@@ -2080,8 +2195,12 @@ class DynamicObstacleTracker:
             return list(self.tracks.values())
 
         r_val = ranges[valid_idx]
-        lx = r_val * cos_lut[valid_idx] + np.float32(self.lidar_offset_x_m)
-        ly = r_val * sin_lut[valid_idx]
+        if offsets is None:
+            lx = r_val * cos_lut[valid_idx] + np.float32(self.lidar_offset_x_m)
+            ly = r_val * sin_lut[valid_idx]
+        else:
+            lx = r_val * cos_lut[valid_idx] + offsets[0][valid_idx]
+            ly = r_val * sin_lut[valid_idx] + offsets[1][valid_idx]
         c = np.float32(math.cos(rth))
         s = np.float32(math.sin(rth))
         wx = np.float32(rx) + c * lx - s * ly
@@ -2092,16 +2211,15 @@ class DynamicObstacleTracker:
         ix = (wx * inv_res - np.float32(self.origin_ix - shift_off)).astype(np.int32) - shift_off
         iy = (wy * inv_res - np.float32(self.origin_iy - shift_off)).astype(np.int32) - shift_off
 
-        # Snapshot pre-update observed_free BEFORE ray-carving updates current hits
-        pre_obs_free = self._sample_observed_free(
-            wx, wy, ix, iy, external_observed_free, ext_origin_ix, ext_origin_iy, ext_res
+        pre_obs_free, in_static = self._sample_background(
+            wx, wy, ix, iy, external_observed_free, ext_origin_ix, ext_origin_iy, ext_res, omega
         )
 
         # Condition (1): Exclude points falling inside dilated static_occ >= 0.75 mask
-        in_static = self._check_static_mask_at_cells(ix, iy, omega=omega)
         non_static_sel = (~in_static).nonzero()[0]
 
         detections: List[Tuple[float, float, float]] = []
+        ages: List[float] = []
         if len(non_static_sel) >= self.min_cluster_points:
             cand_ray_idx = valid_idx[non_static_sel]
             cand_pts_w = np.empty((len(non_static_sel), 2), dtype=np.float64)
@@ -2111,6 +2229,9 @@ class DynamicObstacleTracker:
             cand_near_trk = self._point_near_confirmed_track(
                 wx[non_static_sel], wy[non_static_sel], gate_m=self.gating_dist_m
             )
+            cand_age = float(beam_s) * cand_ray_idx
+            if beam_s:
+                self._bring_to_one_moment(cand_pts_w, cand_age, stamp_f)
 
             raw_clusters = self._extract_clusters(
                 cand_ray_idx, cand_pts_w, n_rays_total=n_rays, is_full_360=is_full_360
@@ -2170,6 +2291,8 @@ class DynamicObstacleTracker:
                 )
                 if est is not None:
                     detections.append(est)
+                    ages.append(float(cand_age[slice(*seg_se)].mean()) if seg_se is not None
+                                else float(np.concatenate((cand_age[sl:el], cand_age[s0:e0])).mean()))
 
         # KF association & update runs BEFORE updating static_occ so newly confirmed
         # tracks immediately mask out their dynamic footprint from static_occ.
@@ -2180,6 +2303,7 @@ class DynamicObstacleTracker:
             freeze_velocity=freeze_velocity,
             allow_confirm=allow_confirm,
             rot_guard_active=rot_guard_active,
+            ages=ages,
         )
 
         self._update_background_grids(
@@ -2196,6 +2320,7 @@ class DynamicObstacleTracker:
             iy,
             pre_obs_free,
             rot_guard_active=rot_guard_active,
+            offsets=offsets,
         )
 
         if abs(t_eval - stamp_f) <= 1e-6:

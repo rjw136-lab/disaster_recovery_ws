@@ -492,3 +492,22 @@ def test_shipped_configs_and_defaults_align_with_stream_gate():
         assert set(gate_params) == set(GATE_DEFAULTS), cfg_name
         for key, val in GATE_DEFAULTS.items():
             assert gate_params[key] == val, f'{cfg_name}:{key}'
+
+
+@pytest.mark.parametrize("local,network", [(15, 10), (20, 10), (20, 15)])
+def test_camera_rate_does_not_raise_remote_bandwidth_or_change_heartbeat(local, network):
+    gate = StreamGateCore(camera_forward_hz=float(network))
+    forwarded = []
+    for tick in range(local*10):
+        t = tick/local
+        if tick % 3 == 0:
+            gate.on_heartbeat(t)
+        forwarded.append(gate.on_message('camera', 20, t))
+        assert gate.on_message('audio', 4, t)
+        assert not gate.is_blocked(t)
+    assert sum(forwarded) == 10*network
+    assert gate.status_dict(t)['streams']['camera']['dropped_msgs'] == 10*(local-network)
+    assert not gate.on_message('camera', 30, 15.)
+    assert gate.is_blocked(15.)
+    assert not gate.on_heartbeat(16.)
+    assert gate.on_message('camera', 20, 16.)

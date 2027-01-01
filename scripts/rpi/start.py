@@ -378,7 +378,8 @@ def main():
     print(f"{COLOR_BOLD}🚀 [3단계] 재난구조로봇 서브시스템 순차 기동 시작...{COLOR_RESET}\n")
 
     # [1/5] TurtleBot3 Bringup
-    bringup_cmd = ['ros2', 'launch', 'turtlebot3_bringup', 'robot.launch.py']
+    bringup_cmd = ['bash', str(Path(__file__).resolve().with_name('bringup_base.sh'))]
+    subprocess.run([*bringup_cmd, '--check'], env=env, check=True)
     launch_process("🐢 [1/5] TurtleBot3 Bringup (모터/라이다/센서/TF)", bringup_cmd, "bringup.log", env, wait_sec=3.5)
 
     # [2/5] Camera Node
@@ -458,8 +459,8 @@ def main():
 
     # 5. 네트워크 및 대시보드 출력
     ips = get_network_ips()
-    wlan_ip = ips.get("wlan") or "192.168.0.135"
-    tail_ip = ips.get("tailscale") or "100.91.141.24"
+    wlan_url = f"http://{ips['wlan']}:8080" if ips.get("wlan") else "주소 없음"
+    tail_url = f"http://{ips['tailscale']}:8080" if ips.get("tailscale") else "주소 없음"
 
     dashboard = f"""{COLOR_GREEN}{COLOR_BOLD}
 ╔══════════════════════════════════════════════════════════════════════════════════╗
@@ -467,8 +468,8 @@ def main():
 ╚══════════════════════════════════════════════════════════════════════════════════╝{COLOR_RESET}
 
 {COLOR_BOLD}🌐 실시간 카메라 & ArUco 3D 포즈 추정 웹 주소:{COLOR_RESET}
-    👉 {COLOR_CYAN}Tailscale VPN (PC 권장):  http://{tail_ip}:8080{COLOR_RESET}
-    👉 {COLOR_CYAN}로컬 Wi-Fi 내부망:        http://{wlan_ip}:8080{COLOR_RESET}
+    👉 {COLOR_CYAN}Tailscale VPN (PC 권장):  {tail_url}{COLOR_RESET}
+    👉 {COLOR_CYAN}로컬 Wi-Fi 내부망:        {wlan_url}{COLOR_RESET}
 
 {COLOR_BOLD}🎯 ArUco 3D 포즈 추정 모델 (Option B):{COLOR_RESET}
     • 기준 마커 크기 : {COLOR_CYAN}{marker_size * 100.0:.1f} cm{COLOR_RESET} (변경: --size-cm 10.0 또는 --marker-size 0.10)

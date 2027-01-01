@@ -9,7 +9,7 @@
 호스트에서 Tailscale SSH로 접속한다.
 
 ```bash
-ssh lab@100.91.141.24
+ssh "$TB3_ROBOT_USER@$TB3_TAILSCALE_IP"
 ```
 
 Pi의 저장소 루트에서 다음 명령을 실행한다. 기존 로봇 프로세스를 정리한 뒤 Burger 브링업, 카메라, 복귀 노드를 차례로 기동한다.
