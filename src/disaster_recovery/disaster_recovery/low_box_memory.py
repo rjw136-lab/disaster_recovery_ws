@@ -14,15 +14,18 @@ class _Disc(NamedTuple):
     stamp: float
 
 
-class _Face(NamedTuple):
-    stamp: float
-    x: float
-    y: float
-    yaw: float
-    depth: float
-    centre: float
-    width: float
-    last_match: float = -math.inf
+class _Face:
+    """A measured front with an independent odometry continuity check."""
+
+    def __init__(self, stamp, pose, depth, centre, width, odom_stamp):
+        self.stamp, self.depth, self.centre, self.width = stamp, depth, centre, width
+        self.x, self.y, self.yaw = pose
+        self._last_position = (min(stamp, odom_stamp), *pose)
+        self._approach_progress = self._excess_motion = 0.
+
+    def matches(self, depth, centre, width, expected, lateral):
+        return (min(width, self.width)*2 >= max(width, self.width)
+                and math.hypot(depth-expected, centre-lateral) <= .06)
 
     def project(self, pose):
         """Front centre measured at exposure, expressed in the current body frame."""
@@ -31,6 +34,43 @@ class _Face(NamedTuple):
         dy = self.y + v*self.depth + u*self.centre - pose[1]
         c, s = math.cos(pose[2]), math.sin(pose[2])
         return dx*c + dy*s, dy*c - dx*s
+
+    def advance(self, stamp, pose, history):
+        """Reject discontinuities between exposures as well as at the endpoints."""
+        horizon = 8. if self.depth >= .40 else .26
+        if stamp-self.stamp > horizon:
+            return None
+        # _pose_at can hold the most recent odometry. Compare motion using
+        # that sample's time, never attribute 100 ms of travel to a 1 ms gap.
+        end = min(stamp, history[-1][0])
+        prev, px, py, angle = self._last_position
+        if end < prev or (end == prev and tuple(pose) != (px, py, angle)):
+            return None
+        samples = [(end, *pose)] if end > prev else []
+        for row in reversed(history):
+            if row[0] == prev and tuple(row[1:]) != (px, py, angle):
+                return None
+            if row[0] <= prev:
+                break
+            if row[0] < end:
+                samples.append(row)
+        u, v = math.cos(self.yaw), math.sin(self.yaw)
+        for t, sx, sy, yaw in reversed(samples):
+            dt = t-prev
+            step = math.hypot(sx-px, sy-py)
+            advance = u*(sx-self.x) + v*(sy-self.y)
+            # The time-alignment allowance is shared by the whole burst.
+            self._excess_motion = max(0., self._excess_motion + step - .22*dt)
+            if (not 0 < dt <= .15 or not all(map(math.isfinite, (sx, sy, yaw)))
+                    or step > dt or abs(math.remainder(yaw-angle, 2*math.pi)) > 5*dt
+                    or abs(math.remainder(yaw-self.yaw, 2*math.pi)) >= .16
+                    or self._excess_motion > .02 or advance < self._approach_progress-.01):
+                return None
+            self._approach_progress = max(self._approach_progress, advance)
+            prev, px, py, angle = t, sx, sy, yaw
+        self._last_position = (end, *pose)
+        advance = u*(pose[0]-self.x) + v*(pose[1]-self.y)
+        return (advance, *self.project(pose))
 
 
 def _pose_at(history, stamp):
@@ -101,10 +141,7 @@ class LowBoxMemory:
         self._return_origin = False
         self._slow_face = None
         self._braking_before_crop = False
-        self._tracked_face = None
-        self._last_position = None
-        self._approach_progress = 0.
-        self._excess_motion = 0.
+        self._faces = []
         self._returning = False
         self._pending = []
         self._fixed = []
@@ -144,127 +181,86 @@ class LowBoxMemory:
         return (-.25 <= stamp-when <= 1. and math.hypot(pose[0]-rx, pose[1]-ry) < .05
                 and forward <= .002 and turn < .25 and right < 0 < left and score >= .83)
 
-    def _project_face(self, stamp, pose, history):
-        """Reject discontinuities between exposures as well as at the endpoints."""
-        face = self._tracked_face
-        if face is None:
-            return None
-        if stamp-self.last_stamp > .25 or stamp-face.stamp > 8.:
-            return None
-        # _pose_at can hold the most recent odometry. Compare motion using
-        # that sample's time, never attribute 100 ms of travel to a 1 ms gap.
-        end = min(stamp, history[-1][0])
-        prev, px, py, angle = self._last_position
-        if end < prev:
-            return None
-        samples = [(end, *pose)] if end > prev else []
-        for row in reversed(history):
-            if row[0] <= prev:
-                break
-            if row[0] < end:
-                samples.append(row)
-        u, v = math.cos(face.yaw), math.sin(face.yaw)
-        for t, sx, sy, yaw in reversed(samples):
-            dt = t-prev
-            step = math.hypot(sx-px, sy-py)
-            advance = u*(sx-face.x) + v*(sy-face.y)
-            # The time-alignment allowance is shared by the whole burst.
-            self._excess_motion = max(0., self._excess_motion + step - .22*dt)
-            if (not 0 < dt <= .15 or not all(map(math.isfinite, (sx, sy, yaw)))
-                    or step > dt or abs(math.remainder(yaw-angle, 2*math.pi)) > 5*dt
-                    or abs(math.remainder(yaw-face.yaw, 2*math.pi)) >= .16
-                    or self._excess_motion > .02 or advance < self._approach_progress-.01):
-                return None
-            self._approach_progress = max(self._approach_progress, advance)
-            prev, px, py, angle = t, sx, sy, yaw
-        self._last_position = (end, *pose)
-        advance = u*(pose[0]-face.x) + v*(pose[1]-face.y)
-        return (advance, *face.project(pose))
-
     def _approaching_face(self, stamp, pose, rows, hint, uncertain, history):
         """Corroborate a single central observation during a measured approach.
 
         The normal adjacent-frame rule and the single-frame brake are
         independent. Never obtain a metric distance from a cut-off mask.
         """
-        face = self._tracked_face
         if not self._returning or uncertain or self._blind_pose is not None:
-            self._tracked_face = None
+            self._faces.clear()
             return None
-        prediction = self._project_face(stamp, pose, history)
-        if prediction is None or (face.depth <= .26 and stamp-face.stamp > .26):
-            self._tracked_face = face = None
+        # Keep the original far reference and a short window of independent
+        # near measurements. A miss cannot renew either kind of observation.
+        views = []
+        if stamp-self.last_stamp <= .25:
+            for face in self._faces:
+                prediction = face.advance(stamp, pose, history)
+                if prediction is not None:
+                    views.append((face, *prediction))
+        self._faces.clear()
         if not rows and hint is None:
+            self._faces = [view[0] for view in views]
             return None
-        self._tracked_face = None
-        if len(rows) > 1 or (not rows and (not _valid(hint) or not face)):
+        if len(rows) > 1 or (not rows and not _valid(hint)):
             return None
         row = rows[0] if rows else hint
         depth, left, right, score, clipped = row
         width, centre = left-right, .5*(left+right)
         if not right < 0 < left or not .14 <= width <= .50:
             return None
+        centred = abs(centre) < .175*width
         if rows:
             if score < .83:
                 return None
-        elif clipped or depth > .36 or not .65 <= score < .83 or abs(centre) >= .175*width:
+        elif clipped or depth > .36 or not .65 <= score < .83 or not centred:
             return None
-        if face is not None:
-            advance, expected, lateral = prediction
-            error = math.hypot(depth-expected, centre-lateral)
+
+        far = None
+        near = []
+        matched_far = repeated = False
+        for face, advance, expected, lateral in views:
             if clipped:
-                # Only corroborate the braking lane. The camera's lower
-                # border is not a measurement of the object's position.
+                # The crop only substantiates the braking lane, never a depth.
                 if (depth <= .21 and face.depth >= .40 and advance >= .14
                         and .12 <= expected <= .21 and right < lateral < left
                         and abs(lateral-centre) <= .06):
                     return row
-                return None
-            compatible = min(width, face.width)*2 >= max(width, face.width)
-            if face.depth <= .26 and not rows:
-                # A compatible weak edge is at most a missing exposure.
-                # It cannot confirm, replace or extend either measured view.
-                if compatible and error <= .06:
-                    self._tracked_face = face
-                return None
-            if face.depth >= .40 and error <= .06:
-                # Until the blind edge, let a normal pair of full views set
-                # its usual second-frame anchor. Keeping the older origin
-                # allows a later crop to protect the lane if that pair fails.
-                if rows and not compatible:
-                    return None
-                # A third consistent full edge can also confirm the pair
-                # through a missing exposure, within the normal time window.
-                repeated = .035 <= stamp-face.last_match <= .26
-                if (depth <= .36 and advance >= .14 and abs(centre) < .175*width
-                        and (not rows or min(depth, expected) <= .21 or repeated)):
-                    return row
-                # A far anchor near expiry cannot cover the whole short
-                # pairing window. Preserve the fresh measurement instead.
-                if not (rows and depth <= .26 and stamp-face.stamp + .26 > 8.):
-                    if rows and advance >= .01 and stamp-face.stamp >= .035:
-                        face = face._replace(last_match=stamp)
-                    self._tracked_face = face
-                    return None
-            if (face.depth <= .26 and depth <= .26 and error <= .06
-                    and depth <= face.depth+.02 and compatible):
-                if stamp-face.stamp < .035 or advance < .01:
-                    self._tracked_face = face
-                    return None
-                if min(depth, expected) <= .21:
-                    return row
-                # Still outside the blind edge. Start the next short window
-                # from the newer measurement, without bridging an expired gap.
-        if rows and not clipped and (depth >= .40 or depth <= .26):
-            self._tracked_face = _Face(stamp, *pose, depth, centre, width)
-            self._approach_progress = self._excess_motion = 0.
-            self._last_position = (min(stamp, history[-1][0]), *pose)
+                continue
+            if not face.matches(depth, centre, width, expected, lateral):
+                continue
+            blind = min(depth, expected) <= .21
+            if face.depth >= .40:
+                far = face
+                if depth <= .36 and advance >= .14 and centred:
+                    if not rows or blind:
+                        return row
+                    matched_far = True
+            elif depth <= .36 and depth <= face.depth+.02:
+                near.append(face)
+                if rows and stamp-face.stamp >= .035 and advance >= .01:
+                    if face.depth <= .26 and depth <= .26 and blind:
+                        return row
+                    repeated = True
+        if matched_far and repeated:
+            return row
+
+        # A weak edge never starts or extends a track. A conflicting distant
+        # view cannot consume today's first strong close measurement.
+        if rows and not clipped:
+            if far is None and depth >= .40:
+                far = _Face(stamp, pose, depth, centre, width, history[-1][0])
+            elif depth <= .26 or (depth <= .36 and far is not None):
+                near.append(_Face(stamp, pose, depth, centre, width, history[-1][0]))
+        # The accepted horizon at 30 Hz covers at most eight exposures.
+        self._faces = ([far] if far is not None else []) + near[-8:]
         return None
 
     def _leave_route(self):
         """Expire route-only associations without dropping ordinary camera brakes."""
         self._return_origin = False
-        self._slow_face = self._tracked_face = None
+        self._slow_face = None
+        self._faces.clear()
         self._braking_before_crop = self._route_crop = False
         if self._route_retreat:
             self._retreated = self._revealed_foot = None
@@ -290,7 +286,7 @@ class LowBoxMemory:
             return False
         pose = _pose_at(history, stamp)
         if pose is None or not all(map(math.isfinite, pose)):
-            self._tracked_face = None
+            self._faces.clear()
             self._slow_face = None
             return False
         hint = obj.get('floor_hint')

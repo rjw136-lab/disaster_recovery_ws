@@ -1139,3 +1139,100 @@ def test_single_crop_retreat_is_scoped_to_the_current_route(handover):
         m.prune(3.05, (.325, 0.), True, use_return_evidence=False)
     assert observe(m, 3.08, pose=(.325, 0., 0.))
     assert bool(m.discs(ORIGIN)) == (handover == 'none')
+
+
+@pytest.mark.parametrize('far_width', [.38, .16])
+@pytest.mark.parametrize('next_reading', ['none', 'weak', 'full'])
+def test_conflicting_far_width_cannot_promote_a_hint_or_swallow_a_new_pair(far_width, next_reading):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    width = .16 if far_width == .38 else .38
+    for i in range(46):
+        t, x = 1.+.05*i, min(.008*i, .24)
+        row = [round(.45-x, 4), .5*width, -.5*width, .86, False]
+        boxes, hint = [], None
+        if i == 0:
+            boxes = [[.45, .5*far_width, -.5*far_width, .86, False]]
+        if i == 27:
+            if next_reading == 'weak':
+                hint = row[:3] + [.78, False]
+            else:
+                boxes = [row]
+        if i == 30 and next_reading != 'none':
+            boxes = [row]
+        msg = json.dumps(dict(stamp=t, boxes=boxes, floor_hint=hint))
+        assert m.observe(msg, t+.04, [(t, x, 0., 0.)])
+        m.prune(t+.04, (x, 0.), True)
+        if i < 30:
+            assert not m.discs(ORIGIN)
+    assert bool(m.discs(ORIGIN)) == (next_reading == 'full')
+
+
+@pytest.mark.parametrize('problem', ['stopped', 'width', 'position', 'none'])
+def test_two_nonadjacent_edges_need_a_consistent_moving_pair(problem):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    for i in range(40):
+        t, x = 1.+.05*i, min(.008*i, .16)
+        if i > 36 and problem != 'stopped':
+            x += (i-36)*.008
+        width = .225
+        y = 0.
+        if i in (36, 39):
+            if problem == 'width':
+                width = .16 if i == 36 else .40
+            if problem == 'position':
+                y = .035 if i == 36 else -.035
+        depth = .474-x
+        rows = [(depth, y+width/2, y-width/2, .86, False)] if i in (0, 36, 39) else []
+        assert observe(m, t, *rows, pose=(x, 0., 0.))
+        m.prune(t+.04, (x, 0.), True)
+    assert bool(m.discs(ORIGIN)) == (problem == 'none')
+
+
+@pytest.mark.parametrize('change', ['move', 'yaw'])
+def test_same_time_odometry_replacement_cannot_confirm_motion(change):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    for i in range(3):
+        t = 1.+.033*i
+        pose = [1., 0., 0., 0.]
+        if i == 2:
+            pose[1] = .019
+            if change == 'yaw':
+                pose[0] += .06
+        if change == 'yaw' and i:
+            pose[3] = .04
+        boxes = [[.224-i*.0095, .08, -.08, .86, False]] if i != 1 else []
+        assert m.observe(json.dumps(dict(stamp=t, boxes=boxes)), t+.04, [pose])
+        m.prune(t+.04, (pose[1], 0.), True)
+    assert not m.discs(ORIGIN)
+
+
+def test_two_distant_views_are_not_a_pair_of_close_measurements():
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    for i in range(26):
+        t, x = 1.+.05*i, .01*i
+        rows = [(round(.60-x, 4), .12, -.12, .87, False)] if i in (0, 20, 25) else []
+        assert observe(m, t, *rows, pose=(x, 0., 0.))
+        m.prune(t+.04, (x, 0.), True)
+    assert not m.discs(ORIGIN)
+
+
+@pytest.mark.parametrize('indices,expected', [
+    ((0, 2, 6), True),    # last two frames are recent and separated by 14 mm
+    ((0, 2, 4), True),    # first and last span enough travel together
+    ((0, 2), False),      # two measurements but only 7 mm of travel
+    ((0, 6), False),      # too far apart in time
+])
+def test_slow_approach_keeps_independent_close_exposures(indices, expected):
+    m = LowBoxMemory()
+    m.prune(.95, (0., 0.), True)
+    for i in range(19):
+        t, x = 1.+.05*i, .0035*min(i, 6)
+        depth = .209 if i >= 4 else .223
+        boxes = [(depth, .08, -.08, .85, False)] if i in indices else []
+        assert observe(m, t, *boxes, pose=(x, 0., 0.))
+        m.prune(t+.04, (x, 0.), True)
+    assert bool(m.discs(ORIGIN)) == expected
