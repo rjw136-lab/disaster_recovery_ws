@@ -23,7 +23,7 @@ COLOR_RED = "\033[31m"
 
 def stop_all():
     print(f"{COLOR_YELLOW}{COLOR_BOLD}🛑 재난구조로봇 시스템의 모든 노드를 안전하게 종료합니다...{COLOR_RESET}")
-    pattern = 'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|hlds_laser|robot_state_publisher|audio_capture_node.py|start.py'
+    pattern = 'aruco_detector.py|camera_node|robot.launch|turtlebot3_node|turtlebot3_ros|hlds_laser|robot_state_publisher|audio_capture_node|recovery_controller|aruco_docking|gas_sensor_node|blackbox_recorder|start.py'
     
     # 1. 1차 정중한 종료 (SIGTERM)
     subprocess.run(['pkill', '-15', '-f', pattern], capture_output=True, check=False)

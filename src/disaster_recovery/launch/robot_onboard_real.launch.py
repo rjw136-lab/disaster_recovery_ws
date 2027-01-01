@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 Launch file for physical TurtleBot3 Burger onboard nodes (Raspberry Pi 4).
-Uses conservative Phase 2-B Track B profile (`recovery_params_real.yaml`) with
-`real_tb3_policy_student.onnx`, stiction deadzone compensation, and 5 cm ArUco docking.
+Defaults to Phase 4 Track B (real_tb3_policy_student_phase4.onnx + 2-Circle Soft CBF-QP
++ CV+Harmonic IMM, cbf_v_min=-0.08, 5 cm ArUco docking). Pass enable_phase4:=false to
+fall back to the conservative Phase 2-B 1-Ch Track B profile.
 """
 
 import os
@@ -11,6 +12,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -23,14 +25,27 @@ def generate_launch_description():
         default_value=default_param_file,
         description='Full path to physical-robot ROS2 parameters YAML file.',
     )
+    enable_phase4_arg = DeclareLaunchArgument(
+        'enable_phase4',
+        default_value='true',
+        description='Enable Phase 4 Track B (4-Ch ONNX + CBF-QP + CV+Harmonic IMM).',
+    )
     param_file = LaunchConfiguration('params_file')
+    enable_phase4 = ParameterValue(LaunchConfiguration('enable_phase4'), value_type=bool)
 
     recovery_controller_node = Node(
         package='disaster_recovery',
         executable='recovery_controller',
         name='recovery_controller',
         output='screen',
-        parameters=[param_file],
+        parameters=[
+            param_file,
+            {
+                'use_semantic_rl_policy': enable_phase4,
+                'enable_dynamic_tracker': enable_phase4,
+                'enable_cbf_safety_shield': enable_phase4,
+            },
+        ],
         emulate_tty=True,
     )
 
@@ -72,6 +87,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         param_file_arg,
+        enable_phase4_arg,
         recovery_controller_node,
         aruco_docking_node,
         gas_sensor_node,
