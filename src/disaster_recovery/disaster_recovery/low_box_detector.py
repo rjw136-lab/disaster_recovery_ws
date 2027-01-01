@@ -44,7 +44,23 @@ def _foot_row(frame, left, right, bottom):
     strength = np.mean(np.minimum(diff, 50), axis=1)
     row = int(strength.argmax())
     if strength[row] > 14 and np.count_nonzero(diff[row] >= 12) > .5 * diff.shape[1]:
-        return lo + row + 2
+        edge = lo + row + 2
+        # On this 480x640 mount the middle three mask rows cover the
+        # distant floor. A bright carton can show two full-width edges:
+        # its top outvotes the actual foot by just a few intensity levels.
+        # Require a separate, comparably strong boundary closer to the
+        # segmented bottom. A 30 mm face at 1 m spans about 15 pixels
+        # with the 507 px focal length. Reject closer pairs of lines,
+        # where print or a floor stripe can change the inferred width.
+        if 319 <= bottom <= 359 and edge < bottom - 5:
+            first = max(row + 8, bottom - 15 - lo - 2)
+            end = min(len(strength), bottom + min(16, bottom-edge) - lo - 2)
+            if first < end:
+                foot = first + int(strength[first:end].argmax())
+                if (foot-row >= 14 and strength[foot] >= max(35., .80 * strength[row])
+                        and np.count_nonzero(diff[foot] >= 12) >= .80 * diff.shape[1]):
+                    return lo + foot + 2
+        return edge
     return bottom
 
 

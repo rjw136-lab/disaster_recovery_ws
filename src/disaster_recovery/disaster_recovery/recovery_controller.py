@@ -750,7 +750,9 @@ class RecoveryController(Node):
         boxes = getattr(self, '_low_boxes', None)
         if boxes is None:
             return [], None
-        local = boxes.discs((self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta))
+        pose = (self.raw_odom_x, self.raw_odom_y, self.raw_odom_theta)
+        guard = self._return_clearance
+        local = boxes.planning_discs(pose, guard.front + guard.radius) if guard is not None else boxes.discs(pose)
         if not local:
             return [], None
         c, s = math.cos(self.current_theta), math.sin(self.current_theta)

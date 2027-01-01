@@ -4,6 +4,9 @@ import math
 from typing import NamedTuple
 
 
+_FOOTPRINT_PADDING = .025
+
+
 class _Disc(NamedTuple):
     x: float
     y: float
@@ -65,24 +68,41 @@ class LowBoxMemory:
         self._clip_stamp = -math.inf
         self._clip_hold = False
         self._last_crop = None
+        self._retreated = None
+        self._centre_crop = False
         self._revealed_foot = None
         self._blind_pose = None
         self._coasted = False
+        self._double_crop = False
+        self._furthest = 0.
+        self._braked_path = None
         self._clear_frames = 0
         self._approach = None
         self._pending = []
         self._fixed = []
 
-    def _revealed(self, stamp, pose, depth, left, right):
-        """After braking on two cropped views, use the first measurable foot revealed by backing up."""
-        if (not self._clip_hold or self._last_crop is None or depth > .26
+    def _revealed(self, stamp, pose, depth, left, right, score):
+        """Recognise a brief view of the floor contact after braking and backing up."""
+        if (self._last_crop is None or depth > .26
                 or right >= .10 or left <= -.10):
             return False
         ts, x, y, yaw = self._last_crop
         dx, dy = pose[0]-x, pose[1]-y
-        return (.035 <= stamp-ts <= .26 and math.hypot(dx, dy) < .05
-                and -.05 < dx*math.cos(yaw)+dy*math.sin(yaw) < -.002
-                and abs(math.remainder(pose[2]-yaw, 2*math.pi)) < .16)
+        forward = dx*math.cos(yaw) + dy*math.sin(yaw)
+        turn = abs(math.remainder(pose[2]-yaw, 2*math.pi))
+        if not .035 <= stamp-ts <= .45 or math.hypot(dx, dy) >= .05:
+            return False
+        if self._clip_hold and stamp-ts <= .26 and -.05 < forward < -.002 and turn < .16:
+            return True
+        # A real retreat may uncover a brief view of the floor contact after
+        # missed frames or during the following turn. Never place a crop itself.
+        if self._retreated is None or not self._centre_crop:
+            return False
+        when, rx, ry = self._retreated
+        # The exposure can precede the odometry tick that confirmed the
+        # retreat by at most the 250 ms accepted message age.
+        return (-.25 <= stamp-when <= 1. and math.hypot(pose[0]-rx, pose[1]-ry) < .05
+                and forward <= .002 and turn < .25 and right < 0 < left and score >= .83)
 
     def observe(self, data, now, history):
         if not isinstance(data, str) or not 0 < len(data) <= 4096:
@@ -110,15 +130,19 @@ class LowBoxMemory:
         previous = [d for d in self._pending if stamp - d.stamp <= .26]
         pending = []
         blind = False
+        centre_crop = False
         for depth, left, right, score, clipped in rows:
             if score < .65:
                 continue
             if right < .14 and left > -.14 and (clipped or depth < .36):
                 blind |= clipped
+                centre_crop |= clipped and right < 0 < left and score >= .83
                 # Start at the first braking exposure, including intermittent
                 # detections. A later pair might arrive after the wheels stop.
                 if clipped and self._blind_pose is None and right < .10 and left > -.10:
                     self._blind_pose = (stamp, x, y, yaw)
+                    self._double_crop = False
+                    self._furthest = 0.
                 # No triangulation when the floor contact is cut off.
                 stop_at = 0. if clipped else max(0., depth - .04)
                 if now >= self._slow_until or stop_at <= self._slow:
@@ -127,7 +151,7 @@ class LowBoxMemory:
                 continue
             # A single view has no rear edge. Approximate the footprint with a
             # padded disc behind the front edge, bounded to a single small carton.
-            r = min(.29, max(.08, .5*(left-right) + .025))
+            r = min(.29, max(.08, .5*(left-right) + _FOOTPRINT_PADDING))
             dx, dy = depth + min(.11, .68*r), .5*(left+right)
             new = _Disc(x+c*dx-s*dy, y+s*dx+c*dy, r, stamp)
             if (depth <= .26 and score >= .90 and right < .10 and left > -.10
@@ -135,7 +159,7 @@ class LowBoxMemory:
                 self._approach = (new, depth, x, y, c, s)
             pending.append(new)
             if not any(_same(new, old) and stamp-old.stamp >= .035 for old in previous):
-                if self._revealed(stamp, pose, depth, left, right):
+                if self._revealed(stamp, pose, depth, left, right, score):
                     # Keep braking on the crop while waiting for the usual second exposure.
                     self._revealed_foot = new
                 continue
@@ -155,10 +179,14 @@ class LowBoxMemory:
         # A clipped contact needs fresh negative views to release after losing the feed.
         self._pending = pending
         if blind:
-            self._clip_hold |= .035 <= stamp-self._clip_stamp <= .26
+            pair = .035 <= stamp-self._clip_stamp <= .26
+            self._clip_hold |= pair
+            if self._blind_pose is not None and centre_crop and self._centre_crop and pair:
+                self._double_crop = True
             self._clear_frames = 0
             self._clip_stamp = stamp
             self._last_crop = (stamp, x, y, yaw)
+            self._centre_crop = centre_crop
         elif not uncertain:
             self._clip_stamp = -math.inf
             self._clear_frames += 1
@@ -170,6 +198,13 @@ class LowBoxMemory:
         if now < self._last_now:
             self.reset()
         self._last_now = now
+        if not returning:
+            self._retreated = None
+            self._double_crop = False
+        if self._braked_path is not None:
+            _, bx, by, _ = self._braked_path
+            if not returning or math.hypot(pose[0]-bx, pose[1]-by) >= 1.65:
+                self._braked_path = None
         if self._blind_pose is not None:
             stamp, x, y, yaw = self._blind_pose
             dx, dy = pose[0]-x, pose[1]-y
@@ -179,6 +214,12 @@ class LowBoxMemory:
             # Keep the approach direction only, never invent a floor position.
             if returning and now-stamp <= .45 and forward >= .01:
                 self._coasted = True
+                self._furthest = max(self._furthest, forward)
+            if returning and self._coasted and forward < -.02 and math.hypot(dx, dy) < .05:
+                self._retreated = (now, pose[0], pose[1])
+                if self._double_crop:
+                    self._braked_path = (now, x+self._furthest*math.cos(yaw),
+                                        y+self._furthest*math.sin(yaw), yaw)
             if (forward < -.02 or math.hypot(dx, dy) > .45 or
                     (now-stamp > .45 and (not returning or not self._coasted))):
                 self._blind_pose = None
@@ -208,12 +249,42 @@ class LowBoxMemory:
         c, s = math.cos(yaw), math.sin(yaw)
         return [(c*(d.x-x)+s*(d.y-y), c*(d.y-y)-s*(d.x-x), d.radius) for d in self._fixed]
 
+    def planning_discs(self, pose, nose):
+        """Keep the braking lane out of the local route after a genuine retreat.
+
+        This exclusion is referenced to the furthest axle pose while braking,
+        independently of any distance encoded by a cropped image. A measured
+        footprint takes priority if it spans the previous direction of travel.
+        """
+        discs = self.discs(pose)
+        if self._braked_path is None:
+            return discs
+        when, bx, by, yaw = self._braked_path
+        if self._last_now - when < .45:
+            return discs
+        r = .14
+        along_x, along_y = math.cos(yaw), math.sin(yaw)
+        cx, cy = bx + (nose+r)*along_x, by + (nose+r)*along_y
+        # A turn can reveal only one edge of the carton. Check lateral support
+        # in the original braking frame, independently of longitudinal bias.
+        # The planning margin itself is not evidence of an observed width.
+        for foot in self._fixed:
+            dx, dy = foot.x-cx, foot.y-cy
+            lateral = abs(dy*along_x - dx*along_y)
+            if (math.hypot(dx, dy) <= r+foot.radius and
+                    lateral <= foot.radius-_FOOTPRINT_PADDING):
+                return discs
+        dx, dy = cx-pose[0], cy-pose[1]
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        discs.append((c*dx+s*dy, c*dy-s*dx, r))
+        return discs
+
     def front_limit(self, now, pose, nose):
         """Extra forward cap only. The existing planner and shield choose the actual turn."""
         if self._clip_hold or (self._coasted and math.cos(pose[2] - self._blind_pose[3]) > 0.):
             return 0.
         gap = self._slow - nose if now <= self._slow_until else math.inf
-        for x, y, radius in self.discs(pose):
+        for x, y, radius in self.planning_discs(pose, nose):
             width = radius + .14
             if x > 0 and abs(y) < width:
                 gap = min(gap, x - nose + .14 - math.sqrt(width**2 - y**2))

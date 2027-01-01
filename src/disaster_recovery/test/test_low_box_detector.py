@@ -63,6 +63,47 @@ def test_floor_edge_refinement_uses_broad_boundary_not_a_single_vertical_stripe(
     assert .54 < row[0] < .61
 
 
+def test_two_broad_edges_use_the_floor_near_the_segmented_bottom():
+    # The top/front contrast can be slightly sharper than the floor contact.
+    mask = np.zeros((32, 24), dtype=np.float32)
+    mask[14:16, 8:16] = .96
+    image = BLANK.copy()
+    image[:307, 160:320] = 215
+    image[307:326, 160:320] = 155
+    image[326:, 160:320] = 110
+    (x, left, right, _, clipped), = FloorEdges(PARAMS).decode(image, mask)
+    assert .81 < x < .88 and right < 0 < left and not clipped
+
+
+@pytest.mark.parametrize('delta,width', [(20, 160), (60, 64)])
+def test_weak_or_partial_floor_line_does_not_replace_a_broad_edge(delta, width):
+    from disaster_recovery.low_box_detector import _foot_row
+    image = BLANK.copy()
+    image[:307, 160:320] = 215
+    image[307:, 160:320] = 155
+    image[326:, 160:160+width] -= delta
+    assert abs(_foot_row(image, 160, 319, 319) - 307) <= 2
+
+
+@pytest.mark.parametrize('bottom', [419, 519, 619])
+def test_close_foot_is_preserved_even_with_two_strong_boundaries(bottom):
+    from disaster_recovery.low_box_detector import _foot_row
+    image = BLANK.copy()
+    image[:bottom-12, 160:320] = 215
+    image[bottom-12:bottom+7, 160:320] = 155
+    image[bottom+7:, 160:320] = 110
+    assert abs(_foot_row(image, 160, 319, bottom) - (bottom - 12)) <= 2
+
+
+def test_nearby_line_within_one_blurred_front_face_is_not_a_second_boundary():
+    from disaster_recovery.low_box_detector import _foot_row
+    image = BLANK.copy()
+    image[:334, 160:320] = 210
+    image[334:343, 160:320] = 155
+    image[343:, 160:320] = 111
+    assert abs(_foot_row(image, 160, 319, 339) - 334) <= 2
+
+
 def test_sparse_diagonal_wall_junction_cannot_claim_a_box():
     mask = np.zeros((32, 24), dtype=np.float32)
     for i in range(7):

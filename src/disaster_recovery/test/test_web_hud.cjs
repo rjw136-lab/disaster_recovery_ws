@@ -96,7 +96,10 @@ async function openHud(t, { use = browser, answers = {}, script = view3d } = {})
     return req.respond({ status: req.method() === 'POST' ? 401 : 204 });
   });
   await page.evaluateOnNewDocument(() => {
-    window.EventSource = class { constructor() { window.stream = this; } };
+    window.EventSource = class {
+      constructor() { this.closed = false; window.stream = this; }
+      close() { this.closed = true; }
+    };
     window.paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
   await page.goto('http://hud.test/');
@@ -330,12 +333,13 @@ test('an open but silent stream expires even if log messages keep arriving', asy
   const { page, send, text } = await openHud(t);
   await send(snapshot);
   await page.evaluate(() => {
-    window.stream.close = () => {};
     const stream = window.stream;
+    window.expiringStream = stream;
     window.keepLogging = setInterval(() => stream.onmessage({ data: '{"new_event":{"msg":"log"}}' }), 250);
   });
   await page.waitForFunction(() => document.querySelector('#pose-x').textContent === '—', { timeout: 5500 });
   await page.evaluate(() => clearInterval(window.keepLogging));
+  assert.ok(await page.evaluate(() => window.expiringStream.closed && window.expiringStream !== window.stream));
   assert.match(await text('source-badge'), /재연결/);
 });
 

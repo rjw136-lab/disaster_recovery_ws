@@ -957,3 +957,65 @@ def test_unplaceable_scan_coasts_tracks_like_a_missed_scan():
         trk.update(raw_ranges=r, scan_stamp_sec=1.00, now_sec=1.00, **kw)
         assert trk.tracks[1].missed_ticks == missed0 + 1, f"{bad}: track did not coast as a missed scan"
         assert trk.tracks[1].y > y0 + 0.02, f"{bad}: track not predicted forward (y {y0:.3f} -> {trk.tracks[1].y:.3f})"
+
+
+def test_shared_scan_cells_match_independent_grid_reads():
+    """A ray outside the local map can still have an external free-space observation."""
+    tracker = DynamicObstacleTracker()
+    n = tracker.n
+    rng = np.random.default_rng(79183)
+    ix = np.array([-1, 0, 1, 3, n-2, n-1, n, n, 7, 1, 1], dtype=np.int32)
+    iy = np.array([0, 0, 2, 2, n-2, n-1, 0, n, n+1, 0, 0], dtype=np.int32)
+    wx = np.arange(len(ix), dtype=np.float32) * np.float32(.125)
+    wy = np.full_like(wx, .25)
+    external = rng.random((7, 5)).astype(np.float32)
+    tracker.observed_free[:] = rng.random((n, n))
+    target = np.float32(tracker.static_occ_thresh)
+    tracker.static_occ[1, 1] = target
+    tracker.static_occ[n-1, n-1] = np.nextafter(target, np.float32(0.))
+    source = tracker.observed_free.copy()
+    occupancy = tracker.static_occ.copy()
+    for rate in (0., .45, -.46, .50, 0.):
+        radius = 1 + int(abs(rate) > tracker.omega_rot_guard_rad_s)
+        for ext in (None, external):
+            free, mask = tracker._sample_background(wx, wy, ix, iy, ext, 0, 0, .125, rate)
+            want_free = np.zeros(len(ix), dtype=np.float32)
+            want_mask = np.zeros(len(ix), dtype=bool)
+            for k, (i, j) in enumerate(zip(ix, iy)):
+                if 0 <= i < n and 0 <= j < n:
+                    want_free[k] = source[i, j]
+                    window = occupancy[max(0, i-radius):i+radius+1, max(0, j-radius):j+radius+1]
+                    want_mask[k] = np.any(window >= target)
+                if ext is not None and k < len(ext):
+                    want_free[k] = max(want_free[k], ext[k, 2])
+            np.testing.assert_array_equal(free, want_free)
+            np.testing.assert_array_equal(mask, want_mask)
+            assert free.dtype == np.float32 and mask.dtype == np.bool_
+            assert not np.shares_memory(free, tracker.observed_free)
+            assert not np.shares_memory(mask, tracker._dilate_mh_buf)
+    np.testing.assert_array_equal(tracker.observed_free, source)
+    np.testing.assert_array_equal(tracker.static_occ, occupancy)
+
+
+def test_bearing_validation_reuses_only_exact_valid_inputs(monkeypatch):
+    import disaster_recovery.dynamic_tracker as module
+
+    checked = []
+    original = module.scan_angles_finite_f32
+
+    def validate(*args):
+        checked.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(module, 'scan_angles_finite_f32', validate)
+    tracker = DynamicObstacleTracker()
+    for count, start, step in ((360, .0, .01), (359, .0, .01), (359, 1e-8, .01), (359, 1e-8, None)):
+        before = len(checked)
+        assert tracker._angles_finite_f32(count, start, step)
+        assert tracker._angles_finite_f32(count, start, step)
+        assert len(checked) == before+1
+    # The angular lookup allows a tolerance but validation must not apply it.
+    assert tracker._angles_finite_f32(360, .0, 1e-8)
+    for bad in (0., np.nan, np.inf, 1e-65, 1e38):
+        assert not tracker._angles_finite_f32(360, .0, bad)
+    assert not tracker._angles_finite_f32(360, np.nan, .01)

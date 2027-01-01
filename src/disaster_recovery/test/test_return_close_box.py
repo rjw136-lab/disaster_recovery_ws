@@ -343,3 +343,33 @@ def test_recorded_turn_pair_is_reachable_and_not_a_fixed_centre_speed(real):
         assert v - .08*abs(w) == pytest.approx(.1275)
     real.start_pose = SimpleNamespace(distance_to=lambda x, y: .84)
     assert request(real, .18, 0.) == pytest.approx((.10, 0.))
+
+
+def test_unmeasured_crop_protects_the_previous_braking_lane_only_during_return(real):
+    import json
+    from disaster_recovery.recovery_controller import SystemState
+    scan(real)
+    baseline = real._map_scan()[0].copy()
+    m = real._low_boxes
+    t0 = real.get_clock().now().nanoseconds * 1e-9 - 2.
+    for dt, x in ((0., 0.), (.1, .007), (.2, .039), (.4, .039), (.5, .02), (.6, 0.), (.7, -.027)):
+        t = t0+dt
+        crops = [[.169, .08, -.07, .92, True]] if dt <= .1 else []
+        assert m.observe(json.dumps(dict(stamp=t, boxes=crops)), t+.04, [(t, x, 0., 0.)])
+        m.prune(t+.04, (x, 0.), returning=True)
+    real.raw_odom_x = -.027
+    m.prune(t0+1.3, (-.027, 0.), returning=True)
+    assert not m.discs((-.027, 0., 0.))
+    discs, points = real._box_geometry()
+    assert len(discs) == 1 and points.shape == (24, 2)
+    # ReturnClearance includes one extra grid cell beyond the physical nose.
+    assert real._return_clearance.radius == pytest.approx(.098+.040)
+    assert points[:, 0].min() == pytest.approx(.039+.027+.118+.040)
+    assert not real.semantic_cache.get_cbf_channel_tuples()[0]
+    np.testing.assert_array_equal(baseline, real._map_scan()[0])
+    assert 0. < request(real, .17, 0.)[0] < .1
+    assert request(real, -.06, .0) == (-.06, 0.)
+    real.state = SystemState.NORMAL_TELEOP
+    assert request(real, .22, .0) == (.22, 0.)
+    m.prune(t0+1.4, (-.027, 0.), returning=False)
+    assert not real._box_geometry()[0]

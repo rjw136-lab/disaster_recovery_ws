@@ -1065,6 +1065,7 @@ class DynamicObstacleTracker:
         self.origin_ix = 0
         self.origin_iy = 0
 
+        self._validated_angles: Optional[Tuple[int, float, Optional[float]]] = None
         self._dilate_mask_buf = np.zeros((self.n, self.n), dtype=bool)
         self._dilate_mh_buf = np.zeros((self.n, self.n), dtype=bool)
         df_init = (0.95 - 0.03) / 63.0
@@ -1138,7 +1139,15 @@ class DynamicObstacleTracker:
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
     ) -> bool:
         """True iff angle_min + arange(n_rays, float32) * float32(inc) stays finite (#58, #63)."""
-        return scan_angles_finite_f32(n_rays, angle_min, angle_increment)
+        # update and the trigonometric lookup check the same bearings. Only
+        # reuse a successful check, with exact equality (no lookup tolerance).
+        key = (n_rays, float(angle_min), None if angle_increment is None else float(angle_increment))
+        if self._validated_angles == key:
+            return True
+        if not scan_angles_finite_f32(*key):
+            return False
+        self._validated_angles = key
+        return True
 
     def _get_trig_lut(
         self, n_rays: int, angle_min: float, angle_increment: Optional[float]
@@ -1196,19 +1205,17 @@ class DynamicObstacleTracker:
         self.origin_ix = desired_ox
         self.origin_iy = desired_oy
 
-    def _check_static_mask_at_cells(
-        self, ix: np.ndarray, iy: np.ndarray, omega: float
-    ) -> np.ndarray:
+    def _dilated_static_mask(self, omega: float) -> np.ndarray:
         """
-        Evaluate dilated static_occ >= 0.75 mask at hit cell indices via fast slice dilation.
+        Build the dilated static mask. The returned buffer is reused on the next scan.
         Uses 3x3 dilation normally and 5x5 (+1 cell = 0.04 m) when |omega| > 0.45 rad/s.
         """
-        s = self.static_occ >= np.float32(self.static_occ_thresh)
         m = self._dilate_mask_buf
         mh = self._dilate_mh_buf
-        np.copyto(m, s)
-        m[1:, :] |= s[:-1, :]
-        m[:-1, :] |= s[1:, :]
+        np.greater_equal(self.static_occ, np.float32(self.static_occ_thresh), out=mh)
+        np.copyto(m, mh)
+        m[1:, :] |= mh[:-1, :]
+        m[:-1, :] |= mh[1:, :]
         np.copyto(mh, m)
         mh[:, 1:] |= m[:, :-1]
         mh[:, :-1] |= m[:, 1:]
@@ -1220,12 +1227,9 @@ class DynamicObstacleTracker:
             mh[:, 1:] |= m[:, :-1]
             mh[:, :-1] |= m[:, 1:]
 
-        inb = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
-        ix_c = ix.clip(0, self.n - 1)
-        iy_c = iy.clip(0, self.n - 1)
-        return inb & mh[ix_c, iy_c]
+        return mh
 
-    def _sample_observed_free(
+    def _sample_background(
         self,
         wx: np.ndarray,
         wy: np.ndarray,
@@ -1235,11 +1239,10 @@ class DynamicObstacleTracker:
         ext_origin_ix: int,
         ext_origin_iy: int,
         ext_res: float,
-    ) -> np.ndarray:
-        inb = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
-        ix_c = np.clip(ix, 0, self.n - 1)
-        iy_c = np.clip(iy, 0, self.n - 1)
-        obs = np.where(inb, self.observed_free[ix_c, iy_c], 0.0)
+        omega: float,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Snapshot both grids at the same hits before ray carving updates them."""
+        obs, in_static = take_cells_or_zero(ix, iy, self.observed_free, self._dilated_static_mask(omega))
 
         if external_observed_free is not None and ext_res > 0.0:
             enx, eny = external_observed_free.shape
@@ -1250,7 +1253,7 @@ class DynamicObstacleTracker:
             eiy_c = np.clip(eiy, 0, eny - 1)
             obs_ext = np.where(einb, external_observed_free[eix_c, eiy_c], 0.0)
             obs = np.maximum(obs, obs_ext)
-        return obs
+        return obs, in_static
 
     def _point_near_confirmed_track(self, wx: np.ndarray, wy: np.ndarray, gate_m: float) -> np.ndarray:
         if not self.tracks:
@@ -2208,13 +2211,11 @@ class DynamicObstacleTracker:
         ix = (wx * inv_res - np.float32(self.origin_ix - shift_off)).astype(np.int32) - shift_off
         iy = (wy * inv_res - np.float32(self.origin_iy - shift_off)).astype(np.int32) - shift_off
 
-        # Snapshot pre-update observed_free BEFORE ray-carving updates current hits
-        pre_obs_free = self._sample_observed_free(
-            wx, wy, ix, iy, external_observed_free, ext_origin_ix, ext_origin_iy, ext_res
+        pre_obs_free, in_static = self._sample_background(
+            wx, wy, ix, iy, external_observed_free, ext_origin_ix, ext_origin_iy, ext_res, omega
         )
 
         # Condition (1): Exclude points falling inside dilated static_occ >= 0.75 mask
-        in_static = self._check_static_mask_at_cells(ix, iy, omega=omega)
         non_static_sel = (~in_static).nonzero()[0]
 
         detections: List[Tuple[float, float, float]] = []
