@@ -5,12 +5,15 @@ obstacles in Gazebo Classic simulations.
 """
 
 import math
+import os
 import random
 import subprocess
-from typing import List, Optional, Sequence, Tuple
+import time
+from typing import Callable, List, Optional, Sequence, Tuple
 
-DEBRIS_SDF_PATH = (
-    "/home/lab/disaster_recovery_ws/src/disaster_recovery/config/debris_obstacle.sdf"
+WS_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+DEBRIS_SDF_PATH = os.path.join(
+    WS_ROOT, "src", "disaster_recovery", "config", "debris_obstacle.sdf"
 )
 
 
@@ -75,6 +78,7 @@ def spawn_random_debris_cluster(
     z: float = 0.225,
     wait: bool = True,
     sdf_path: str = DEBRIS_SDF_PATH,
+    tick_fn: Optional[Callable[[], None]] = None,
 ) -> List[str]:
     """Spawn multiple rock/debris entities in Gazebo in parallel."""
     procs = []
@@ -97,11 +101,20 @@ def spawn_random_debris_cluster(
         procs.append(p)
 
     if wait:
-        for p in procs:
-            try:
-                p.wait(timeout=10.0)
-            except subprocess.TimeoutExpired:
-                p.kill()
+        if tick_fn is not None:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and any(p.poll() is None for p in procs):
+                tick_fn()
+                time.sleep(0.02)
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+        else:
+            for p in procs:
+                try:
+                    p.wait(timeout=10.0)
+                except subprocess.TimeoutExpired:
+                    p.kill()
 
     return names
 
